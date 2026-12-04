@@ -6,6 +6,10 @@
     <LangVersion>latest</LangVersion>
     <ImplicitUsings>enable</ImplicitUsings>
     <IsPackable>false</IsPackable>
+    <!-- The harness hosts the broker and all clients in one process. Workstation GC
+         pauses dominate the delivery tail on 4-vCPU runners; server GC keeps the gate
+         measuring the broker rather than the collector. -->
+    <ServerGarbageCollection>true</ServerGarbageCollection>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="RabbitMQ.Client" Version="7.2.2" />
