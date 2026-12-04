@@ -223,13 +223,13 @@ public sealed class WriteCommandTests
     public void Remove_round_trips_envelope_ids()
     {
         WriteCommand remove = WriteCommand.Remove("/", "q", 3, 4, 5);
-        Assert.Equal([3UL, 4UL, 5UL], remove.EnvelopeIds);
+        Assert.Equal([3UL, 4UL, 5UL], remove.EnvelopeIds!);
 
         var fields = remove.ToStreamFields();
         Assert.Contains(("envelope-ids", "3,4,5"), fields);
 
         WriteCommand decoded = WriteCommand.FromStreamFields(WriteCommandKind.Remove, fields);
-        Assert.Equal([3UL, 4UL, 5UL], decoded.EnvelopeIds);
+        Assert.Equal([3UL, 4UL, 5UL], decoded.EnvelopeIds!);
         Assert.Equal("q", decoded.Queue);
     }
 
@@ -237,13 +237,13 @@ public sealed class WriteCommandTests
     public void RemoveStreamIds_round_trips_stream_ids()
     {
         WriteCommand remove = WriteCommand.RemoveStreamIds("/", "q", "1-0", "2-9");
-        Assert.Equal(["1-0", "2-9"], remove.StreamIds);
+        Assert.Equal(["1-0", "2-9"], remove.StreamIds!);
 
         var fields = remove.ToStreamFields();
         Assert.Contains(("stream-ids", "1-0,2-9"), fields);
 
         WriteCommand decoded = WriteCommand.FromStreamFields(WriteCommandKind.RemoveStreamIds, fields);
-        Assert.Equal(["1-0", "2-9"], decoded.StreamIds);
+        Assert.Equal(["1-0", "2-9"], decoded.StreamIds!);
     }
 
     [Fact]
@@ -951,7 +951,7 @@ public sealed class RedisStreamRouteEngineTests
         engine.DeclareQueue(new QueueInfo(vhost, "q"));
 
         SemaphoreSlim slots = engine.DrainerSlotsForTest!;
-        Assert.True(slots.Wait(0)); // the idle drainer has not reserved a slot
+        Assert.True(slots.Wait(0, TestContext.Current.CancellationToken)); // the idle drainer has not reserved a slot
         try
         {
             EnqueueReceipt receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "fex", "rk");
@@ -982,7 +982,7 @@ public sealed class RedisStreamRouteEngineTests
 
         EnqueueReceipt receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1, 2, 3], "fex", "rk");
 
-        Assert.True(await receipt.Durable.AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(await receipt.Durable.AsTask().WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
         Assert.Equal(1, await db.StreamLengthAsync(RedisKeys.QueueKey(vhost, "q")));
     }
 
