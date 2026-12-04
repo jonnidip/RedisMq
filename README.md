@@ -49,8 +49,11 @@ dotnet build RedisMQ.sln
 dotnet test RedisMQ.sln
 ```
 
-> **Note:** On this development machine the .NET SDK's MTP test runner (`dotnet test`)
-> is unusable due to an SDK bug (exit 5, "zero tests ran"). Use the direct runner instead:
+> **Test runner note:** `dotnet test` uses the .NET 10 Microsoft.Testing.Platform (MTP)
+> runner and works normally. A run that reports `Zero tests ran` with `Exit code: 5`
+> means the test app rejected a command-line option (MTP exit 5 = invalid arguments).
+> In particular, use `--diagnostic-file-prefix`, not `--diagnostic-file`. The direct
+> xunit runner is available as a fallback:
 >
 > ```bash
 > dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dll
@@ -65,7 +68,7 @@ Expected results:
 |-------|-------|--------|----------|
 | `RedisMQ.Broker.Tests` | 359 | 0 | 0 |
 | `RedisMQ.Conformance` | 19 | 0 | 0 |
-| `RedisMQ.Redis.Tests` | 74 | 0 | 0 |
+| `RedisMQ.Redis.Tests` | 67 | 0 | 0 |
 | `RedisMQ.Hosting.Tests` | 11 | 0 | 0 |
 | `dotnet build RedisMQ.sln` | — | 0 | 0 |
 
@@ -415,7 +418,15 @@ dotnet build RedisMQ.sln
 dotnet test RedisMQ.sln
 ```
 
-### Direct runner (this dev machine — `dotnet test` is broken by an SDK MTP bug)
+`dotnet test` uses the .NET 10 MTP runner configured in `global.json`. If it reports
+`Zero tests ran` / `Exit code: 5`, see the note in [Quick Start](#quick-start): the
+test app rejected an option (exit 5 = invalid arguments), not a runner failure.
+
+### Direct runner (fallback)
+
+The test projects are xunit v3 executables. You can run a built DLL directly to bypass
+the MTP client/server handshake - useful for fast, filtered runs or for isolating a
+runner problem. Build first (`dotnet build RedisMQ.sln`), then:
 
 ```bash
 # Unit tests (359 expected)
@@ -424,7 +435,7 @@ dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dl
 # Conformance suite (19 expected)
 dotnet exec tests\RedisMQ.Conformance\bin\Debug\net10.0\RedisMQ.Conformance.dll
 
-# Redis mirror/replay tests (74 expected; needs Redis on localhost:6379)
+# Redis mirror/replay tests (67 expected; needs Redis on localhost:6379)
 dotnet exec tests\RedisMQ.Redis.Tests\bin\Debug\net10.0\RedisMQ.Redis.Tests.dll
 
 # Hosting/configuration tests (11 expected)

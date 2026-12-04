@@ -18,7 +18,7 @@ src/RedisMQ.Broker/          # core engine (zero external deps, net10.0)
 src/RedisMQ.Redis/           # Redis Streams write-ahead engine (StackExchange.Redis)
 tests/RedisMQ.Broker.Tests/  # codec/FSM/engine/server/permission/TLS tests (359)
 tests/RedisMQ.Conformance/   # RabbitMQ.Client 7.x conformance over sockets (19)
-tests/RedisMQ.Redis.Tests/   # Redis mirror/replay/dedupe tests (74)
+tests/RedisMQ.Redis.Tests/   # Redis mirror/replay/dedupe tests (67)
 benchmarks/RedisMQ.Benchmarks/ # real-client performance gate and JSON report
 .github/workflows/ci.yml     # ubuntu-latest, dotnet 10.0.x
 ```
@@ -27,13 +27,15 @@ benchmarks/RedisMQ.Benchmarks/ # real-client performance gate and JSON report
 
 | Suite | Total | Failed | Warnings | Runner |
 |-------|-------|--------|----------|--------|
-| `RedisMQ.Broker.Tests` | 359 | 0 | 0 | direct exec |
-| `RedisMQ.Conformance` | 19 | 0 | 0 | direct exec |
-| `RedisMQ.Redis.Tests` | 74 | 0 | 0 | direct exec (Redis required) |
+| `RedisMQ.Broker.Tests` | 359 | 0 | 0 | `dotnet test` |
+| `RedisMQ.Conformance` | 19 | 0 | 0 | `dotnet test` |
+| `RedisMQ.Redis.Tests` | 67 | 0 | 0 | `dotnet test` (Redis required) |
+| `RedisMQ.Hosting.Tests` | 11 | 0 | 0 | `dotnet test` |
 | `dotnet build RedisMQ.sln` | — | — | 0 | — |
 
-> `dotnet test` (SDK MTP) is unusable on this dev machine (exit-5 bug). Use the direct
-> runner; CI uses `dotnet test` on ubuntu-latest.
+> `dotnet test` uses the .NET 10 MTP runner. `Exit code: 5` / `Zero tests ran` means an
+> unrecognized command-line option (MTP exit 5 = invalid arguments), not a broken
+> runner; see `docs/DEVELOPMENT.md`. The direct xunit runner remains a fallback.
 
 ## Milestone status
 

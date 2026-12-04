@@ -11,11 +11,26 @@ How to build, test, and extend the RedisMQ broker.
   policies).
 - **IDE:** Visual Studio / Rider / VS Code with C# Dev Kit.
 
-## Tooling quirk (read first)
+## Test runner
 
-On this development machine, `dotnet test` (SDK MTP) is **unusable** due to an SDK bug
-(exit 5, "zero tests ran", dotnet/sdk#56104 shape). All test execution on this machine
-goes through the **direct xunit v3 runner**:
+`global.json` selects the .NET 10 Microsoft.Testing.Platform (MTP) runner, so the
+standard command works:
+
+```bash
+dotnet build RedisMQ.sln
+dotnet test RedisMQ.sln
+```
+
+If `dotnet test` reports `Zero tests ran` with `Exit code: 5`, the test app rejected a
+command-line option - MTP exit code 5 means invalid arguments, not a broken runner.
+Pass only options the test projects register. For diagnostic logs use
+`--diagnostic-file-prefix <prefix>` or `--diagnostic-output-directory <dir>` (there is
+no `--diagnostic-file`), and add the matching extension package before using options
+such as `--report-trx`.
+
+The projects are xunit v3 executables, so the **direct xunit v3 runner** remains a
+useful fallback (it skips the MTP handshake and is handy for quick filtered runs).
+Build first, then run a suite DLL directly:
 
 ```bash
 # Unit tests (broker)
@@ -31,8 +46,7 @@ dotnet exec tests\RedisMQ.Redis.Tests\bin\Debug\net10.0\RedisMQ.Redis.Tests.dll
 dotnet exec tests\RedisMQ.Hosting.Tests\bin\Debug\net10.0\RedisMQ.Hosting.Tests.dll
 ```
 
-CI (`.github/workflows/ci.yml`) uses the standard `dotnet test` on ubuntu-latest — that
-is the intended green path.
+CI (`.github/workflows/ci.yml`) uses the same standard `dotnet test` on ubuntu-latest.
 
 Filtered runs (direct runner):
 
@@ -60,7 +74,7 @@ those are not analyzer warnings and do not count.)
 |-------|---------|----------|
 | Codec/FSM/engine/server unit tests | `RedisMQ.Broker.Tests` | 359 passed |
 | Real-client conformance | `RedisMQ.Conformance` | 19 passed |
-| Redis mirror/replay | `RedisMQ.Redis.Tests` | 74 passed (or skipped without Redis) |
+| Redis mirror/replay | `RedisMQ.Redis.Tests` | 67 passed (or skipped without Redis) |
 | Hosting/configuration | `RedisMQ.Hosting.Tests` | 11 passed |
 | Multi-client conformance | `tests/clients/run.ps1` | 9/9 per client |
 
@@ -139,7 +153,7 @@ current milestone is M4 (v1 completeness):
 4. **Read the ledger** —
    `.superpowers/sdd/2026-11-02-redismq-m4-v1-completeness/progress.md`
    (rulings + task log)
-5. **Write tests first (RED)** — xunit v3, direct runner, watch them fail
+5. **Write tests first (RED)** — xunit v3, `dotnet test`, watch them fail
 6. **Implement (GREEN)** — server-side fixes only; no design changes to pass tests
 7. **Ledger the result** — record RED failures, fixes, and any new `Ruling:` lines
 8. **Commit** — conventional commit, green suite, 0 warnings

@@ -185,7 +185,11 @@ longstr on the wire.
 dotnet test RedisMQ.sln
 ```
 
-### Direct runner (this dev machine — `dotnet test` is broken by an SDK MTP bug)
+### Direct runner (fallback)
+
+`dotnet test` is the preferred path and works with the MTP runner configured in
+`global.json`. The direct runner bypasses the MTP handshake and runs a built xunit v3
+DLL (build first with `dotnet build tests/RedisMQ.Conformance`):
 
 ```bash
 dotnet exec tests\RedisMQ.Conformance\bin\Debug\net10.0\RedisMQ.Conformance.dll
