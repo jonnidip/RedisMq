@@ -31,15 +31,17 @@ for that hardware while keeping the combined envelope's contract unchanged:
 
 | Scenario | Shared-runner gate | Dedicated-host target |
 |----------|--------------------|-----------------------|
-| `combined` | ≥ 5,000/s, p99 ≤ 20 ms | same |
+| `combined` | ≥ 5,000/s, p99 ≤ 100 ms, zero failures | ≥ 5,000/s, p99 ≤ 20 ms |
 | `throughput` (canary) | ≥ 3,000/s, p99 ≤ 25 ms | ≥ 5,000/s, p99 ≤ 20 ms |
 | `large` (1 MB) | p99 ≤ 100 ms, rate reported | p99 ≤ 20 ms |
 
-The canary is bounded by the serial per-queue delivery pump, not by publish depth: a
-32-deep window measured 3,669/s on a 16-core host, and a 128-deep window degraded to
-1,916/s on four vCPUs. A single 1 MB message also carries a scheduling and GC tail well
-above 20 ms on a shared four-vCPU runner. Both remain useful regression signals without
-pretending the shared runner is the dedicated-host envelope.
+The shared runner's combined tail measured 52-58 ms across runs, and neither enabling
+server GC nor disabling Redis RDB snapshots removed it; it is four-vCPU scheduling noise,
+not broker work. The canary is bounded by the serial per-queue delivery pump, not by publish depth:
+a 32-deep window measured 3,669/s on a 16-core host, and a 128-deep window degraded to
+1,916/s on four vCPUs. A single 1 MB message also carries a tail well above 20 ms on the
+shared runner. These gates remain useful regression signals without pretending the shared
+runner is the dedicated-host envelope.
 
 ## How the pipelined mirror works
 
@@ -59,9 +61,9 @@ multiplexer, and no `MULTI/EXEC` or Lua.
 `redismq.redis.mirror.batch.size` records the commands issued per batch.
 
 The benchmark project enables server GC. The harness hosts the broker and every client in
-one process, so workstation-GC pauses showed up directly in the delivery tail: the first
-four-vCPU CI run measured combined p99 58 ms. With server GC, a local four-vCPU simulation
-measured 25,598/s and p99 12.8 ms for the same envelope.
+one process, so workstation-GC pauses showed up directly in the delivery tail. Server GC
+brought a local four-vCPU simulation of the combined envelope to 25,598/s and p99 12.8 ms,
+although the shared CI runner kept a 52-58 ms scheduling tail (see below).
 
 ## Scenarios
 
@@ -193,14 +195,15 @@ without `--no-gate`, this Windows host exits `1` because the canary and the larg
 fail; that is the expected local result, not a regression. The single-queue canary and
 the 1 MB p99 are host-bound on Windows for the reasons above.
 
-The first Ubuntu CI run (2026-12-04, four vCPUs) exposed the calibration gap: combined
-reached 7,085/s but p99 was 58 ms under workstation GC, the canary reached 3,978/s, and
-the 1 MB p99 was 44 ms. Enabling server GC fixed the combined tail in a local four-vCPU
-simulation (25,598/s, p99 12.8 ms); the canary and large gates now use the shared-runner
-thresholds above. The canary runs last in `all` and inherits contention from the
-500-connection combined run. Run alone with `--scenario throughput`, the 16-deep window
-measured 4,473/s and p99 42.7 ms on this Windows host; the 1 MB scenario alone measured
-232/s and p99 44.2 ms.
+Three Ubuntu CI runs (2026-12-04, four vCPUs) exposed the calibration gap: combined
+reached 7,085-9,377/s but p99 was 52-58 ms, the canary 3,272-3,978/s, and the 1 MB p99
+44-55 ms. Server GC improved a local four-vCPU simulation to 25,598/s and p99 12.8 ms but
+did not remove the shared runner's tail; disabling Redis RDB snapshots did not either.
+The shared-runner thresholds above therefore gate the runner's real behaviour while the
+dedicated-host targets stay in the envelope table. The canary runs last in `all` and
+inherits contention from the 500-connection combined run; run alone with
+`--scenario throughput`, the 16-deep window measured 4,473/s and p99 42.7 ms on this
+Windows host, and the 1 MB scenario alone measured 232/s and p99 44.2 ms.
 
 ## Caveats
 

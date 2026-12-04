@@ -694,9 +694,10 @@ The v1 envelope is gated by a real-client benchmark against a real Redis: 500 co
 connections, 1,000 consumers and 1,000 queues live while at least 5,000 confirmed
 publishes/s (1 KB bodies) are sustained, with p99 first delivery under 20 ms, zero publish
 failures and zero mirror drop/failure deltas. On the shared four-vCPU CI runner the
-single-queue canary is gated at 3,000/s and p99 25 ms, and the 1 MB scenario at p99
-100 ms; the dedicated-host targets remain 5,000/s and 20 ms. The benchmark project uses
-server GC so the tail measures the broker, not the collector.
+combined envelope keeps its 5,000/s and zero-failure contract but gates p99 at 100 ms,
+the single-queue canary at 3,000/s and p99 25 ms, and the 1 MB scenario at p99 100 ms;
+the dedicated-host target remains p99 20 ms. The benchmark project uses server GC so
+the tail measures the broker, not the collector.
 
 ```bash
 docker run --rm -p 6379:6379 redis:7
