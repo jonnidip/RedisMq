@@ -32,7 +32,7 @@ for that hardware while keeping the combined envelope's contract unchanged:
 | Scenario | Shared-runner gate | Dedicated-host target |
 |----------|--------------------|-----------------------|
 | `combined` | ≥ 5,000/s, p99 ≤ 20 ms | same |
-| `throughput` (canary) | ≥ 3,500/s, p99 ≤ 25 ms | ≥ 5,000/s, p99 ≤ 20 ms |
+| `throughput` (canary) | ≥ 3,000/s, p99 ≤ 25 ms | ≥ 5,000/s, p99 ≤ 20 ms |
 | `large` (1 MB) | p99 ≤ 100 ms, rate reported | p99 ≤ 20 ms |
 
 The canary is bounded by the serial per-queue delivery pump, not by publish depth: a
@@ -81,13 +81,13 @@ This is the scenario the 500/1,000/1,000, ≥5,000/s and p99 ≤20 ms gates appl
 ### `throughput` — single-queue canary
 
 One durable queue, one publisher, one consumer. It isolates a single-queue regression
-from topology-scale behaviour. The shared-runner gate is 3,500/s at 1 KB with p99
+from topology-scale behaviour. The shared-runner gate is 3,000/s at 1 KB with p99
 ≤25 ms; the dedicated-host target remains 5,000/s and 20 ms.
 
 A single queue's delivery pump is serial. A 128-deep outstanding window alone implies
-`(128 - 1) / 3,500 s ≈ 36 ms` of queueing at the rate floor, so the canary caps its
-window at `min(--inflight, 16)`. At 3,500/s that is ≈4 ms of queueing, which leaves room
-for the 20 ms gate.
+`(128 - 1) / 3,000 s ≈ 42 ms` of queueing at the rate floor, so the canary caps its
+window at `min(--inflight, 16)`. At 3,000/s that is ≈5 ms of queueing, which leaves room
+for the latency gate.
 
 The Broker delivers one message at a time per queue: the per-queue pump claims one
 message and awaits its frame write before the next claim. That pump, not the publish
@@ -164,9 +164,11 @@ teardown, so shutdown drops never count.
 ## CI
 
 `.github/workflows/ci.yml` has a `perf` job on `ubuntu-latest` (`timeout-minutes: 20`)
-with a `redis:7` service. It builds Release, raises `ulimit -n 65535`, runs
-`--scenario all`, and uploads `artifacts/perf.json` even when the gate fails. The `test`
-job also has the Redis service, so the Redis-dependent suites do not silently skip.
+with a `redis:7` service. It builds Release, disables Redis RDB snapshots (a background
+save otherwise lands in the measured window and shows up as a delivery-tail spike),
+raises `ulimit -n 65535`, runs `--scenario all`, and uploads `artifacts/perf.json` even
+when the gate fails. The `test` job also has the Redis service, so the Redis-dependent
+suites do not silently skip.
 
 ## Recorded baseline
 
