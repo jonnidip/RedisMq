@@ -195,8 +195,8 @@ without `--no-gate`, this Windows host exits `1` because the canary and the larg
 fail; that is the expected local result, not a regression. The single-queue canary and
 the 1 MB p99 are host-bound on Windows for the reasons above.
 
-Three Ubuntu CI runs (2026-12-04, four vCPUs) exposed the calibration gap: combined
-reached 7,085-9,377/s but p99 was 52-58 ms, the canary 3,272-3,978/s, and the 1 MB p99
+Four Ubuntu CI runs (2026-12-04, four vCPUs) exposed the calibration gap: combined
+reached 7,085-9,658/s but p99 was 51-58 ms, the canary 3,272-4,182/s, and the 1 MB p99
 44-55 ms. Server GC improved a local four-vCPU simulation to 25,598/s and p99 12.8 ms but
 did not remove the shared runner's tail; disabling Redis RDB snapshots did not either.
 The shared-runner thresholds above therefore gate the runner's real behaviour while the
@@ -204,6 +204,22 @@ dedicated-host targets stay in the envelope table. The canary runs last in `all`
 inherits contention from the 500-connection combined run; run alone with
 `--scenario throughput`, the 16-deep window measured 4,473/s and p99 42.7 ms on this
 Windows host, and the 1 MB scenario alone measured 232/s and p99 44.2 ms.
+
+### Shared runner baseline
+
+Green CI run [47434881352](https://github.com/jonnidip/RedisMq/actions/runs/47434881352),
+2026-12-04, `ubuntu-latest` (4 vCPU, .NET 10.0.15, Redis 7.4.12, RDB snapshots disabled
+for the gate):
+
+| Scenario | Publishes/s | Delivery p50 / p99 | Failures / drops / unconsumed |
+|----------|-------------|--------------------|-------------------------------|
+| `combined` | 9,658 | 1.3 / 50.9 ms | 0 / 0 / 0 |
+| `throughput` (canary) | 4,182 | 0.2 / 11.9 ms | 0 / 0 / 0 |
+| `large` (1 MB) | 222 | 30.8 / 49.6 ms | 0 / 0 / 0 |
+
+All three shared-runner gates pass with the calibrated thresholds above. The combined
+rate clears the 5,000/s contract with room; its 50.9 ms tail is the four-vCPU scheduling
+floor, not a broker regression.
 
 ## Caveats
 
