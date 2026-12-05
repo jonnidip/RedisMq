@@ -96,6 +96,14 @@ public static class RedisMqServiceCollectionExtensions
             options.Redis.DrainerCapacity,
             options.Redis.EnforceEvictionGate,
             diagnostics,
-            options.Redis.DrainerBatchSize);
+            options.Redis.DrainerBatchSize,
+            new RedisMirrorPolicy
+            {
+                FailurePolicy = options.Redis.FailurePolicy,
+                RetryCount = options.Redis.MirrorRetryCount,
+                RetryDelay = options.Redis.MirrorRetryDelay,
+                ResyncTopologyOnReconnect = options.Redis.ResyncTopologyOnReconnect,
+                ResyncInterval = options.Redis.TopologyResyncInterval,
+            });
     }
 }

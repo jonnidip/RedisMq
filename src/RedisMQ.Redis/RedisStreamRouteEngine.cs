@@ -18,7 +18,7 @@ namespace RedisMQ.Redis;
 /// Streams asynchronously by a single background drainer so the protocol path
 /// never blocks on Redis.
 /// </summary>
-public sealed class RedisStreamRouteEngine : IRouteEngine, IEngineDiagnostics, IAsyncDisposable
+public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagnostics, IAsyncDisposable
 {
     private readonly IDatabase? _redis;
     private readonly string[] _vhosts;
@@ -61,7 +61,7 @@ public sealed class RedisStreamRouteEngine : IRouteEngine, IEngineDiagnostics, I
     /// the server's maxmemory-policy is checked at startup; eviction policies that
     /// could discard durable data cause the constructor to throw.
     /// </summary>
-    public RedisStreamRouteEngine(IDatabase? redis, IReadOnlyList<string> vhosts, bool replayOnStart = true, int drainerCapacity = 1024, bool enforceEvictionGate = true, BrokerDiagnostics? diagnostics = null, int drainerBatchSize = 256)
+    public RedisStreamRouteEngine(IDatabase? redis, IReadOnlyList<string> vhosts, bool replayOnStart = true, int drainerCapacity = 1024, bool enforceEvictionGate = true, BrokerDiagnostics? diagnostics = null, int drainerBatchSize = 256, RedisMirrorPolicy? mirrorPolicy = null)
     {
         ArgumentNullException.ThrowIfNull(vhosts);
         if (vhosts.Count == 0)
@@ -70,6 +70,7 @@ public sealed class RedisStreamRouteEngine : IRouteEngine, IEngineDiagnostics, I
         }
         _redis = redis;
         _vhosts = [.. vhosts];
+        _mirrorPolicy = mirrorPolicy ?? new RedisMirrorPolicy();
         _drainerBatchSize = Math.Clamp(drainerBatchSize, 1, Math.Max(1, drainerCapacity));
         _diagnostics = diagnostics ?? new BrokerDiagnostics();
         _memory = new InMemoryEngine(_vhosts, _diagnostics);
