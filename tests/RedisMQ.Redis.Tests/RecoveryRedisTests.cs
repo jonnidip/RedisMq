@@ -147,6 +147,48 @@ public sealed class RecoveryRedisTests
         Assert.False(engine.TopologyDirtyForTest);
     }
 
+    [Fact]
+    public async Task Topology_resync_runs_automatically_after_a_failure()
+    {
+        IDatabase? db = TryConnectRedis();
+        if (db is null)
+        {
+            return;
+        }
+
+        string vhost = $"/resync-auto-{Guid.NewGuid():N}";
+        await using var engine = new RedisStreamRouteEngine(
+            db, [vhost], replayOnStart: false, drainerCapacity: 16,
+            enforceEvictionGate: false,
+            mirrorPolicy: new RedisMirrorPolicy
+            {
+                RetryCount = 0,
+                ResyncTopologyOnReconnect = true,
+                ResyncInterval = TimeSpan.FromMilliseconds(25),
+            });
+
+        engine.WriteOverrideForTest = command => command.Kind == WriteCommandKind.DeclareQueue
+            ? throw new RedisConnectionException(ConnectionFailureType.UnableToConnect, "topology down")
+            : Task.CompletedTask;
+        engine.DeclareExchange(new ExchangeInfo(vhost, "ex", "direct"));
+        engine.DeclareQueue(new QueueInfo(vhost, "q"));
+        await WaitUntilAsync(() => engine.TopologyDirtyForTest, "topology did not go dirty");
+
+        engine.WriteOverrideForTest = null;
+        engine.DeclareExchange(new ExchangeInfo(vhost, "ex2", "direct"));
+
+        await WaitUntilAsync(
+            () => !engine.TopologyDirtyForTest,
+            "automatic resync did not complete",
+            TimeSpan.FromSeconds(5));
+
+        List<Dictionary<string, string>> entries = await ReadTopologyAsync(db, vhost);
+        Assert.Contains(entries, e => e.GetValueOrDefault("kind") == "DeclareQueue"
+                                      && e.GetValueOrDefault("queue") == "q");
+        Assert.Contains(entries, e => e.GetValueOrDefault("kind") == "DeclareExchange"
+                                      && e.GetValueOrDefault("exchange") == "ex2");
+    }
+
     private static IDatabase? TryConnectRedis()
     {
         try

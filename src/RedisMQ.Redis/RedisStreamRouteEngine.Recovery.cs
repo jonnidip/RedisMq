@@ -22,6 +22,7 @@ public sealed partial class RedisStreamRouteEngine
     private int _resyncAttempts;
     private long _nextResyncTicks;
     private DateTimeOffset? _lastRecoveryUtc;
+    private Task? _resyncSchedulerTask;
 
     private Func<bool>? _isConnectedForTest;
 
@@ -50,6 +51,53 @@ public sealed partial class RedisStreamRouteEngine
 
     /// <summary>Test seam: runs one topology rebuild on the calling thread.</summary>
     internal Task ProcessResyncForTestAsync(CancellationToken ct = default) => ProcessResyncAsync(ct);
+
+    private static RedisMirrorPolicy NormalizePolicy(RedisMirrorPolicy policy) => policy with
+    {
+        RetryCount = Math.Clamp(policy.RetryCount, 0, 5),
+        RetryDelay = TimeSpan.FromMilliseconds(
+            Math.Clamp(policy.RetryDelay.TotalMilliseconds, 0, 1000)),
+        ResyncInterval = TimeSpan.FromMilliseconds(
+            Math.Clamp(policy.ResyncInterval.TotalMilliseconds, 100, 60_000)),
+    };
+
+    /// <summary>Wakes on the resync interval and, while a rebuild is owed and Redis
+    /// is connected, enqueues one <see cref="WriteCommandKind.ResyncTopology"/>
+    /// command into the drainer. Running it through the channel preserves ordering
+    /// with ordinary topology writes and keeps a single writer.</summary>
+    private async Task ResyncSchedulerAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(_mirrorPolicy.ResyncInterval);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct))
+            {
+                if (Volatile.Read(ref _topologyDirty) == 0 || !IsRedisConnected)
+                {
+                    continue;
+                }
+
+                long next = Interlocked.Read(ref _nextResyncTicks);
+                if (next != 0 && DateTimeOffset.UtcNow.UtcTicks < next)
+                {
+                    continue;
+                }
+
+                if (Interlocked.CompareExchange(ref _resyncQueued, 1, 0) != 0)
+                {
+                    continue;
+                }
+
+                if (!_channel!.Writer.TryWrite(WriteCommand.ResyncTopology()))
+                {
+                    Interlocked.Exchange(ref _resyncQueued, 0);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
 
     /// <summary>Marks the topology dirty when a failed or dropped command mutates it.
     /// Consumer registration is excluded: replay ignores it and consumers are

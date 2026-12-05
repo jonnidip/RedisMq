@@ -71,7 +71,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
         }
         _redis = redis;
         _vhosts = [.. vhosts];
-        _mirrorPolicy = mirrorPolicy ?? new RedisMirrorPolicy();
+        _mirrorPolicy = NormalizePolicy(mirrorPolicy ?? new RedisMirrorPolicy());
         _drainerBatchSize = Math.Clamp(drainerBatchSize, 1, Math.Max(1, drainerCapacity));
         _diagnostics = diagnostics ?? new BrokerDiagnostics();
         _memory = new InMemoryEngine(_vhosts, _diagnostics);
@@ -87,6 +87,10 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
                 "{command}",
                 "Commands queued in the Redis drainer.",
                 () => [new Measurement<long>(_channel!.Reader.Count)]);
+            if (_mirrorPolicy.ResyncTopologyOnReconnect)
+            {
+                _resyncSchedulerTask = Task.Run(() => ResyncSchedulerAsync(_stopCts.Token));
+            }
         }
 
         try
@@ -127,6 +131,16 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
             if (_drainerTask is not null)
             {
                 _ = _drainerTask.ContinueWith(
+                    static task => _ = task.Exception,
+                    CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted
+                        | TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+            }
+
+            if (_resyncSchedulerTask is not null)
+            {
+                _ = _resyncSchedulerTask.ContinueWith(
                     static task => _ = task.Exception,
                     CancellationToken.None,
                     TaskContinuationOptions.OnlyOnFaulted
@@ -1133,6 +1147,18 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
     public async ValueTask DisposeAsync()
     {
         _stopCts.Cancel();
+        if (_resyncSchedulerTask is not null)
+        {
+            try
+            {
+                await _resyncSchedulerTask;
+            }
+            catch
+            {
+                // Scheduler may fault on shutdown; ignore.
+            }
+        }
+
         if (_drainerTask is not null)
         {
             try
