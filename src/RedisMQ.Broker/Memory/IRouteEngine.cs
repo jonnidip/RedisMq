@@ -35,6 +35,21 @@ public sealed record QueueInfo(
     string? DeadLetterRoutingKey = null,
     int? DeliveryLimit = null);
 
+/// <summary>One binding as recorded by the engine, including its argument table.</summary>
+public sealed record BindingSnapshot(
+    string Vhost,
+    string Exchange,
+    string Queue,
+    string RoutingKey,
+    FieldTable? Arguments);
+
+/// <summary>A point-in-time copy of the declared topology. The Redis engine uses it
+/// to rebuild a vhost's topology stream after a write outage.</summary>
+public sealed record TopologySnapshot(
+    IReadOnlyList<ExchangeInfo> Exchanges,
+    IReadOnlyList<QueueInfo> Queues,
+    IReadOnlyList<BindingSnapshot> Bindings);
+
 /// <summary>
 /// What <c>RegisterConsumer</c> decided about a consume request the channel ran:
 /// registered-and-woken, or one of the two protocol refusals the channel maps to

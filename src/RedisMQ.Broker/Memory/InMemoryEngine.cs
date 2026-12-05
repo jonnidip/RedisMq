@@ -100,6 +100,24 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IDisposab
         }
     }
 
+    /// <summary>A copy of the current topology, used by the Redis engine to rebuild
+    /// its per-vhost topology stream after an outage.</summary>
+    public TopologySnapshot SnapshotTopology()
+    {
+        lock (_lock)
+        {
+            return new TopologySnapshot(
+                [.. _exchanges.Values],
+                [.. _queues.Values],
+                [.. _bindings.Select(binding => new BindingSnapshot(
+                    binding.Vhost,
+                    binding.Exchange,
+                    binding.Queue,
+                    binding.RoutingKey,
+                    binding.Arguments))]);
+        }
+    }
+
     /// <summary>Unregisters this engine's gauges; the shared diagnostics instance is
     /// untouched. Idempotent.</summary>
     public void Dispose()
