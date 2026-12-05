@@ -532,7 +532,9 @@ public sealed class RedisStreamRouteEngine : IRouteEngine, IEngineDiagnostics, I
         bool replayOnStart = true,
         int drainerCapacity = 1024,
         bool enforceEvictionGate = true,
-        BrokerDiagnostics? diagnostics = null);
+        BrokerDiagnostics? diagnostics = null,
+        int drainerBatchSize = 256,
+        RedisMirrorPolicy? mirrorPolicy = null);
 
     public ValueTask DisposeAsync();
 }
@@ -542,8 +544,11 @@ public sealed class RedisStreamRouteEngine : IRouteEngine, IEngineDiagnostics, I
 - `replayOnStart` rebuilds topology and ready queues from Redis before serving.
 - `drainerCapacity` bounds the write-behind queue; a full queue means
   `Enqueue` refuses the publish **before** touching memory.
+- `drainerBatchSize` bounds one pipelined drainer batch (clamped to capacity).
 - `enforceEvictionGate` reads `CONFIG GET maxmemory-policy` and throws
   `BrokerConfigurationException` unless it is `noeviction`.
+- `mirrorPolicy` sets publish admission (`FailFast` by default), bounded transient
+  retries and automatic topology recovery. See `RedisMirrorPolicy` below.
 - One background drainer serializes every Redis write. `Enqueue` returns a receipt
   whose `Durable` completes when its `XADD` returns.
 - `MirrorDelta` converts `EngineDelta`s into one drainer batch, resolving removed
@@ -551,6 +556,29 @@ public sealed class RedisStreamRouteEngine : IRouteEngine, IEngineDiagnostics, I
   old id's map entry.
 - Replay collapses crash-window duplicates by envelope id (higher delivery count wins;
   tie → later stream id) and `XDEL`s the stale copies.
+
+### `RedisMirrorPolicy`
+
+```csharp
+public enum RedisFailurePolicy { FailFast, BestEffort }
+
+public sealed record RedisMirrorPolicy
+{
+    public RedisFailurePolicy FailurePolicy { get; init; } = RedisFailurePolicy.FailFast;
+    public int RetryCount { get; init; } = 3;
+    public TimeSpan RetryDelay { get; init; } = TimeSpan.FromMilliseconds(100);
+    public bool ResyncTopologyOnReconnect { get; init; } = true;
+    public TimeSpan ResyncInterval { get; init; } = TimeSpan.FromSeconds(1);
+}
+```
+
+- `FailFast` refuses a publish before it enters memory while the multiplexer is
+  disconnected. `BestEffort` keeps the memory-first path and nacks on mirror failure.
+- `RetryCount` (clamped 0..5) and `RetryDelay` (clamped 0..1 s) bound exponential
+  retries for `RedisConnectionException` and `RedisTimeoutException`.
+- `ResyncTopologyOnReconnect` and `ResyncInterval` (clamped 100 ms..1 min) control the
+  scheduler that rebuilds each vhost's topology stream after a failed or dropped
+  topology write.
 
 ### `RedisKeys`
 
@@ -560,6 +588,7 @@ cluster slot; no cross-slot commands are used.
 | Member | Key / value |
 |--------|-------------|
 | `RedisKeys.TopologyKey(vhost)` | `{mq:top:<vhost>}` — declare/bind/unbind/delete log |
+| `RedisKeys.TopologyResyncKey(vhost)` | `{mq:top:<vhost>}:resync` — temp key for an atomic rebuild |
 | `RedisKeys.QueueKey(vhost, queue)` | `{mq:q:<vhost>:<queue>}` — ready-message stream |
 | `RedisKeys.QueueField.*` | `env`, `ex`, `rk`, `body`, `props`, `expires-at`, `delivery-count`, `redelivered` |
 | `RedisKeys.TopologyField.*` | `op`, `entity`, `kind`, `vhost`, `name` |
@@ -911,6 +940,7 @@ public enum BrokerLogEvent
     PublishUnroutable, ConfirmNack, ConfirmTimeout, DeliveryFailed,
     DeadLetterDropped, QueueExpired, MessageExpired, RedisMirrorFailed,
     RedisMirrorRecovered, DrainerSaturated, TlsHandshakeFailed,
+    RedisTopologyResynced, RedisTopologyResyncFailed,
 }
 
 public readonly record struct BrokerLogEntry(
@@ -951,7 +981,12 @@ public sealed record EngineHealth(
     long MirrorDropped,
     DateTimeOffset? LastMirrorFailureUtc,
     DateTimeOffset? LastMirrorDropUtc,
-    string? LastError);
+    string? LastError)
+{
+    public string MirrorState { get; init; } = "healthy";
+    public bool TopologyResyncPending { get; init; }
+    public DateTimeOffset? LastRecoveryUtc { get; init; }
+}
 
 public sealed record BrokerHealth(
     bool Live,
@@ -978,6 +1013,9 @@ public interface IEngineDiagnostics
   last sanitized mirror error (or `"redis disconnected"`).
 - `Queues` comes from `IEngineDiagnostics.QueueSnapshots()`; `GetHealth()` overlays the
   server runtime's per-queue unacked count and prunes entries for deleted queues.
+- `Engine.MirrorState` is `memory-only`, `disconnected`, `recovering`, `degraded` or
+  `healthy`; `TopologyResyncPending` says a rebuild is owed, and `LastRecoveryUtc` is
+  the last cleared failure episode or successful rebuild.
 - A third-party engine that does not implement `IEngineDiagnostics` reports
   `Kind="custom"`, `Durable=false` and an empty queue list.
 
@@ -1022,6 +1060,9 @@ Every instrument also carries `broker.instance`. Durations are seconds.
 | `redismq.redis.mirror.dropped` | Counter | `{command}` | `kind`, `reason` |
 | `redismq.redis.drainer.depth` | ObservableGauge | `{command}` | — |
 | `redismq.redis.drainer.saturated` | Counter | `{publish}` | — |
+| `redismq.redis.publish.refused` | Counter | `{publish}` | `reason` |
+| `redismq.redis.mirror.retries` | Counter | `{retry}` | `kind` |
+| `redismq.redis.topology.resyncs` | Counter | `{resync}` | `outcome` |
 | `redismq.redis.replay.messages` | Counter | `{message}` | — |
 | `redismq.redis.replay.failures` | Counter | `{failure}` | — |
 

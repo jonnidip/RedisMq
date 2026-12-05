@@ -131,6 +131,11 @@ Settings live under the `RedisMQ` section. In JSON use `:`, in environment varia
 | `Redis:DrainerCapacity` | `1024` | `RedisMQ__Redis__DrainerCapacity` |
 | `Redis:DrainerBatchSize` | `256` (clamped to `Redis:DrainerCapacity`) | `RedisMQ__Redis__DrainerBatchSize` |
 | `Redis:EnforceEvictionGate` | `true` | `RedisMQ__Redis__EnforceEvictionGate` |
+| `Redis:FailurePolicy` | `FailFast` (`BestEffort` opt-out) | `RedisMQ__Redis__FailurePolicy` |
+| `Redis:MirrorRetryCount` | `3` (clamped to 0..5) | `RedisMQ__Redis__MirrorRetryCount` |
+| `Redis:MirrorRetryDelay` | `00:00:00.100` (clamped to 0..1 s) | `RedisMQ__Redis__MirrorRetryDelay` |
+| `Redis:ResyncTopologyOnReconnect` | `true` | `RedisMQ__Redis__ResyncTopologyOnReconnect` |
+| `Redis:TopologyResyncInterval` | `00:00:01` (clamped to 100 ms..1 min) | `RedisMQ__Redis__TopologyResyncInterval` |
 
 `TimeSpan` values use the invariant `hh:mm:ss` form. `MinTlsVersion` accepts the
 `SslProtocols` names (`Tls12`, `Tls13`, ...). A `Broker:Users` entry sets exactly one of
@@ -161,8 +166,19 @@ A configured connection string selects `RedisStreamRouteEngine` and registers an
   eviction policy other than `noeviction`. Use `noeviction` or disable the gate
   deliberately.
 - With `ReplayOnStart=false` and `EnforceEvictionGate=false`, an unreachable Redis does
-  not abort startup; the broker serves memory-only and `/healthz` reports
-  `ready: false` (the detail names the sanitized error).
+  not abort startup. The broker starts, `/healthz` reports `ready: false`, and the
+  default `FailFast` policy refuses publishes with `basic.nack` until the connection
+  returns.
+- While connected, `RedisConnectionException` and `RedisTimeoutException` are retried
+  with exponential backoff (`MirrorRetryCount`, `MirrorRetryDelay`). A final failure
+  nacks the publish and marks the mirror degraded.
+- Topology writes that fail or are dropped are rebuilt from memory once Redis is back:
+  the engine snapshots exchanges, queues and bindings into a hash-tagged temp key and
+  `RENAME`s it over the live topology stream. Queue streams deleted during the outage
+  are removed unless the queue was re-declared.
+- `FailurePolicy=BestEffort` restores the pre-recovery memory-first behaviour: the
+  publish enters memory before the mirror and may be delivered even when the confirm is
+  a nack.
 - The write-ahead log is mirrored by one background drainer, so the protocol thread
   never blocks on Redis. A full drainer refuses the publish with `basic.nack` rather
   than dropping it.

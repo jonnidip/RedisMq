@@ -72,9 +72,9 @@ those are not analyzer warnings and do not count.)
 
 | Suite | Project | Expected |
 |-------|---------|----------|
-| Codec/FSM/engine/server unit tests | `RedisMQ.Broker.Tests` | 359 passed |
+| Codec/FSM/engine/server unit tests | `RedisMQ.Broker.Tests` | 360 passed |
 | Real-client conformance | `RedisMQ.Conformance` | 19 passed |
-| Redis mirror/replay | `RedisMQ.Redis.Tests` | 67 passed (or skipped without Redis) |
+| Redis mirror/replay | `RedisMQ.Redis.Tests` | 85 passed (or skipped without Redis) |
 | Hosting/configuration | `RedisMQ.Hosting.Tests` | 11 passed |
 | Multi-client conformance | `tests/clients/run.ps1` | 9/9 per client |
 
@@ -272,5 +272,5 @@ documented in [PACKAGING.md](PACKAGING.md).
 - Connection/channel profiles and tuning beyond RabbitMQ defaults.
 - Performance: the pipelined mirror and v1 envelope gate have landed; see
   [PERFORMANCE.md](PERFORMANCE.md).
-- Operational hardening: certificate hot-reload, Redis failure recovery policy,
-  runtime user/vhost/permission management.
+- Operational hardening: certificate hot-reload and runtime
+  user/vhost/permission management.

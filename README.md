@@ -151,12 +151,23 @@ using StackExchange.Redis;
 using RedisMQ.Redis;
 
 ConnectionMultiplexer redis = await ConnectionMultiplexer.ConnectAsync("localhost:6379");
-var engine = new RedisStreamRouteEngine(redis.GetDatabase(), options.Vhosts);
+var engine = new RedisStreamRouteEngine(
+    redis.GetDatabase(), options.Vhosts,
+    mirrorPolicy: new RedisMirrorPolicy
+    {
+        // Default: refuse a publish before it enters memory while disconnected.
+        FailurePolicy = RedisFailurePolicy.FailFast,
+    });
 
 // Startup fails fast when Redis's maxmemory-policy could evict durable data
 // (anything except noeviction). Pass enforceEvictionGate: false to opt out.
 var server = new AmqpBrokerServer(options, engine, BrokerListeners.Create(options));
 ```
+
+The policy also bounds transient retries (`RetryCount`, `RetryDelay`) and controls
+automatic topology recovery (`ResyncTopologyOnReconnect`, `ResyncInterval`). The
+hosting package binds the same settings from `RedisMQ:Redis:*`; see
+[PACKAGING.md](docs/PACKAGING.md#redis).
 
 **Use a fresh Redis store.** There is no M1–M3 migration path: the current stream
 and topology formats are the v1 format. See
@@ -200,6 +211,9 @@ RedisMQ is deliberately explicit about what a confirm means.
 | Engine | `basic.ack` means |
 |--------|---------------------|
 | `RedisStreamRouteEngine` (Redis reachable) | Every queue target of the publish accepted its `XADD`. For a fan-out to N queues, **all N** writes must succeed. |
+| `RedisStreamRouteEngine`, Redis disconnected, `FailFast` (default) | The publish is refused **before it touches memory**; the confirm is `nack`. No consumer can see it. |
+| `RedisStreamRouteEngine`, Redis disconnected, `BestEffort` | The message lands in memory and may be delivered, but the mirror write fails and the confirm is `nack`. |
+| `RedisStreamRouteEngine`, transient Redis failure | Connection and timeout failures are retried (default 3 retries, exponential backoff capped at 1 s) before the publish is nacked. |
 | `RedisStreamRouteEngine` with a full drainer queue | The publish is refused **before it touches memory**; the confirm is `nack`. |
 | `InMemoryEngine`, or a Redis engine constructed with a null `IDatabase` | Nothing durable happened. Confirms are immediate acks because the engine makes no durability promise. |
 | Any engine, receipt slower than `ConfirmTimeout` | `basic.nack`; the timed-out `XADD` may still land later. |
@@ -214,6 +228,11 @@ RedisMQ is deliberately explicit about what a confirm means.
   a message on replay but never lose a live one.
 - Replay collapses duplicate envelope ids (crash-window duplicates): the copy with
   the higher delivery count wins, and the stale stream entry is `XDEL`ed.
+- Topology writes (declare, bind, unbind, delete) that fail or are dropped are
+  rebuilt from memory after Redis returns. The engine snapshots exchanges, queues
+  and bindings into a hash-tagged temp key and `RENAME`s it over the live topology
+  stream, so a failed rebuild leaves the previous topology intact. Queue streams
+  deleted during the outage are removed unless the queue was re-declared.
 
 What is **not** promised: exactly-once delivery. RedisMQ is at-least-once, and a
 message replayed after a crash can arrive with `Redelivered=false` (see
@@ -243,8 +262,17 @@ BrokerHealth health = server.GetHealth();   // live, ready, detail, queues, engi
 
 `GetHealth()` is synchronous and cheap enough for a scrape interval. It reports
 connections/channels, per-queue ready/consumer/unacked counts, and (for Redis) mirror
-depth, failures, drops and the last sanitized error. A Redis disconnect makes the
-broker **not ready** because new publishes cannot honour the durability promise.
+depth, failures, drops, recovery state (`MirrorState`), whether a topology rebuild is
+pending (`TopologyResyncPending`) and the last recovery time (`LastRecoveryUtc`), plus
+the last sanitized error. `MirrorState` is one of `memory-only`, `disconnected`,
+`recovering`, `degraded` or `healthy`. A Redis disconnect makes the broker **not ready**
+because new publishes cannot honour the durability promise; a connected but degraded or
+resyncing mirror stays ready because new publishes can still be mirrored.
+
+Redis recovery emits `redismq.redis.publish.refused` (`reason=redis_unavailable`),
+`redismq.redis.mirror.retries` (`kind`) and `redismq.redis.topology.resyncs`
+(`outcome=success|failure`), plus `RedisTopologyResynced` /
+`RedisTopologyResyncFailed` log events.
 
 The host owns `/metrics`, OTLP and log-shipping endpoints: subscribe a `MeterListener`
 or OpenTelemetry exporter to `RedisMQ.Broker`, attach an `IBrokerLogSink`, and map
@@ -429,13 +457,13 @@ the MTP client/server handshake - useful for fast, filtered runs or for isolatin
 runner problem. Build first (`dotnet build RedisMQ.sln`), then:
 
 ```bash
-# Unit tests (359 expected)
+# Unit tests (360 expected)
 dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dll
 
 # Conformance suite (19 expected)
 dotnet exec tests\RedisMQ.Conformance\bin\Debug\net10.0\RedisMQ.Conformance.dll
 
-# Redis mirror/replay tests (67 expected; needs Redis on localhost:6379)
+# Redis mirror/replay tests (85 expected; needs Redis on localhost:6379)
 dotnet exec tests\RedisMQ.Redis.Tests\bin\Debug\net10.0\RedisMQ.Redis.Tests.dll
 
 # Hosting/configuration tests (11 expected)
@@ -662,6 +690,15 @@ Documented and pinned by tests rather than hidden:
 - **At-least-once, not exactly-once.** A crash between enqueue and remove may
   duplicate a message on replay; replay dedupes known crash-window duplicates but
   delivery can still repeat.
+- **A disconnect can race the admission check.** `FailFast` tests the multiplexer's
+  connection state before touching memory; Redis can drop between that check and the
+  `XADD`, so the publish is nacked after it entered memory and may still be delivered.
+- **A retried `XADD` can duplicate.** Retrying an ambiguous timeout can append the
+  same message twice; replay collapses duplicates sharing an envelope id, but an ack
+  that removes only the newer copy before a restart can leave the older one.
+- **Outage-time acks and removes are not reconciled.** If an `XDEL` fails during an
+  outage, the message can reappear on the next restart. Topology recovery rebuilds
+  topology, not message streams.
 - **Unacked replay is `Redelivered=false`.** Messages restored from Redis never had
   a delivery stamped in the stream, so a crash-recovered delivery looks new.
 - **Confirm timeout may still land.** A `basic.nack` after `ConfirmTimeout` can be
@@ -670,6 +707,9 @@ Documented and pinned by tests rather than hidden:
   best-effort by design; memory remains the system of record.
 - **Partial fan-out on failure.** A publish to N queues can persist on some and
   fail on others; the confirm is `nack` when any receipt fails.
+- **Topology rebuild does not restore exchange flags.** The topology log stores the
+  declare fields it always stored; durable/auto-delete/internal flags keep the
+  existing replay behaviour.
 - **`x-death` copies that are unroutable are dropped silently.** There is no logging
   surface in v1.
 - **The `x-death` loop guard is unconditional** for a matching (queue, reason): a
@@ -716,8 +756,8 @@ M4 part 1 completes the functional v1 surface, and packaging plus the multi-clie
 conformance gate have since landed. Remaining for a production v1:
 
 - **Connection/channel profiles** and tuning beyond RabbitMQ defaults.
-- **Operational hardening**: certificate hot-reload, Redis failure recovery policy,
-  management surface for users/vhosts/permissions.
+- **Operational hardening**: certificate hot-reload and a management surface for
+  users/vhosts/permissions.
 
 ---
 

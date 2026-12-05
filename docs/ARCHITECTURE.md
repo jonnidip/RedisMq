@@ -126,7 +126,7 @@ The lowest layer. Turns raw bytes into AMQP frames and back.
 
 | File | Responsibility |
 |------|----------------|
-| `RedisStreamRouteEngine` | Write-ahead mirror + startup replay + crash-window dedupe. |
+| `RedisStreamRouteEngine` | Write-ahead mirror + admission/retry + topology recovery + startup replay + crash-window dedupe. |
 | `RedisKeys` | Cluster-safe key layout and stream field names. |
 | `WriteCommand` | Drainer commands: declare, bind, enqueue, remove, delete queue, batch delta. |
 | `StreamCodec` | Encodes AMQP wire-form properties and message metadata into stream fields. |
@@ -148,7 +148,7 @@ without adding a wire surface or a package dependency:
 - `AmqpBrokerServer.GetHealth()` assembles a synchronous `BrokerHealth` from the
   runtime counters, the engine's `IEngineDiagnostics` snapshot and an overlay of live
   unacked counts. Readiness follows Redis connectivity for a durable engine.
-- `RedisStreamRouteEngine` emits **mirror and replay metrics only**; the inner
+- `RedisStreamRouteEngine` emits **mirror, replay and recovery metrics only**; the inner
   `InMemoryEngine` remains the sole emitter of message-level counters (enqueue,
   expiry, dead-lettering, queue depth/consumers). This split keeps one series per
   event when the Redis wrapper delegates to memory.
@@ -350,6 +350,21 @@ a slot, memory stores the message and the drainer command carries a
 `TaskCompletionSource` completed after the `XADD` returns. The confirm loop awaits
 that receipt.
 
+### Admission and retries
+
+With the default `FailFast` policy, `Enqueue` checks
+`IDatabase.Multiplexer.IsConnected` before reserving a slot and returns
+`(EnvelopeId 0, Durable=false)` without touching memory when Redis is down.
+`BestEffort` skips the check and keeps the memory-first path. The check is advisory:
+a disconnect between the check and the `XADD` still produces a nack for a message
+that entered memory.
+
+The drainer retries only `RedisConnectionException` and `RedisTimeoutException`, with
+exponential backoff bounded by `RetryCount` and `RetryDelay`. A final failure counts
+one mirror failure, nacks the waiting publisher and starts a failure episode; a later
+success clears it and records `LastRecoveryUtc`. Retries run inside the drainer, so
+ordering is preserved at the cost of head-of-line latency during a blip.
+
 ### Deltas
 
 `Requeue`, `Acknowledge`, `Reject` and `Reap` return an `EngineDelta`:
@@ -365,6 +380,21 @@ otherwise overwrite the map entry and leak the old stream entry.
 
 **Ordering contract:** enqueue/mutate first, remove second. A crash between the two
 can duplicate a message on replay, but never loses a live one.
+
+### Topology recovery
+
+A failed topology command, or one dropped because the drainer channel was full, sets
+a topology-dirty flag and records any queue delete. A scheduler wakes every
+`ResyncInterval` while the flag is set and Redis is connected, and enqueues a
+`ResyncTopology` command into the drainer, preserving ordering with ordinary writes.
+
+The drainer snapshots the in-memory topology, appends exchanges, queues and bindings
+to `{mq:top:<vhost>}:resync` (same hash tag as the live key), then `RENAME`s it over
+`{mq:top:<vhost>}`. A failure or crash before the rename leaves the live stream
+intact; the dirty flag stays set and the next attempt backs off 1 s, 2 s, 4 s, up to
+30 s. Queue streams recorded as deleted during the outage are removed unless the
+queue has since been re-declared. Consumer registration is excluded: replay ignores
+it and consumers are ephemeral.
 
 ### Replay and dedupe
 
