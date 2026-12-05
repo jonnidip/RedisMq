@@ -305,6 +305,117 @@ public sealed class ObservabilityRedisTests
         Assert.True(await receipt.Durable);
     }
 
+    [Fact]
+    public async Task Transient_mirror_failure_is_retried_until_success()
+    {
+        IDatabase? db = TryConnectRedis();
+        if (db is null)
+        {
+            return;
+        }
+
+        using var diag = new BrokerDiagnostics("retry1");
+        using var meter = new RedisMeterCollector();
+        string vhost = $"/retry-{Guid.NewGuid():N}";
+        await using var engine = new RedisStreamRouteEngine(
+            db, [vhost], replayOnStart: false, drainerCapacity: 16,
+            enforceEvictionGate: false, diagnostics: diag,
+            mirrorPolicy: new RedisMirrorPolicy
+            {
+                RetryCount = 2,
+                RetryDelay = TimeSpan.FromMilliseconds(1),
+            });
+        int attempts = 0;
+        engine.WriteOverrideForTest = _ =>
+        {
+            if (Interlocked.Increment(ref attempts) <= 2)
+            {
+                throw new RedisConnectionException(ConnectionFailureType.UnableToConnect, "transient");
+            }
+
+            return Task.CompletedTask;
+        };
+
+        EnqueueReceipt receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
+
+        Assert.True(await receipt.Durable);
+        Assert.Equal(3, Volatile.Read(ref attempts));
+        Assert.Equal(2, meter.For("redismq.redis.mirror.retries")
+            .Count(r => r.Tags["broker.instance"] is "retry1"));
+        Assert.Equal(0, engine.GetEngineHealth().MirrorFailures);
+    }
+
+    [Fact]
+    public async Task Permanent_transient_failure_nacks_after_the_retry_budget()
+    {
+        IDatabase? db = TryConnectRedis();
+        if (db is null)
+        {
+            return;
+        }
+
+        using var diag = new BrokerDiagnostics("retry2");
+        using var meter = new RedisMeterCollector();
+        string vhost = $"/retry-perm-{Guid.NewGuid():N}";
+        await using var engine = new RedisStreamRouteEngine(
+            db, [vhost], replayOnStart: false, drainerCapacity: 16,
+            enforceEvictionGate: false, diagnostics: diag,
+            mirrorPolicy: new RedisMirrorPolicy
+            {
+                RetryCount = 2,
+                RetryDelay = TimeSpan.FromMilliseconds(1),
+            });
+        int attempts = 0;
+        engine.WriteOverrideForTest = _ =>
+        {
+            Interlocked.Increment(ref attempts);
+            throw new RedisConnectionException(ConnectionFailureType.UnableToConnect, "still down");
+        };
+
+        EnqueueReceipt receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
+
+        Assert.False(await receipt.Durable);
+        Assert.Equal(3, Volatile.Read(ref attempts));
+        Assert.Equal(2, meter.For("redismq.redis.mirror.retries")
+            .Count(r => r.Tags["broker.instance"] is "retry2"));
+        Assert.Equal(1, engine.GetEngineHealth().MirrorFailures);
+    }
+
+    [Fact]
+    public async Task Non_transient_mirror_failure_is_not_retried()
+    {
+        IDatabase? db = TryConnectRedis();
+        if (db is null)
+        {
+            return;
+        }
+
+        using var diag = new BrokerDiagnostics("retry3");
+        using var meter = new RedisMeterCollector();
+        string vhost = $"/retry-perm2-{Guid.NewGuid():N}";
+        await using var engine = new RedisStreamRouteEngine(
+            db, [vhost], replayOnStart: false, drainerCapacity: 16,
+            enforceEvictionGate: false, diagnostics: diag,
+            mirrorPolicy: new RedisMirrorPolicy
+            {
+                RetryCount = 2,
+                RetryDelay = TimeSpan.FromMilliseconds(1),
+            });
+        int attempts = 0;
+        engine.WriteOverrideForTest = _ =>
+        {
+            Interlocked.Increment(ref attempts);
+            throw new RedisServerException("wrong type");
+        };
+
+        EnqueueReceipt receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
+
+        Assert.False(await receipt.Durable);
+        Assert.Equal(1, Volatile.Read(ref attempts));
+        Assert.Equal(0, meter.For("redismq.redis.mirror.retries")
+            .Count(r => r.Tags["broker.instance"] is "retry3"));
+    }
+
     private static IDatabase? TryConnectRedis()
     {
         try

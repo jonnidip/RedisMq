@@ -94,6 +94,9 @@ public sealed class BrokerDiagnostics : IDisposable
         RedisPublishRefused = CreateCounter(
             "redismq.redis.publish.refused", "{publish}",
             "Publishes refused because the Redis backend is unavailable.");
+        RedisMirrorRetries = CreateCounter(
+            "redismq.redis.mirror.retries", "{retry}",
+            "Transient mirror writes retried by the drainer.");
         RedisReplayMessages = CreateCounter(
             "redismq.redis.replay.messages", "{message}", "Messages restored by startup replay.");
         RedisReplayFailures = CreateCounter(
@@ -179,6 +182,8 @@ public sealed class BrokerDiagnostics : IDisposable
     internal Counter<long> RedisDrainerSaturated { get; }
 
     internal Counter<long> RedisPublishRefused { get; }
+
+    internal Counter<long> RedisMirrorRetries { get; }
 
     internal Counter<long> RedisReplayMessages { get; }
 

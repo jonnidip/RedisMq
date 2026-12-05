@@ -35,6 +35,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
     private readonly object _healthLock = new();
     private long _mirrorFailures;
     private long _mirrorDropped;
+    private long _mirrorRetries;
     private DateTimeOffset? _lastMirrorFailureUtc;
     private DateTimeOffset? _lastMirrorDropUtc;
     private string? _lastError;
@@ -579,7 +580,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
 
                 if (IsBarrier(batch[index]))
                 {
-                    await ProcessSingleAsync(batch[index]);
+                    await ProcessSingleAsync(batch[index], ct);
                     index++;
                     continue;
                 }
@@ -593,7 +594,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
 
                 foreach ((WriteCommand command, Task write, long started) in pending)
                 {
-                    await CompleteAsync(command, write, started);
+                    await CompleteAsync(command, write, started, ct);
                 }
             }
         }
@@ -606,57 +607,119 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
             or WriteCommandKind.Remove
             or WriteCommandKind.DeleteQueue;
 
-    private async Task ProcessSingleAsync(WriteCommand command)
+    private async Task ProcessSingleAsync(WriteCommand command, CancellationToken ct)
     {
         long started = Stopwatch.GetTimestamp();
-        await CompleteAsync(command, WriteCommandToRedisAsync(command), started);
+        await CompleteAsync(command, WriteCommandToRedisAsync(command), started, ct);
     }
 
-    private async Task CompleteAsync(WriteCommand command, Task write, long started)
+    private static bool IsTransient(Exception ex) =>
+        ex is RedisConnectionException or RedisTimeoutException;
+
+    private TimeSpan RetryDelay(int attempt)
     {
-        bool succeeded = true;
-        try
+        double milliseconds = _mirrorPolicy.RetryDelay.TotalMilliseconds * Math.Pow(2, attempt - 1);
+        return TimeSpan.FromMilliseconds(Math.Min(milliseconds, 1000));
+    }
+
+    /// <summary>Runs one mirror write, retrying connection and timeout failures with
+    /// exponential backoff. Returns true on success and false when the drainer is
+    /// stopping; any other final failure is thrown to the caller.</summary>
+    private async Task<bool> ExecuteWithRetriesAsync(WriteCommand command, Task write, CancellationToken ct)
+    {
+        int attempt = 0;
+        while (true)
         {
-            await write;
-            if (_failureEpisode)
+            try
             {
-                _failureEpisode = false;
-                if (_diagnostics.IsLogEnabled(BrokerLogLevel.Information))
+                await write;
+                return true;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return false;
+            }
+            catch (Exception ex) when (IsTransient(ex)
+                                       && attempt < _mirrorPolicy.RetryCount
+                                       && !ct.IsCancellationRequested)
+            {
+                attempt++;
+                Interlocked.Increment(ref _mirrorRetries);
+                _diagnostics.Count(
+                    _diagnostics.RedisMirrorRetries,
+                    new TagList { { "kind", command.Kind.ToString() } });
+                try
                 {
-                    _diagnostics.WriteLog(
-                        BrokerLogLevel.Information,
-                        BrokerLogEvent.RedisMirrorRecovered,
-                        "redis mirror recovered");
+                    await Task.Delay(RetryDelay(attempt), ct);
                 }
+                catch (OperationCanceledException)
+                {
+                    return false;
+                }
+
+                write = WriteCommandToRedisAsync(command);
             }
         }
-        catch (Exception ex)
+    }
+
+    private async Task CompleteAsync(WriteCommand command, Task write, long started, CancellationToken ct)
+    {
+        bool succeeded = false;
+        try
         {
-            // Drainer is best-effort: memory is the system of record. A
-            // transient Redis failure drops the mirrored write; the in-memory
-            // state is already updated, and a waiting publisher is told the
-            // truth (basic.nack) rather than a lie.
-            succeeded = false;
-            Interlocked.Increment(ref _mirrorFailures);
-            string error = SanitizeMirrorError(ex);
-            lock (_healthLock)
+            bool completed = false;
+            Exception? failure = null;
+            try
             {
-                _lastMirrorFailureUtc = DateTimeOffset.UtcNow;
-                _lastError = error;
+                completed = await ExecuteWithRetriesAsync(command, write, ct);
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
             }
 
-            if (!_failureEpisode)
+            if (completed)
             {
-                _failureEpisode = true;
-                if (_diagnostics.IsLogEnabled(BrokerLogLevel.Error))
+                succeeded = true;
+                if (_failureEpisode)
                 {
-                    _diagnostics.WriteLog(
-                        BrokerLogLevel.Error,
-                        BrokerLogEvent.RedisMirrorFailed,
-                        "redis mirror write failed",
-                        ex,
-                        new KeyValuePair<string, object?>("kind", command.Kind.ToString()),
-                        new KeyValuePair<string, object?>("error", error));
+                    _failureEpisode = false;
+                    if (_diagnostics.IsLogEnabled(BrokerLogLevel.Information))
+                    {
+                        _diagnostics.WriteLog(
+                            BrokerLogLevel.Information,
+                            BrokerLogEvent.RedisMirrorRecovered,
+                            "redis mirror recovered");
+                    }
+                }
+            }
+            else if (failure is not null)
+            {
+                // Drainer is best-effort: memory is the system of record. A
+                // transient Redis failure drops the mirrored write; the in-memory
+                // state is already updated, and a waiting publisher is told the
+                // truth (basic.nack) rather than a lie.
+                Interlocked.Increment(ref _mirrorFailures);
+                string error = SanitizeMirrorError(failure);
+                lock (_healthLock)
+                {
+                    _lastMirrorFailureUtc = DateTimeOffset.UtcNow;
+                    _lastError = error;
+                }
+
+                if (!_failureEpisode)
+                {
+                    _failureEpisode = true;
+                    if (_diagnostics.IsLogEnabled(BrokerLogLevel.Error))
+                    {
+                        _diagnostics.WriteLog(
+                            BrokerLogLevel.Error,
+                            BrokerLogEvent.RedisMirrorFailed,
+                            "redis mirror write failed",
+                            failure,
+                            new KeyValuePair<string, object?>("kind", command.Kind.ToString()),
+                            new KeyValuePair<string, object?>("error", error));
+                    }
                 }
             }
         }
