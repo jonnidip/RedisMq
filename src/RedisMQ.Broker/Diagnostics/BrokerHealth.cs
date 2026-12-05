@@ -18,7 +18,19 @@ public sealed record EngineHealth(
     long MirrorDropped,
     DateTimeOffset? LastMirrorFailureUtc,
     DateTimeOffset? LastMirrorDropUtc,
-    string? LastError);
+    string? LastError)
+{
+    /// <summary><c>memory-only</c>, <c>disconnected</c>, <c>recovering</c>,
+    /// <c>degraded</c> or <c>healthy</c>.</summary>
+    public string MirrorState { get; init; } = "healthy";
+
+    /// <summary>True when a topology rebuild is owed after a write failure or drop.</summary>
+    public bool TopologyResyncPending { get; init; }
+
+    /// <summary>When the last failure episode cleared or the last topology rebuild
+    /// succeeded.</summary>
+    public DateTimeOffset? LastRecoveryUtc { get; init; }
+}
 
 /// <summary>A synchronous health snapshot for a host's liveness/readiness endpoint.
 /// <see cref="Detail"/> explains a not-ready state and is null when ready.</summary>

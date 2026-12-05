@@ -38,6 +38,7 @@ public sealed class EngineDiagnosticsTests
         Assert.False(health.Durable);
         Assert.Null(health.RedisConnected);
         Assert.Null(health.LastError);
+        Assert.Equal("memory-only", health.MirrorState);
     }
 
     [Fact]

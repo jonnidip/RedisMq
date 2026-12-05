@@ -48,6 +48,7 @@ public sealed class RecoveryRedisTests
         engine.Bind(vhost, "ex", "q", "rk");
 
         await WaitUntilAsync(() => engine.TopologyDirtyForTest, "topology did not go dirty");
+        Assert.True(engine.GetEngineHealth().TopologyResyncPending);
         Assert.Empty(await ReadTopologyAsync(db, vhost));
 
         engine.WriteOverrideForTest = null;
@@ -62,6 +63,7 @@ public sealed class RecoveryRedisTests
                                       && e.GetValueOrDefault("exchange") == "ex"
                                       && e.GetValueOrDefault("queue") == "q");
         Assert.False(engine.TopologyDirtyForTest);
+        Assert.False(engine.GetEngineHealth().TopologyResyncPending);
         Assert.Equal(1, meter.For("redismq.redis.topology.resyncs")
             .Count(r => r.Tags["broker.instance"] is "resync1"
                         && (string?)r.Tags["outcome"] == "success"));

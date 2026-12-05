@@ -21,5 +21,8 @@ public sealed class EngineDiagnosticsRedisTests
         Assert.False(health.Durable);
         Assert.Null(health.RedisConnected);
         Assert.Empty(engine.QueueSnapshots());
+        Assert.Equal("memory-only", health.MirrorState);
+        Assert.False(health.TopologyResyncPending);
+        Assert.Null(health.LastRecoveryUtc);
     }
 }

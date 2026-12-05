@@ -81,7 +81,10 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IDisposab
 
     /// <summary>A memory engine is never durable and has no Redis connection to lose.</summary>
     public EngineHealth GetEngineHealth() =>
-        new("memory", false, null, 0, 0, 0, null, null, null);
+        new("memory", false, null, 0, 0, 0, null, null, null)
+        {
+            MirrorState = "memory-only",
+        };
 
     /// <summary>Every declared queue's ready and consumer counts under the engine gate;
     /// unacked deliveries are connection state the server overlays.</summary>

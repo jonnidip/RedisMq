@@ -133,6 +133,7 @@ public sealed class ObservabilityRedisTests
         Assert.True(health.Durable);
         Assert.True(health.RedisConnected);
         Assert.Equal(0, health.DrainerDepth);
+        Assert.Equal("healthy", health.MirrorState);
     }
 
     [Fact]
@@ -414,6 +415,36 @@ public sealed class ObservabilityRedisTests
         Assert.Equal(1, Volatile.Read(ref attempts));
         Assert.Equal(0, meter.For("redismq.redis.mirror.retries")
             .Count(r => r.Tags["broker.instance"] is "retry3"));
+    }
+
+    [Fact]
+    public async Task Mirror_state_reports_disconnected_degraded_and_recovered()
+    {
+        IDatabase? db = TryConnectRedis();
+        if (db is null)
+        {
+            return;
+        }
+
+        string vhost = $"/health-state-{Guid.NewGuid():N}";
+        await using var engine = new RedisStreamRouteEngine(
+            db, [vhost], replayOnStart: false, drainerCapacity: 16,
+            enforceEvictionGate: false,
+            mirrorPolicy: new RedisMirrorPolicy { RetryCount = 0 });
+
+        engine.IsConnectedForTest = () => false;
+        Assert.Equal("disconnected", engine.GetEngineHealth().MirrorState);
+
+        engine.IsConnectedForTest = () => true;
+        engine.WriteOverrideForTest = _ => throw new InvalidOperationException("mirror down");
+        Assert.False(await engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q").Durable);
+        Assert.Equal("degraded", engine.GetEngineHealth().MirrorState);
+
+        engine.WriteOverrideForTest = null;
+        Assert.True(await engine.Enqueue(vhost, "q", new ContentProperties(), [2], "", "q").Durable);
+        EngineHealth recovered = engine.GetEngineHealth();
+        Assert.Equal("healthy", recovered.MirrorState);
+        Assert.NotNull(recovered.LastRecoveryUtc);
     }
 
     private static IDatabase? TryConnectRedis()

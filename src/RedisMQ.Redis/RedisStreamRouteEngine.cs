@@ -39,7 +39,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
     private DateTimeOffset? _lastMirrorFailureUtc;
     private DateTimeOffset? _lastMirrorDropUtc;
     private string? _lastError;
-    private bool _failureEpisode;
+    private volatile bool _failureEpisode;
     private IDisposable? _depthGauge;
 
     // Exclusive queue ownership and auto-delete consumer tracking for connection
@@ -186,11 +186,13 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
         DateTimeOffset? lastFailure;
         DateTimeOffset? lastDrop;
         string? lastError;
+        DateTimeOffset? lastRecovery;
         lock (_healthLock)
         {
             lastFailure = _lastMirrorFailureUtc;
             lastDrop = _lastMirrorDropUtc;
             lastError = _lastError;
+            lastRecovery = _lastRecoveryUtc;
         }
 
         return new EngineHealth(
@@ -202,7 +204,12 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
             Interlocked.Read(ref _mirrorDropped),
             lastFailure,
             lastDrop,
-            lastError);
+            lastError)
+        {
+            MirrorState = GetMirrorState(),
+            TopologyResyncPending = Volatile.Read(ref _topologyDirty) != 0,
+            LastRecoveryUtc = lastRecovery,
+        };
     }
 
     /// <summary>Queue depth and consumer counts come from the inner memory store; both
@@ -711,6 +718,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
                 if (_failureEpisode)
                 {
                     _failureEpisode = false;
+                    MarkRecovered();
                     if (_diagnostics.IsLogEnabled(BrokerLogLevel.Information))
                     {
                         _diagnostics.WriteLog(

@@ -331,4 +331,29 @@ public sealed partial class RedisStreamRouteEngine
             _lastRecoveryUtc = DateTimeOffset.UtcNow;
         }
     }
+
+    private string GetMirrorState()
+    {
+        if (_redis is null)
+        {
+            return "memory-only";
+        }
+
+        if (!IsRedisConnected)
+        {
+            return "disconnected";
+        }
+
+        if (Volatile.Read(ref _resyncQueued) != 0)
+        {
+            return "recovering";
+        }
+
+        if (Volatile.Read(ref _topologyDirty) != 0 || _failureEpisode)
+        {
+            return "degraded";
+        }
+
+        return "healthy";
+    }
 }
