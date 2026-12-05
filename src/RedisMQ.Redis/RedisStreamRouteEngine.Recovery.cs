@@ -5,4 +5,16 @@ namespace RedisMQ.Redis;
 public sealed partial class RedisStreamRouteEngine
 {
     private readonly RedisMirrorPolicy _mirrorPolicy;
+
+    private Func<bool>? _isConnectedForTest;
+
+    /// <summary>Test seam: overrides the multiplexer's connection state.</summary>
+    internal Func<bool>? IsConnectedForTest
+    {
+        get => Volatile.Read(ref _isConnectedForTest);
+        set => Volatile.Write(ref _isConnectedForTest, value);
+    }
+
+    private bool IsRedisConnected =>
+        IsConnectedForTest?.Invoke() ?? _redis?.Multiplexer.IsConnected ?? false;
 }

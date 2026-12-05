@@ -263,6 +263,16 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
             return _memory.Enqueue(vhost, queue, properties, body, exchange, routingKey);
         }
 
+        if (_mirrorPolicy.FailurePolicy == RedisFailurePolicy.FailFast && !IsRedisConnected)
+        {
+            // Admission contract: while the backend is disconnected the mirror cannot
+            // promise durability, so the publish is refused before it touches memory.
+            _diagnostics.Count(
+                _diagnostics.RedisPublishRefused,
+                new TagList { { "reason", "redis_unavailable" } });
+            return new EnqueueReceipt(0, ValueTask.FromResult(false), []);
+        }
+
         if (!_drainerSlots.Wait(0))
         {
             // Backpressure contract: no slot means the mirror cannot promise

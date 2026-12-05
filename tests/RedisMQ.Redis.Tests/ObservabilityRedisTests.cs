@@ -236,6 +236,75 @@ public sealed class ObservabilityRedisTests
             measurement => Assert.InRange((long)measurement.Value, 1, 16));
     }
 
+    [Fact]
+    public async Task FailFast_refuses_publish_before_memory_when_redis_is_disconnected()
+    {
+        IDatabase? db = TryConnectRedis();
+        if (db is null)
+        {
+            return;
+        }
+
+        using var diag = new BrokerDiagnostics("gate1");
+        using var meter = new RedisMeterCollector();
+        string vhost = $"/gate-{Guid.NewGuid():N}";
+        await using var engine = new RedisStreamRouteEngine(
+            db, [vhost], replayOnStart: false, drainerCapacity: 16,
+            enforceEvictionGate: false, diagnostics: diag);
+        engine.DeclareQueue(new QueueInfo(vhost, "q"));
+        engine.IsConnectedForTest = () => false;
+
+        EnqueueReceipt refused = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
+
+        Assert.Equal(0UL, refused.EnvelopeId);
+        Assert.False(await refused.Durable);
+        Assert.Equal(GetClaimOutcome.Empty, engine.TryClaimForGet(vhost, "q", out _, out _));
+        Assert.Equal(1, meter.For("redismq.redis.publish.refused").Count(
+            r => r.Tags["broker.instance"] is "gate1"
+                 && (string?)r.Tags["reason"] == "redis_unavailable"));
+    }
+
+    [Fact]
+    public async Task BestEffort_lands_the_message_in_memory_when_redis_is_disconnected()
+    {
+        IDatabase? db = TryConnectRedis();
+        if (db is null)
+        {
+            return;
+        }
+
+        string vhost = $"/gate-best-{Guid.NewGuid():N}";
+        await using var engine = new RedisStreamRouteEngine(
+            db, [vhost], replayOnStart: false, drainerCapacity: 16,
+            enforceEvictionGate: false,
+            mirrorPolicy: new RedisMirrorPolicy
+            {
+                FailurePolicy = RedisFailurePolicy.BestEffort,
+                RetryCount = 0,
+            });
+        engine.DeclareQueue(new QueueInfo(vhost, "q"));
+        engine.IsConnectedForTest = () => false;
+        engine.WriteOverrideForTest = _ => throw new InvalidOperationException("redis down");
+
+        EnqueueReceipt receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
+
+        Assert.NotEqual(0UL, receipt.EnvelopeId);
+        Assert.False(await receipt.Durable);
+        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet(vhost, "q", out InMemoryMessage? claimed, out _));
+        Assert.Equal([1], claimed!.Body);
+    }
+
+    [Fact]
+    public async Task Memory_only_engine_does_not_apply_the_gate()
+    {
+        await using var engine = new RedisStreamRouteEngine(null!, ["/"], replayOnStart: false);
+
+        EnqueueReceipt receipt = engine.Enqueue("/", "q", new ContentProperties(), [1], "", "q");
+
+        Assert.NotEqual(0UL, receipt.EnvelopeId);
+        Assert.True(await receipt.Durable);
+    }
+
     private static IDatabase? TryConnectRedis()
     {
         try
