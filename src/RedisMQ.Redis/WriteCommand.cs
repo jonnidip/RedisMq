@@ -181,13 +181,17 @@ public sealed record WriteCommand
         Queue = queue,
     };
 
+    /// <summary>Asks the drainer to rebuild the topology streams from memory. Never
+    /// serialized or replayed.</summary>
+    public static WriteCommand ResyncTopology() => new() { Kind = WriteCommandKind.ResyncTopology };
+
     // ---------- stream field serialization ----------
 
     /// <summary>Serializes this command to stream field/value pairs.</summary>
     public (string Field, string Value)[] ToStreamFields()    {
-        if (Kind == WriteCommandKind.Delta)
+        if (Kind is WriteCommandKind.Delta or WriteCommandKind.ResyncTopology)
         {
-            throw new InvalidOperationException("delta commands are not replayed");
+            throw new InvalidOperationException($"{Kind} commands are not replayed");
         }
 
         var fields = new List<(string Field, string Value)>
@@ -351,6 +355,8 @@ public sealed record WriteCommand
 
             WriteCommandKind.Delta => throw new InvalidOperationException("delta commands are not replayed"),
 
+            WriteCommandKind.ResyncTopology => throw new InvalidOperationException("resync commands are not replayed"),
+
             _ => throw new InvalidOperationException($"Unknown write command kind: {kind}"),
         };
     }
@@ -409,4 +415,5 @@ public enum WriteCommandKind
     Remove,
     RemoveStreamIds,
     Delta,
+    ResyncTopology,
 }

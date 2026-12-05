@@ -97,6 +97,9 @@ public sealed class BrokerDiagnostics : IDisposable
         RedisMirrorRetries = CreateCounter(
             "redismq.redis.mirror.retries", "{retry}",
             "Transient mirror writes retried by the drainer.");
+        RedisTopologyResyncs = CreateCounter(
+            "redismq.redis.topology.resyncs", "{resync}",
+            "Topology resync attempts, by outcome.");
         RedisReplayMessages = CreateCounter(
             "redismq.redis.replay.messages", "{message}", "Messages restored by startup replay.");
         RedisReplayFailures = CreateCounter(
@@ -184,6 +187,8 @@ public sealed class BrokerDiagnostics : IDisposable
     internal Counter<long> RedisPublishRefused { get; }
 
     internal Counter<long> RedisMirrorRetries { get; }
+
+    internal Counter<long> RedisTopologyResyncs { get; }
 
     internal Counter<long> RedisReplayMessages { get; }
 

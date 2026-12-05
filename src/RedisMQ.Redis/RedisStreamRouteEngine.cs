@@ -528,6 +528,11 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
     /// operation from commands abandoned at shutdown.</summary>
     private void CountMirrorDropped(WriteCommand command, string reason = "channel_full")
     {
+        if (reason == "channel_full")
+        {
+            MarkTopologyDirty(command);
+        }
+
         Interlocked.Increment(ref _mirrorDropped);
         lock (_healthLock)
         {
@@ -578,6 +583,13 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
                     break;
                 }
 
+                if (batch[index].Kind == WriteCommandKind.ResyncTopology)
+                {
+                    await ProcessResyncAsync(ct);
+                    index++;
+                    continue;
+                }
+
                 if (IsBarrier(batch[index]))
                 {
                     await ProcessSingleAsync(batch[index], ct);
@@ -605,7 +617,8 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
     private static bool IsBarrier(WriteCommand command) =>
         command.Kind is WriteCommandKind.Delta
             or WriteCommandKind.Remove
-            or WriteCommandKind.DeleteQueue;
+            or WriteCommandKind.DeleteQueue
+            or WriteCommandKind.ResyncTopology;
 
     private async Task ProcessSingleAsync(WriteCommand command, CancellationToken ct)
     {
@@ -700,6 +713,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
                 // state is already updated, and a waiting publisher is told the
                 // truth (basic.nack) rather than a lie.
                 Interlocked.Increment(ref _mirrorFailures);
+                MarkTopologyDirty(command);
                 string error = SanitizeMirrorError(failure);
                 lock (_healthLock)
                 {

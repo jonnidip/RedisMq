@@ -15,6 +15,11 @@ public static class RedisKeys
     /// <param name="vhost">Vhost name (scope).</param>
     public static string TopologyKey(string vhost) => $"{{mq:top:{vhost}}}";
 
+    /// <summary>Temporary key for an atomic topology rebuild. Shares the vhost hash tag
+    /// with <see cref="TopologyKey(string)"/> so RENAME stays in one cluster slot.</summary>
+    /// <param name="vhost">Vhost name (scope).</param>
+    public static string TopologyResyncKey(string vhost) => $"{{mq:top:{vhost}}}:resync";
+
     /// <summary>Builds the per-queue write-ahead log stream key.</summary>
     /// <param name="vhost">Vhost name (scope).</param>
     /// <param name="queue">Queue name.</param>
