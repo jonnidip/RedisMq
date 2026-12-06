@@ -4,6 +4,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using RedisMQ.Broker.Server;
 using RedisMQ.Hosting;
+using RedisMQ.Redis;
 using Xunit;
 
 namespace RedisMQ.Hosting.Tests;
@@ -34,6 +35,11 @@ public sealed class ConfigurationBindingTests
             ["RedisMQ:Redis:DrainerCapacity"] = "64",
             ["RedisMQ:Redis:DrainerBatchSize"] = "32",
             ["RedisMQ:Redis:EnforceEvictionGate"] = "false",
+            ["RedisMQ:Redis:FailurePolicy"] = "BestEffort",
+            ["RedisMQ:Redis:MirrorRetryCount"] = "2",
+            ["RedisMQ:Redis:MirrorRetryDelay"] = "00:00:00.250",
+            ["RedisMQ:Redis:ResyncTopologyOnReconnect"] = "false",
+            ["RedisMQ:Redis:TopologyResyncInterval"] = "00:00:05",
         }).Build();
 
     [Fact]
@@ -75,5 +81,10 @@ public sealed class ConfigurationBindingTests
         Assert.Equal(64, redis.DrainerCapacity);
         Assert.Equal(32, redis.DrainerBatchSize);
         Assert.False(redis.EnforceEvictionGate);
+        Assert.Equal(RedisFailurePolicy.BestEffort, redis.FailurePolicy);
+        Assert.Equal(2, redis.MirrorRetryCount);
+        Assert.Equal(TimeSpan.FromMilliseconds(250), redis.MirrorRetryDelay);
+        Assert.False(redis.ResyncTopologyOnReconnect);
+        Assert.Equal(TimeSpan.FromSeconds(5), redis.TopologyResyncInterval);
     }
 }

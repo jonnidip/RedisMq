@@ -91,6 +91,15 @@ public sealed class BrokerDiagnostics : IDisposable
             "redismq.redis.mirror.dropped", "{command}", "Commands that could not enter the drainer channel.");
         RedisDrainerSaturated = CreateCounter(
             "redismq.redis.drainer.saturated", "{publish}", "Publishes refused because no drainer slot was free.");
+        RedisPublishRefused = CreateCounter(
+            "redismq.redis.publish.refused", "{publish}",
+            "Publishes refused because the Redis backend is unavailable.");
+        RedisMirrorRetries = CreateCounter(
+            "redismq.redis.mirror.retries", "{retry}",
+            "Transient mirror writes retried by the drainer.");
+        RedisTopologyResyncs = CreateCounter(
+            "redismq.redis.topology.resyncs", "{resync}",
+            "Topology resync attempts, by outcome.");
         RedisReplayMessages = CreateCounter(
             "redismq.redis.replay.messages", "{message}", "Messages restored by startup replay.");
         RedisReplayFailures = CreateCounter(
@@ -174,6 +183,12 @@ public sealed class BrokerDiagnostics : IDisposable
     internal Counter<long> RedisMirrorDropped { get; }
 
     internal Counter<long> RedisDrainerSaturated { get; }
+
+    internal Counter<long> RedisPublishRefused { get; }
+
+    internal Counter<long> RedisMirrorRetries { get; }
+
+    internal Counter<long> RedisTopologyResyncs { get; }
 
     internal Counter<long> RedisReplayMessages { get; }
 

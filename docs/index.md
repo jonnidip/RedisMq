@@ -67,8 +67,8 @@ benchmarks/RedisMQ.Benchmarks/ # real-client performance gate and JSON report
 - Connection/channel profiles and tuning beyond RabbitMQ defaults.
 - Performance: the pipelined Redis mirror and the v1 envelope gate have landed; see
   [`PERFORMANCE.md`](PERFORMANCE.md).
-- Operational hardening: certificate hot-reload, Redis failure recovery policy,
-  runtime user/vhost/permission management.
+- Operational hardening: certificate hot-reload and runtime
+  user/vhost/permission management.
 
 ## SDD artifacts
 

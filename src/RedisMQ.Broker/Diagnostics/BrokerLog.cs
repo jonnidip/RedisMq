@@ -41,6 +41,8 @@ public enum BrokerLogEvent
     RedisMirrorRecovered,
     DrainerSaturated,
     TlsHandshakeFailed,
+    RedisTopologyResynced,
+    RedisTopologyResyncFailed,
 }
 
 /// <summary>One structured log record: the event id is stable, the message is

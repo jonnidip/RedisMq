@@ -133,6 +133,7 @@ public sealed class ObservabilityRedisTests
         Assert.True(health.Durable);
         Assert.True(health.RedisConnected);
         Assert.Equal(0, health.DrainerDepth);
+        Assert.Equal("healthy", health.MirrorState);
     }
 
     [Fact]
@@ -236,6 +237,286 @@ public sealed class ObservabilityRedisTests
             measurement => Assert.InRange((long)measurement.Value, 1, 16));
     }
 
+    [Fact]
+    public async Task FailFast_refuses_publish_before_memory_when_redis_is_disconnected()
+    {
+        IDatabase? db = TryConnectRedis();
+        if (db is null)
+        {
+            return;
+        }
+
+        using var diag = new BrokerDiagnostics("gate1");
+        using var meter = new RedisMeterCollector();
+        string vhost = $"/gate-{Guid.NewGuid():N}";
+        await using var engine = new RedisStreamRouteEngine(
+            db, [vhost], replayOnStart: false, drainerCapacity: 16,
+            enforceEvictionGate: false, diagnostics: diag);
+        engine.DeclareQueue(new QueueInfo(vhost, "q"));
+        engine.IsConnectedForTest = () => false;
+
+        EnqueueReceipt refused = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
+
+        Assert.Equal(0UL, refused.EnvelopeId);
+        Assert.False(await refused.Durable);
+        Assert.Equal(GetClaimOutcome.Empty, engine.TryClaimForGet(vhost, "q", out _, out _));
+        Assert.Equal(1, meter.For("redismq.redis.publish.refused").Count(
+            r => r.Tags["broker.instance"] is "gate1"
+                 && (string?)r.Tags["reason"] == "redis_unavailable"));
+    }
+
+    [Fact]
+    public async Task BestEffort_lands_the_message_in_memory_when_redis_is_disconnected()
+    {
+        IDatabase? db = TryConnectRedis();
+        if (db is null)
+        {
+            return;
+        }
+
+        string vhost = $"/gate-best-{Guid.NewGuid():N}";
+        await using var engine = new RedisStreamRouteEngine(
+            db, [vhost], replayOnStart: false, drainerCapacity: 16,
+            enforceEvictionGate: false,
+            mirrorPolicy: new RedisMirrorPolicy
+            {
+                FailurePolicy = RedisFailurePolicy.BestEffort,
+                RetryCount = 0,
+            });
+        engine.DeclareQueue(new QueueInfo(vhost, "q"));
+        engine.IsConnectedForTest = () => false;
+        engine.WriteOverrideForTest = _ => throw new InvalidOperationException("redis down");
+
+        EnqueueReceipt receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
+
+        Assert.NotEqual(0UL, receipt.EnvelopeId);
+        Assert.False(await receipt.Durable);
+        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet(vhost, "q", out InMemoryMessage? claimed, out _));
+        Assert.Equal([1], claimed!.Body);
+    }
+
+    [Fact]
+    public async Task Memory_only_engine_does_not_apply_the_gate()
+    {
+        await using var engine = new RedisStreamRouteEngine(null!, ["/"], replayOnStart: false);
+
+        EnqueueReceipt receipt = engine.Enqueue("/", "q", new ContentProperties(), [1], "", "q");
+
+        Assert.NotEqual(0UL, receipt.EnvelopeId);
+        Assert.True(await receipt.Durable);
+    }
+
+    [Fact]
+    public async Task Transient_mirror_failure_is_retried_until_success()
+    {
+        IDatabase? db = TryConnectRedis();
+        if (db is null)
+        {
+            return;
+        }
+
+        using var diag = new BrokerDiagnostics("retry1");
+        using var meter = new RedisMeterCollector();
+        string vhost = $"/retry-{Guid.NewGuid():N}";
+        await using var engine = new RedisStreamRouteEngine(
+            db, [vhost], replayOnStart: false, drainerCapacity: 16,
+            enforceEvictionGate: false, diagnostics: diag,
+            mirrorPolicy: new RedisMirrorPolicy
+            {
+                RetryCount = 2,
+                RetryDelay = TimeSpan.FromMilliseconds(1),
+            });
+        int attempts = 0;
+        engine.WriteOverrideForTest = _ =>
+        {
+            if (Interlocked.Increment(ref attempts) <= 2)
+            {
+                throw new RedisConnectionException(ConnectionFailureType.UnableToConnect, "transient");
+            }
+
+            return Task.CompletedTask;
+        };
+
+        EnqueueReceipt receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
+
+        Assert.True(await receipt.Durable);
+        Assert.Equal(3, Volatile.Read(ref attempts));
+        Assert.Equal(2, meter.For("redismq.redis.mirror.retries")
+            .Count(r => r.Tags["broker.instance"] is "retry1"));
+        Assert.Equal(0, engine.GetEngineHealth().MirrorFailures);
+    }
+
+    [Fact]
+    public async Task Topology_retries_keep_declarations_in_order()
+    {
+        IDatabase? db = TryConnectRedis();
+        if (db is null)
+        {
+            return;
+        }
+
+        string vhost = $"/topology-order-{Guid.NewGuid():N}";
+        await using var engine = new RedisStreamRouteEngine(
+            db, [vhost], replayOnStart: false, drainerCapacity: 16,
+            enforceEvictionGate: false,
+            mirrorPolicy: new RedisMirrorPolicy
+            {
+                RetryCount = 2,
+                RetryDelay = TimeSpan.FromMilliseconds(1),
+                ResyncTopologyOnReconnect = false,
+            });
+
+        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int attempts = 0;
+        engine.WriteOverrideForTest = async command =>
+        {
+            if (command.Kind == WriteCommandKind.DeclareExchange)
+            {
+                blocked.TrySetResult();
+                await release.Task;
+                return;
+            }
+
+            if (command.Kind == WriteCommandKind.DeclareQueue)
+            {
+                if (Interlocked.Increment(ref attempts) == 1)
+                {
+                    throw new RedisConnectionException(
+                        ConnectionFailureType.UnableToConnect, "transient");
+                }
+
+                await db.StreamAddAsync(
+                    RedisKeys.TopologyKey(vhost),
+                    command.ToStreamFields()
+                        .Select(field => new NameValueEntry(field.Field, field.Value))
+                        .ToArray());
+            }
+        };
+
+        // Park the drainer on a barrier so both declares enter the next batch: the
+        // first fails once and retries, the second would otherwise be written first.
+        engine.DeclareExchange(new ExchangeInfo(vhost, "gate", "direct"));
+        await blocked.Task.WaitAsync(
+            TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        engine.DeclareQueue(new QueueInfo(vhost, "q", MaxLength: 7));
+        engine.DeclareQueue(new QueueInfo(vhost, "q", MaxLength: 9));
+        release.TrySetResult();
+
+        string topologyKey = RedisKeys.TopologyKey(vhost);
+        await WaitUntilAsync(
+            async () => await db.StreamLengthAsync(topologyKey) == 2,
+            "both declares were mirrored");
+        List<Dictionary<string, string>> entries = await ReadTopologyAsync(db, vhost);
+        Assert.Equal(
+            ["7", "9"],
+            entries
+                .Where(entry => entry.GetValueOrDefault("kind") == "DeclareQueue"
+                                && entry.GetValueOrDefault("queue") == "q")
+                .Select(entry => entry.GetValueOrDefault("x-max-length")));
+    }
+
+    [Fact]
+    public async Task Permanent_transient_failure_nacks_after_the_retry_budget()
+    {
+        IDatabase? db = TryConnectRedis();
+        if (db is null)
+        {
+            return;
+        }
+
+        using var diag = new BrokerDiagnostics("retry2");
+        using var meter = new RedisMeterCollector();
+        string vhost = $"/retry-perm-{Guid.NewGuid():N}";
+        await using var engine = new RedisStreamRouteEngine(
+            db, [vhost], replayOnStart: false, drainerCapacity: 16,
+            enforceEvictionGate: false, diagnostics: diag,
+            mirrorPolicy: new RedisMirrorPolicy
+            {
+                RetryCount = 2,
+                RetryDelay = TimeSpan.FromMilliseconds(1),
+            });
+        int attempts = 0;
+        engine.WriteOverrideForTest = _ =>
+        {
+            Interlocked.Increment(ref attempts);
+            throw new RedisConnectionException(ConnectionFailureType.UnableToConnect, "still down");
+        };
+
+        EnqueueReceipt receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
+
+        Assert.False(await receipt.Durable);
+        Assert.Equal(3, Volatile.Read(ref attempts));
+        Assert.Equal(2, meter.For("redismq.redis.mirror.retries")
+            .Count(r => r.Tags["broker.instance"] is "retry2"));
+        Assert.Equal(1, engine.GetEngineHealth().MirrorFailures);
+    }
+
+    [Fact]
+    public async Task Non_transient_mirror_failure_is_not_retried()
+    {
+        IDatabase? db = TryConnectRedis();
+        if (db is null)
+        {
+            return;
+        }
+
+        using var diag = new BrokerDiagnostics("retry3");
+        using var meter = new RedisMeterCollector();
+        string vhost = $"/retry-perm2-{Guid.NewGuid():N}";
+        await using var engine = new RedisStreamRouteEngine(
+            db, [vhost], replayOnStart: false, drainerCapacity: 16,
+            enforceEvictionGate: false, diagnostics: diag,
+            mirrorPolicy: new RedisMirrorPolicy
+            {
+                RetryCount = 2,
+                RetryDelay = TimeSpan.FromMilliseconds(1),
+            });
+        int attempts = 0;
+        engine.WriteOverrideForTest = _ =>
+        {
+            Interlocked.Increment(ref attempts);
+            throw new RedisServerException("wrong type");
+        };
+
+        EnqueueReceipt receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
+
+        Assert.False(await receipt.Durable);
+        Assert.Equal(1, Volatile.Read(ref attempts));
+        Assert.Equal(0, meter.For("redismq.redis.mirror.retries")
+            .Count(r => r.Tags["broker.instance"] is "retry3"));
+    }
+
+    [Fact]
+    public async Task Mirror_state_reports_disconnected_degraded_and_recovered()
+    {
+        IDatabase? db = TryConnectRedis();
+        if (db is null)
+        {
+            return;
+        }
+
+        string vhost = $"/health-state-{Guid.NewGuid():N}";
+        await using var engine = new RedisStreamRouteEngine(
+            db, [vhost], replayOnStart: false, drainerCapacity: 16,
+            enforceEvictionGate: false,
+            mirrorPolicy: new RedisMirrorPolicy { RetryCount = 0 });
+
+        engine.IsConnectedForTest = () => false;
+        Assert.Equal("disconnected", engine.GetEngineHealth().MirrorState);
+
+        engine.IsConnectedForTest = () => true;
+        engine.WriteOverrideForTest = _ => throw new InvalidOperationException("mirror down");
+        Assert.False(await engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q").Durable);
+        Assert.Equal("degraded", engine.GetEngineHealth().MirrorState);
+
+        engine.WriteOverrideForTest = null;
+        Assert.True(await engine.Enqueue(vhost, "q", new ContentProperties(), [2], "", "q").Durable);
+        EngineHealth recovered = engine.GetEngineHealth();
+        Assert.Equal("healthy", recovered.MirrorState);
+        Assert.NotNull(recovered.LastRecoveryUtc);
+    }
+
     private static IDatabase? TryConnectRedis()
     {
         try
@@ -252,6 +533,43 @@ public sealed class ObservabilityRedisTests
         }
 
         return null;
+    }
+
+    private static async Task<List<Dictionary<string, string>>> ReadTopologyAsync(
+        IDatabase db, string vhost)
+    {
+        RedisResult result = await db.ExecuteAsync("XRANGE", RedisKeys.TopologyKey(vhost), "-", "+");
+        List<Dictionary<string, string>> entries = [];
+        for (int i = 0; i < result.Length; i++)
+        {
+            var entry = result[i];
+            var fields = (string[])entry[1]!;
+            Dictionary<string, string> dict = new(StringComparer.Ordinal);
+            for (int j = 0; j < fields.Length; j += 2)
+            {
+                dict[fields[j]!] = fields[j + 1]!;
+            }
+
+            entries.Add(dict);
+        }
+
+        return entries;
+    }
+
+    private static async Task WaitUntilAsync(Func<Task<bool>> condition, string description)
+    {
+        DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (await condition())
+            {
+                return;
+            }
+
+            await Task.Delay(25, TestContext.Current.CancellationToken);
+        }
+
+        Assert.Fail($"Timed out waiting for {description}");
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition, string description)
