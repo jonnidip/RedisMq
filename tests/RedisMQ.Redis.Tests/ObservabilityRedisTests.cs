@@ -347,6 +347,76 @@ public sealed class ObservabilityRedisTests
     }
 
     [Fact]
+    public async Task Topology_retries_keep_declarations_in_order()
+    {
+        IDatabase? db = TryConnectRedis();
+        if (db is null)
+        {
+            return;
+        }
+
+        string vhost = $"/topology-order-{Guid.NewGuid():N}";
+        await using var engine = new RedisStreamRouteEngine(
+            db, [vhost], replayOnStart: false, drainerCapacity: 16,
+            enforceEvictionGate: false,
+            mirrorPolicy: new RedisMirrorPolicy
+            {
+                RetryCount = 2,
+                RetryDelay = TimeSpan.FromMilliseconds(1),
+                ResyncTopologyOnReconnect = false,
+            });
+
+        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int attempts = 0;
+        engine.WriteOverrideForTest = async command =>
+        {
+            if (command.Kind == WriteCommandKind.DeclareExchange)
+            {
+                blocked.TrySetResult();
+                await release.Task;
+                return;
+            }
+
+            if (command.Kind == WriteCommandKind.DeclareQueue)
+            {
+                if (Interlocked.Increment(ref attempts) == 1)
+                {
+                    throw new RedisConnectionException(
+                        ConnectionFailureType.UnableToConnect, "transient");
+                }
+
+                await db.StreamAddAsync(
+                    RedisKeys.TopologyKey(vhost),
+                    command.ToStreamFields()
+                        .Select(field => new NameValueEntry(field.Field, field.Value))
+                        .ToArray());
+            }
+        };
+
+        // Park the drainer on a barrier so both declares enter the next batch: the
+        // first fails once and retries, the second would otherwise be written first.
+        engine.DeclareExchange(new ExchangeInfo(vhost, "gate", "direct"));
+        await blocked.Task.WaitAsync(
+            TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        engine.DeclareQueue(new QueueInfo(vhost, "q", MaxLength: 7));
+        engine.DeclareQueue(new QueueInfo(vhost, "q", MaxLength: 9));
+        release.TrySetResult();
+
+        string topologyKey = RedisKeys.TopologyKey(vhost);
+        await WaitUntilAsync(
+            async () => await db.StreamLengthAsync(topologyKey) == 2,
+            "both declares were mirrored");
+        List<Dictionary<string, string>> entries = await ReadTopologyAsync(db, vhost);
+        Assert.Equal(
+            ["7", "9"],
+            entries
+                .Where(entry => entry.GetValueOrDefault("kind") == "DeclareQueue"
+                                && entry.GetValueOrDefault("queue") == "q")
+                .Select(entry => entry.GetValueOrDefault("x-max-length")));
+    }
+
+    [Fact]
     public async Task Permanent_transient_failure_nacks_after_the_retry_budget()
     {
         IDatabase? db = TryConnectRedis();
@@ -463,6 +533,43 @@ public sealed class ObservabilityRedisTests
         }
 
         return null;
+    }
+
+    private static async Task<List<Dictionary<string, string>>> ReadTopologyAsync(
+        IDatabase db, string vhost)
+    {
+        RedisResult result = await db.ExecuteAsync("XRANGE", RedisKeys.TopologyKey(vhost), "-", "+");
+        List<Dictionary<string, string>> entries = [];
+        for (int i = 0; i < result.Length; i++)
+        {
+            var entry = result[i];
+            var fields = (string[])entry[1]!;
+            Dictionary<string, string> dict = new(StringComparer.Ordinal);
+            for (int j = 0; j < fields.Length; j += 2)
+            {
+                dict[fields[j]!] = fields[j + 1]!;
+            }
+
+            entries.Add(dict);
+        }
+
+        return entries;
+    }
+
+    private static async Task WaitUntilAsync(Func<Task<bool>> condition, string description)
+    {
+        DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (await condition())
+            {
+                return;
+            }
+
+            await Task.Delay(25, TestContext.Current.CancellationToken);
+        }
+
+        Assert.Fail($"Timed out waiting for {description}");
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition, string description)

@@ -634,12 +634,19 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
     }
 
     /// <summary>Commands whose Redis effect depends on the completion of an earlier
-    /// write in the same batch. Issued and awaited one at a time.</summary>
+    /// write in the same batch. Issued and awaited one at a time. Topology commands
+    /// are barriers so a retried declare/bind/unbind cannot overtake a later one and
+    /// leave the replayed log in the wrong order; they are rare, so the lost
+    /// pipelining is not on a measured path.</summary>
     private static bool IsBarrier(WriteCommand command) =>
         command.Kind is WriteCommandKind.Delta
             or WriteCommandKind.Remove
             or WriteCommandKind.DeleteQueue
-            or WriteCommandKind.ResyncTopology;
+            or WriteCommandKind.ResyncTopology
+            or WriteCommandKind.DeclareExchange
+            or WriteCommandKind.DeclareQueue
+            or WriteCommandKind.Bind
+            or WriteCommandKind.Unbind;
 
     private async Task ProcessSingleAsync(WriteCommand command, CancellationToken ct)
     {

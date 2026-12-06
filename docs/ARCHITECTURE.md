@@ -362,8 +362,11 @@ that entered memory.
 The drainer retries only `RedisConnectionException` and `RedisTimeoutException`, with
 exponential backoff bounded by `RetryCount` and `RetryDelay`. A final failure counts
 one mirror failure, nacks the waiting publisher and starts a failure episode; a later
-success clears it and records `LastRecoveryUtc`. Retries run inside the drainer, so
-ordering is preserved at the cost of head-of-line latency during a blip.
+success clears it and records `LastRecoveryUtc`. Topology writes are barriers, so a
+retried declare, bind or unbind cannot overtake a later one and leave the replayed
+log in the wrong order. Message writes stay pipelined: a retried `XADD` can duplicate
+or reorder under at-least-once, and a blip costs head-of-line confirm latency for the
+commands behind it.
 
 ### Deltas
 

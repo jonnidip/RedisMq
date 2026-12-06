@@ -303,6 +303,7 @@ public sealed partial class RedisStreamRouteEngine
             }
 
             await _redis.KeyDeleteAsync(RedisKeys.QueueKey(vhost, queue));
+            ForgetQueue(vhost, queue);
         }
     }
 
