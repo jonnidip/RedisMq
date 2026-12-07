@@ -30,6 +30,7 @@ public sealed class ConfigurationBindingTests
             ["RedisMQ:Broker:Tls:Enabled"] = "true",
             ["RedisMQ:Broker:Tls:Port"] = "5671",
             ["RedisMQ:Broker:Tls:CertificatePath"] = "/certs/server.pfx",
+            ["RedisMQ:Broker:Tls:CertificateReloadInterval"] = "00:00:03",
             ["RedisMQ:Redis:ConnectionString"] = "localhost:6379",
             ["RedisMQ:Redis:ReplayOnStart"] = "false",
             ["RedisMQ:Redis:DrainerCapacity"] = "64",
@@ -65,6 +66,7 @@ public sealed class ConfigurationBindingTests
         Assert.Equal(".*", permission.Read);
         Assert.True(options.Broker.Tls!.Enabled);
         Assert.Equal("/certs/server.pfx", options.Broker.Tls.CertificatePath);
+        Assert.Equal(TimeSpan.FromSeconds(3), options.Broker.Tls.CertificateReloadInterval);
         Assert.Same(options.Broker, provider.GetRequiredService<BrokerServerOptions>());
     }
 

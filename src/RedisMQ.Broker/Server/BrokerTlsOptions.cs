@@ -38,4 +38,9 @@ public sealed class BrokerTlsOptions
 
     /// <summary>How long one TLS handshake may take before the socket is dropped.</summary>
     public TimeSpan HandshakeTimeout { get; set; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>How often the listener checks the configured certificate files for a
+    /// replacement. Zero or negative disables automatic reloads; manual reloads still work.
+    /// Values below 10 ms are clamped to 10 ms.</summary>
+    public TimeSpan CertificateReloadInterval { get; set; } = TimeSpan.FromSeconds(10);
 }
