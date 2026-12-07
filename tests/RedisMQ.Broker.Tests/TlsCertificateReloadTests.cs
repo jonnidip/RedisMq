@@ -233,7 +233,8 @@ public sealed class TlsCertificateReloadTests
         options.ClientCertificateAuthorityPath = certs.CaPemPath;
         await using var listener = new TlsSocketListener(options);
 
-        ValueTask<TransportSide?> oldAccept = listener.AcceptAsync(TestContext.Current.CancellationToken);
+        using var handshake = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        ValueTask<TransportSide?> oldAccept = listener.AcceptAsync(handshake.Token);
         (TcpClient oldTcp, SslStream oldSsl) = await TlsTestClient.ConnectAsync(
             listener.AnnouncedPort, certs.ClientCertificate, TestContext.Current.CancellationToken);
         using (oldTcp)
@@ -244,7 +245,7 @@ public sealed class TlsCertificateReloadTests
             using X509Certificate2 newClient = certs.ReplaceClientAuthority();
             listener.ReloadCertificate();
 
-            ValueTask<TransportSide?> newAccept = listener.AcceptAsync(TestContext.Current.CancellationToken);
+            ValueTask<TransportSide?> newAccept = listener.AcceptAsync(handshake.Token);
             (TcpClient newTcp, SslStream newSsl) = await TlsTestClient.ConnectAsync(
                 listener.AnnouncedPort, newClient, TestContext.Current.CancellationToken);
             using (newTcp)
