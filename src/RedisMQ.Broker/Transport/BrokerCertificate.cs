@@ -8,8 +8,8 @@ namespace RedisMQ.Broker.Transport;
 
 /// <summary>
 /// The broker's loaded server certificate plus, for mutual TLS, the CA bundle client
-/// certificates must chain to. Loading happens once at startup: a PFX is read with
-/// <see cref="X509CertificateLoader"/>, a PEM pair is read with
+/// certificates must chain to. Loaded at startup and whenever the listener reloads: a
+/// PFX is read with <see cref="X509CertificateLoader"/>, a PEM pair is read with
 /// <see cref="X509Certificate2.CreateFromPemFile"/> and re-exported into an ephemeral
 /// PKCS#12 context (SslStream requires a cert whose key is usable on the platform).
 /// Every malformed or missing input throws <see cref="BrokerConfigurationException"/>.

@@ -1,0 +1,134 @@
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using RedisMQ.Broker.Diagnostics;
+using RedisMQ.Broker.Server;
+using RedisMQ.Broker.Transport;
+using Xunit;
+
+namespace RedisMQ.Broker.Tests;
+
+public sealed class TlsCertificateReloadTests
+{
+    [Fact]
+    public async Task ReloadCertificate_swaps_in_new_material_for_new_handshakes()
+    {
+        using var certs = new TestCertificates();
+        await using var listener = new TlsSocketListener(ServerOptions(certs));
+
+        ValueTask<TransportSide?> firstAccept = listener.AcceptAsync(TestContext.Current.CancellationToken);
+        (TcpClient oldTcp, SslStream oldSsl) = await TlsTestClient.ConnectAsync(listener.AnnouncedPort, cancellationToken: TestContext.Current.CancellationToken);
+        using (oldTcp)
+        using (oldSsl)
+        {
+            Assert.Equal("CN=localhost", TlsTestClient.Subject(oldSsl));
+            TransportSide first = Assert.IsType<TransportSide>(await firstAccept);
+
+            certs.ReplaceServerPfx();
+            listener.ReloadCertificate();
+
+            ValueTask<TransportSide?> secondAccept = listener.AcceptAsync(TestContext.Current.CancellationToken);
+            (TcpClient newTcp, SslStream newSsl) = await TlsTestClient.ConnectAsync(listener.AnnouncedPort, cancellationToken: TestContext.Current.CancellationToken);
+            using (newTcp)
+            using (newSsl)
+            {
+                Assert.Equal("CN=localhost-rotated", TlsTestClient.Subject(newSsl));
+                _ = Assert.IsType<TransportSide>(await secondAccept);
+
+                byte[] payload = [1, 2, 3];
+                await oldSsl.WriteAsync(payload, TestContext.Current.CancellationToken);
+                Assert.Equal(payload, await TlsTestClient.ReadExactlyAsync(first.Reader, payload.Length));
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ReloadCertificate_keeps_old_certificate_when_replacement_is_invalid()
+    {
+        using var certs = new TestCertificates();
+        await using var listener = new TlsSocketListener(ServerOptions(certs));
+
+        certs.CorruptServerPfx();
+        Assert.Throws<BrokerConfigurationException>(() => listener.ReloadCertificate());
+
+        ValueTask<TransportSide?> accepted = listener.AcceptAsync(TestContext.Current.CancellationToken);
+        (TcpClient tcp, SslStream ssl) = await TlsTestClient.ConnectAsync(listener.AnnouncedPort, cancellationToken: TestContext.Current.CancellationToken);
+        using (tcp)
+        using (ssl)
+        {
+            Assert.Equal("CN=localhost", TlsTestClient.Subject(ssl));
+            _ = Assert.IsType<TransportSide>(await accepted);
+        }
+    }
+
+    [Fact]
+    public async Task ReloadCertificate_wraps_a_disappearing_file_and_keeps_serving()
+    {
+        using var certs = new TestCertificates();
+        await using var listener = new TlsSocketListener(ServerOptions(certs));
+
+        File.Delete(certs.ServerPfxPath);
+        BrokerConfigurationException failure = Assert.Throws<BrokerConfigurationException>(
+            () => listener.ReloadCertificate());
+        Assert.Contains("does not exist", failure.Message, StringComparison.Ordinal);
+
+        ValueTask<TransportSide?> accepted = listener.AcceptAsync(TestContext.Current.CancellationToken);
+        (TcpClient tcp, SslStream ssl) = await TlsTestClient.ConnectAsync(listener.AnnouncedPort, cancellationToken: TestContext.Current.CancellationToken);
+        using (tcp)
+        using (ssl)
+        {
+            Assert.Equal("CN=localhost", TlsTestClient.Subject(ssl));
+            _ = Assert.IsType<TransportSide>(await accepted);
+        }
+    }
+
+    [Fact]
+    public async Task Reload_during_an_in_flight_handshake_keeps_that_handshake_on_the_old_certificate()
+    {
+        using var certs = new TestCertificates();
+        BrokerTlsOptions options = ServerOptions(certs);
+        options.HandshakeTimeout = TimeSpan.FromSeconds(10);
+        await using var listener = new TlsSocketListener(options);
+
+        ValueTask<TransportSide?> accepted = listener.AcceptAsync(TestContext.Current.CancellationToken);
+
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync(IPAddress.Loopback, listener.AnnouncedPort,
+            TestContext.Current.CancellationToken);
+        await Task.Delay(250, TestContext.Current.CancellationToken); // accept loop is in the handshake
+
+        certs.ReplaceServerPfx();
+        listener.ReloadCertificate();
+
+        using var ssl = new SslStream(tcp.GetStream(), leaveInnerStreamOpen: false, (_, _, _, _) => true);
+        await ssl.AuthenticateAsClientAsync(
+            new SslClientAuthenticationOptions { TargetHost = "localhost" },
+            TestContext.Current.CancellationToken);
+        Assert.Equal("CN=localhost", TlsTestClient.Subject(ssl));
+
+        TransportSide side = Assert.IsType<TransportSide>(await accepted);
+        byte[] payload = [4, 5];
+        await ssl.WriteAsync(payload, TestContext.Current.CancellationToken);
+        Assert.Equal(payload, await TlsTestClient.ReadExactlyAsync(side.Reader, payload.Length));
+    }
+
+    [Fact]
+    public async Task ReloadCertificate_after_dispose_throws_ObjectDisposedException()
+    {
+        using var certs = new TestCertificates();
+        var listener = new TlsSocketListener(ServerOptions(certs));
+        await listener.DisposeAsync();
+
+        Assert.Throws<ObjectDisposedException>(() => listener.ReloadCertificate());
+    }
+
+    private static BrokerTlsOptions ServerOptions(TestCertificates certs) => new()
+    {
+        Enabled = true,
+        Port = 0,
+        CertificatePath = certs.ServerPfxPath,
+        CertificatePassword = TestCertificates.Password,
+        HandshakeTimeout = TimeSpan.FromSeconds(5),
+        CertificateReloadInterval = TimeSpan.Zero,
+    };
+}

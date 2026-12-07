@@ -22,28 +22,38 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
     private Socket? _socket;
     private readonly int _announcedPort;
     private readonly BrokerTlsOptions _options;
-    private readonly BrokerCertificate _certificate;
-    private readonly SslServerAuthenticationOptions _authentication;
     private readonly BrokerDiagnostics _diagnostics;
+    private CertificateState? _state;
+    private readonly object _reloadGate = new();
+    private bool _disposed;
 
     /// <summary>Loads the configured certificate and binds the TLS port.</summary>
     public TlsSocketListener(BrokerTlsOptions options, BrokerDiagnostics? diagnostics = null)
-        : this(options, BrokerCertificate.Load(options), diagnostics)
+        : this(options, diagnostics, initial: null)
     {
     }
 
-    /// <summary>A listener over an already-loaded certificate (used by tests and by
-    /// callers that share one certificate between listeners).</summary>
+    /// <summary>A listener over an already-loaded certificate: it becomes the initial
+    /// state and is owned by the listener. Every later reload loads the configured
+    /// material through <see cref="BrokerCertificate.Load"/>.</summary>
     internal TlsSocketListener(
         BrokerTlsOptions options,
         BrokerCertificate certificate,
         BrokerDiagnostics? diagnostics = null)
+        : this(options, diagnostics, certificate)
+    {
+        ArgumentNullException.ThrowIfNull(certificate);
+    }
+
+    private TlsSocketListener(
+        BrokerTlsOptions options,
+        BrokerDiagnostics? diagnostics,
+        BrokerCertificate? initial)
     {
         ArgumentNullException.ThrowIfNull(options);
         _options = options;
-        _certificate = certificate ?? throw new ArgumentNullException(nameof(certificate));
         _diagnostics = diagnostics ?? new BrokerDiagnostics();
-        _authentication = certificate.CreateAuthenticationOptions();
+        _state = new CertificateState(initial ?? BrokerCertificate.Load(options));
         (_socket, _announcedPort) = SocketBinder.Bind(options.Port);
     }
 
@@ -53,6 +63,51 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
 
     /// <inheritdoc/>
     int? IListenerTransport.AnnouncedPort => _announcedPort;
+
+    /// <summary>Loads a complete replacement from the configured material and swaps it
+    /// in for new handshakes. The previous state retires once its last in-flight
+    /// handshake releases it. A load failure throws
+    /// <see cref="BrokerConfigurationException"/> and keeps the current certificate
+    /// serving.</summary>
+    public void ReloadCertificate()
+    {
+        lock (_reloadGate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            ReloadCore();
+        }
+    }
+
+    private void ReloadCore()
+    {
+        CertificateState next = LoadState();
+        CertificateState? previous = Interlocked.Exchange(ref _state, next);
+        previous?.Retire();
+    }
+
+    private CertificateState LoadState()
+    {
+        BrokerCertificate certificate;
+        try
+        {
+            certificate = BrokerCertificate.Load(_options);
+        }
+        catch (BrokerConfigurationException)
+        {
+            throw;
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException
+                or System.Security.Cryptography.CryptographicException
+                or System.Security.SecurityException
+                or ArgumentException or NotSupportedException)
+        {
+            throw new BrokerConfigurationException(
+                $"Could not reload the TLS certificate material: {exception.Message}", exception);
+        }
+
+        return new CertificateState(certificate);
+    }
 
     /// <inheritdoc/>
     public async ValueTask<TransportSide?> AcceptAsync(CancellationToken cancellationToken = default)
@@ -86,12 +141,19 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
             // The SslStream owns the NetworkStream, which owns the accepted socket, so
             // disposing the SslStream on failure closes the peer.
             var ssl = new SslStream(new NetworkStream(accepted, ownsSocket: true), leaveInnerStreamOpen: false);
+            CertificateState? state = AcquireState();
+            if (state is null)
+            {
+                ssl.Dispose();
+                return null;
+            }
+
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(_options.HandshakeTimeout);
             long started = Stopwatch.GetTimestamp();
             try
             {
-                await ssl.AuthenticateAsServerAsync(_authentication, timeout.Token);
+                await ssl.AuthenticateAsServerAsync(state.Authentication, timeout.Token);
                 _diagnostics.Count(
                     _diagnostics.TlsHandshakes,
                     new TagList { { "result", "success" } });
@@ -136,11 +198,33 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
                 // keep accepting so the listener survives hostile traffic.
                 continue;
             }
+            finally
+            {
+                state.Release();
+            }
+        }
+    }
+
+    private CertificateState? AcquireState()
+    {
+        while (true)
+        {
+            CertificateState? state = Volatile.Read(ref _state);
+            if (state is null)
+            {
+                return null;
+            }
+
+            if (state.TryAcquire())
+            {
+                return state;
+            }
         }
     }
 
     /// <summary>Ends the accept stream and releases the certificate. In-flight accepts
-    /// return null (listener closed).</summary>
+    /// return null (listener closed); the current state is retired after its last
+    /// handshake lease is released.</summary>
     public ValueTask DisposeAsync()
     {
         Socket? socket = Interlocked.Exchange(ref _socket, null);
@@ -156,7 +240,89 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
             }
         }
 
-        _certificate.Dispose();
+        CertificateState? state;
+        lock (_reloadGate)
+        {
+            _disposed = true;
+            state = Interlocked.Exchange(ref _state, null);
+        }
+
+        state?.Retire();
         return ValueTask.CompletedTask;
+    }
+
+    private sealed class CertificateState
+    {
+        private readonly object _gate = new();
+        private int _leases;
+        private bool _retired;
+        private bool _disposed;
+
+        public CertificateState(BrokerCertificate certificate)
+        {
+            Certificate = certificate;
+            try
+            {
+                Authentication = certificate.CreateAuthenticationOptions();
+            }
+            catch
+            {
+                certificate.Dispose();
+                throw;
+            }
+        }
+
+        public BrokerCertificate Certificate { get; }
+
+        public SslServerAuthenticationOptions Authentication { get; }
+
+        public bool TryAcquire()
+        {
+            lock (_gate)
+            {
+                if (_retired || _disposed)
+                {
+                    return false;
+                }
+
+                _leases++;
+                return true;
+            }
+        }
+
+        public void Release()
+        {
+            lock (_gate)
+            {
+                _leases--;
+                if (_retired && _leases == 0)
+                {
+                    DisposeLocked();
+                }
+            }
+        }
+
+        public void Retire()
+        {
+            lock (_gate)
+            {
+                _retired = true;
+                if (_leases == 0)
+                {
+                    DisposeLocked();
+                }
+            }
+        }
+
+        private void DisposeLocked()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            Certificate.Dispose();
+        }
     }
 }
