@@ -27,8 +27,13 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
     private readonly BrokerDiagnostics _diagnostics;
     private CertificateState? _state;
     private readonly object _reloadGate = new();
+    private MaterialStamp _stamp;
     private MaterialStamp? _failedStamp;
+    private CancellationTokenSource? _reloadCts;
+    private Task? _reloadTask;
     private bool _disposed;
+
+    private static readonly TimeSpan MinimumReloadInterval = TimeSpan.FromMilliseconds(10);
 
     /// <summary>Loads the configured certificate and binds the TLS port.</summary>
     public TlsSocketListener(BrokerTlsOptions options, BrokerDiagnostics? diagnostics = null)
@@ -56,8 +61,10 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
         ArgumentNullException.ThrowIfNull(options);
         _options = options;
         _diagnostics = diagnostics ?? new BrokerDiagnostics();
+        _stamp = CaptureStamp(options);
         _state = new CertificateState(initial ?? BrokerCertificate.Load(options));
         (_socket, _announcedPort) = SocketBinder.Bind(options.Port);
+        StartPoller();
     }
 
     /// <summary>The port the bound TLS listener is reachable on (0 requested →
@@ -115,6 +122,7 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
 
         CertificateState? previous = Interlocked.Exchange(ref _state, next);
         previous?.Retire();
+        _stamp = stamp;
         _failedStamp = null;
 
         _diagnostics.Count(
@@ -309,11 +317,32 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
         }
     }
 
-    /// <summary>Ends the accept stream and releases the certificate. In-flight accepts
-    /// return null (listener closed); the current state is retired after its last
-    /// handshake lease is released.</summary>
-    public ValueTask DisposeAsync()
+    /// <summary>Ends the accept stream and releases the certificate. The reload poller
+    /// stops and is awaited first; in-flight accepts return null (listener closed) and
+    /// the current state is retired after its last handshake lease is released.</summary>
+    public async ValueTask DisposeAsync()
     {
+        CancellationTokenSource? cts = Interlocked.Exchange(ref _reloadCts, null);
+        Task? poller = _reloadTask;
+        if (cts is not null)
+        {
+            cts.Cancel();
+        }
+
+        if (poller is not null)
+        {
+            try
+            {
+                await poller.ConfigureAwait(false);
+            }
+            catch
+            {
+                // The poller observes its own cancellation and reload failures.
+            }
+        }
+
+        cts?.Dispose();
+
         Socket? socket = Interlocked.Exchange(ref _socket, null);
         if (socket is not null)
         {
@@ -335,7 +364,65 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
         }
 
         state?.Retire();
-        return ValueTask.CompletedTask;
+    }
+
+    private void StartPoller()
+    {
+        TimeSpan interval = _options.CertificateReloadInterval;
+        if (interval <= TimeSpan.Zero)
+        {
+            return;
+        }
+
+        if (interval < MinimumReloadInterval)
+        {
+            interval = MinimumReloadInterval;
+        }
+
+        _reloadCts = new CancellationTokenSource();
+        _reloadTask = PollAsync(interval, _reloadCts.Token);
+    }
+
+    private async Task PollAsync(TimeSpan interval, CancellationToken cancellationToken)
+    {
+        using var timer = new PeriodicTimer(interval);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(cancellationToken))
+            {
+                try
+                {
+                    TryReloadIfChanged();
+                }
+                catch (ObjectDisposedException)
+                {
+                    return;
+                }
+                catch
+                {
+                    // A reload failure is logged and counted by ReloadCore; one bad file
+                    // must never stop the loop.
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+    }
+
+    private void TryReloadIfChanged()
+    {
+        lock (_reloadGate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            MaterialStamp stamp = CaptureStamp(_options);
+            if (stamp == _stamp)
+            {
+                return;
+            }
+
+            ReloadCore(stamp);
+        }
     }
 
     private sealed class CertificateState

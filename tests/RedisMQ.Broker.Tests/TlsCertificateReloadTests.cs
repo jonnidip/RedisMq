@@ -122,6 +122,74 @@ public sealed class TlsCertificateReloadTests
         Assert.Throws<ObjectDisposedException>(() => listener.ReloadCertificate());
     }
 
+    [Fact]
+    public async Task Poller_reloads_after_file_replacement()
+    {
+        using var certs = new TestCertificates();
+        using var diag = new BrokerDiagnostics("reload-poller");
+        using var meter = new MeterCollector();
+        BrokerTlsOptions options = ServerOptions(certs);
+        options.CertificateReloadInterval = TimeSpan.FromMilliseconds(50);
+        await using var listener = new TlsSocketListener(options, diag);
+
+        certs.ReplaceServerPfx();
+        await TlsTestClient.WaitUntilAsync(
+            () => meter.For("redismq.tls.certificate.reloads").Any(
+                r => r.Tags["broker.instance"] is "reload-poller"
+                    && (string?)r.Tags["result"] == "success"),
+            TimeSpan.FromSeconds(5));
+
+        ValueTask<TransportSide?> accepted = listener.AcceptAsync(TestContext.Current.CancellationToken);
+        (TcpClient tcp, SslStream ssl) = await TlsTestClient.ConnectAsync(listener.AnnouncedPort);
+        using (tcp)
+        using (ssl)
+        {
+            Assert.Equal("CN=localhost-rotated", TlsTestClient.Subject(ssl));
+            _ = Assert.IsType<TransportSide>(await accepted);
+        }
+    }
+
+    [Fact]
+    public async Task Poller_does_not_reload_twice_for_one_stamp()
+    {
+        using var certs = new TestCertificates();
+        using var diag = new BrokerDiagnostics("reload-once");
+        using var meter = new MeterCollector();
+        BrokerTlsOptions options = ServerOptions(certs);
+        options.CertificateReloadInterval = TimeSpan.FromMilliseconds(50);
+        await using var listener = new TlsSocketListener(options, diag);
+
+        certs.ReplaceServerPfx();
+        await TlsTestClient.WaitUntilAsync(
+            () => meter.For("redismq.tls.certificate.reloads").Any(
+                r => r.Tags["broker.instance"] is "reload-once"
+                    && (string?)r.Tags["result"] == "success"),
+            TimeSpan.FromSeconds(5));
+        await Task.Delay(250, TestContext.Current.CancellationToken);
+
+        Assert.Single(meter.For("redismq.tls.certificate.reloads")
+            .Where(r => r.Tags["broker.instance"] is "reload-once"
+                && (string?)r.Tags["result"] == "success"));
+    }
+
+    [Fact]
+    public async Task Dispose_stops_the_poller()
+    {
+        using var certs = new TestCertificates();
+        using var diag = new BrokerDiagnostics("reload-dispose");
+        using var meter = new MeterCollector();
+        BrokerTlsOptions options = ServerOptions(certs);
+        options.CertificateReloadInterval = TimeSpan.FromMilliseconds(50);
+        var listener = new TlsSocketListener(options, diag);
+
+        await listener.DisposeAsync();
+        certs.ReplaceServerPfx();
+        await Task.Delay(250, TestContext.Current.CancellationToken);
+
+        Assert.Empty(meter.For("redismq.tls.certificate.reloads")
+            .Where(r => r.Tags["broker.instance"] is "reload-dispose"));
+    }
+
     private static BrokerTlsOptions ServerOptions(TestCertificates certs) => new()
     {
         Enabled = true,
