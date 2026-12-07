@@ -140,7 +140,8 @@ public sealed class TlsCertificateReloadTests
             TimeSpan.FromSeconds(5));
 
         ValueTask<TransportSide?> accepted = listener.AcceptAsync(TestContext.Current.CancellationToken);
-        (TcpClient tcp, SslStream ssl) = await TlsTestClient.ConnectAsync(listener.AnnouncedPort);
+        (TcpClient tcp, SslStream ssl) = await TlsTestClient.ConnectAsync(
+            listener.AnnouncedPort, cancellationToken: TestContext.Current.CancellationToken);
         using (tcp)
         using (ssl)
         {
@@ -167,9 +168,10 @@ public sealed class TlsCertificateReloadTests
             TimeSpan.FromSeconds(5));
         await Task.Delay(250, TestContext.Current.CancellationToken);
 
-        Assert.Single(meter.For("redismq.tls.certificate.reloads")
-            .Where(r => r.Tags["broker.instance"] is "reload-once"
-                && (string?)r.Tags["result"] == "success"));
+        Assert.Single(
+            meter.For("redismq.tls.certificate.reloads"),
+            r => r.Tags["broker.instance"] is "reload-once"
+                && (string?)r.Tags["result"] == "success");
     }
 
     [Fact]
@@ -186,8 +188,9 @@ public sealed class TlsCertificateReloadTests
         certs.ReplaceServerPfx();
         await Task.Delay(250, TestContext.Current.CancellationToken);
 
-        Assert.Empty(meter.For("redismq.tls.certificate.reloads")
-            .Where(r => r.Tags["broker.instance"] is "reload-dispose"));
+        Assert.DoesNotContain(
+            meter.For("redismq.tls.certificate.reloads"),
+            r => r.Tags["broker.instance"] is "reload-dispose");
     }
 
     private static BrokerTlsOptions ServerOptions(TestCertificates certs) => new()
