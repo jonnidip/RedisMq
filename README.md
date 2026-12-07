@@ -66,9 +66,9 @@ Expected results:
 
 | Suite | Total | Failed | Warnings |
 |-------|-------|--------|----------|
-| `RedisMQ.Broker.Tests` | 359 | 0 | 0 |
-| `RedisMQ.Conformance` | 19 | 0 | 0 |
-| `RedisMQ.Redis.Tests` | 67 | 0 | 0 |
+| `RedisMQ.Broker.Tests` | 373 | 0 | 0 |
+| `RedisMQ.Conformance` | 20 | 0 | 0 |
+| `RedisMQ.Redis.Tests` | 86 | 0 | 0 |
 | `RedisMQ.Hosting.Tests` | 11 | 0 | 0 |
 | `dotnet build RedisMQ.sln` | — | 0 | 0 |
 
@@ -187,11 +187,27 @@ options.Tls = new BrokerTlsOptions
     CertificatePassword = Environment.GetEnvironmentVariable("REDISMQ_TLS_PASSWORD"),
     MinTlsVersion = System.Security.Authentication.SslProtocols.Tls12,
     HandshakeTimeout = TimeSpan.FromSeconds(10),
+    CertificateReloadInterval = TimeSpan.FromSeconds(10), // 0 disables polling
     // Mutual TLS:
     // ClientCertificateRequired = true,
     // ClientCertificateAuthorityPath = "/etc/redismq/client-ca.pem",
 };
 ```
+
+Certificate **file contents** rotate without a restart. The listener checks the
+configured paths every `CertificateReloadInterval` (10 s by default; zero or negative
+disables polling) and swaps the new material in atomically for new handshakes; in-flight
+handshakes finish on the certificate they started with. Replace the PFX, or both PEM
+files, atomically (write a temporary file and rename it over the live path) so a poller
+never sees a half-written pair. An invalid replacement fails the reload and the previous
+certificate keeps serving. For an immediate rotation, call the listener directly:
+
+```csharp
+listeners.OfType<TlsSocketListener>().Single().ReloadCertificate();
+```
+
+Paths, the PFX password, mTLS mode/CA path and `MinTlsVersion` are startup
+configuration; changing any of them still needs a restart.
 
 Clients must give the endpoint its own `SslOption` — `ConnectionFactory.Ssl` alone
 does not upgrade explicit endpoints:
@@ -319,7 +335,9 @@ metric catalog, event ids and tracing rules.
   vhosts and permissions are process configuration.
 - **No message persistence for `InMemoryEngine`** — durability requires
   `RedisStreamRouteEngine` and a Redis reachable at publish time.
-- **No certificate hot-reload**: rotating a TLS certificate requires a restart.
+- **Certificate paths and passwords are startup configuration.** Certificate file
+  *contents* rotate without a restart, but changing the path, password, mTLS mode or
+  protocol floor still needs one.
 
 ---
 
@@ -457,10 +475,10 @@ the MTP client/server handshake - useful for fast, filtered runs or for isolatin
 runner problem. Build first (`dotnet build RedisMQ.sln`), then:
 
 ```bash
-# Unit tests (360 expected)
+# Unit tests (373 expected)
 dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dll
 
-# Conformance suite (19 expected)
+# Conformance suite (20 expected)
 dotnet exec tests\RedisMQ.Conformance\bin\Debug\net10.0\RedisMQ.Conformance.dll
 
 # Redis mirror/replay tests (86 expected; needs Redis on localhost:6379)
@@ -513,7 +531,7 @@ same dialect a real RabbitMQ broker does.
 | `FlowTests.cs` | Connect/auth, declare/bind/publish/consume, content properties, QoS gating, nack redelivery, basic.get, round-robin, no-ack, queue expiry (9 tests) |
 | `ErrorTests.cs` | Unknown exchange (404), redeclare mismatch (406), exclusive conflict (405), unknown queue (404), clean close (5 tests) |
 | `WireFlowTests.cs` | `channel.flow` over raw `TcpClient`: pause/resume, no connection close (2 tests) |
-| `TlsFlowTests.cs` | Server-auth TLS publish/consume, mutual TLS accept, mutual TLS refusal (3 tests) |
+| `TlsFlowTests.cs` | Server-auth TLS publish/consume, mutual TLS accept, mutual TLS refusal, certificate rotation without restart (4 tests) |
 
 **Known client quirk:** RabbitMQ.Client 7.x decodes field-table longstr (`'S'`) header
 values as `byte[]`, not `string`. RedisMQ emits `'S'` + longstr correctly; tests
@@ -596,11 +614,13 @@ public sealed class BrokerTlsOptions
     public string? ClientCertificateAuthorityPath { get; set; }
     public SslProtocols MinTlsVersion { get; set; } = SslProtocols.Tls12;
     public TimeSpan HandshakeTimeout { get; set; } = TimeSpan.FromSeconds(10);
+    public TimeSpan CertificateReloadInterval { get; set; } = TimeSpan.FromSeconds(10);
 }
 ```
 
 `BrokerListeners.Create(options)` returns the plaintext listener (when `Port >= 0`)
-and the TLS listener (when `Tls.Enabled`); the caller disposes them.
+and the TLS listener (when `Tls.Enabled`); the caller disposes them. The TLS listener
+reloads changed certificate files on its own; `ReloadCertificate()` forces it.
 
 ### Engines
 
@@ -715,7 +735,10 @@ Documented and pinned by tests rather than hidden:
 - **The `x-death` loop guard is unconditional** for a matching (queue, reason): a
   message already dead-lettered from the same queue for the same reason is dropped
   rather than re-counted.
-- **TLS certificates are loaded at startup**; rotation requires a restart.
+- **TLS certificate files rotate in place.** The listener polls the configured paths
+  (10 s by default) and swaps new material atomically for new handshakes; a failed
+  reload keeps the previous certificate serving. Changing paths, the password, mTLS
+  mode/CA path or `MinTlsVersion` requires a restart.
 - **No guest-loopback restriction.** RabbitMQ's implicit "guest may only connect
   from localhost" rule is not enforced; configure permissions instead.
 - **Durable/auto-delete flags** are stored and replayed but the engine does not fsync
@@ -756,8 +779,7 @@ M4 part 1 completes the functional v1 surface, and packaging plus the multi-clie
 conformance gate have since landed. Remaining for a production v1:
 
 - **Connection/channel profiles** and tuning beyond RabbitMQ defaults.
-- **Operational hardening**: certificate hot-reload and a management surface for
-  users/vhosts/permissions.
+- **Operational hardening**: a management surface for users/vhosts/permissions.
 
 ---
 

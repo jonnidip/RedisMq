@@ -105,7 +105,7 @@ The lowest layer. Turns raw bytes into AMQP frames and back.
 | `BrokerServerOptions` | Port, vhosts, users, tune values, confirm limits, reaper interval, TLS. Also `BrokerUser` / `BrokerPermission`. |
 | `BrokerPassword` | PBKDF2-SHA256 hashing and fixed-time verification. |
 | `BrokerPrincipal` | Compiled configure/write/read regex triples per vhost. |
-| `BrokerTlsOptions` | TLS certificate, mTLS, protocol floor and handshake budget. |
+| `BrokerTlsOptions` | TLS certificate, mTLS, protocol floor, handshake budget and reload interval. |
 | `BrokerConfigurationException` | Invalid configuration at startup. |
 | `HeartbeatWatchdog` | Silence policing: kill at 2× negotiated heartbeat. |
 | `IChannelDeliveryHost` | Write surface for pumps: method/content/delivery writes, `EnqueueConfirm`, `WriteReturnToWireAsync`. |
@@ -511,9 +511,9 @@ internal test channels; `WireConnection` always passes the authenticated princip
 
 TLS is a listener-level concern; the wire layer above it is unchanged.
 
-- `BrokerCertificate.Load` validates all material once at startup: PFX or PEM
-  certificate, optional PEM key, private key present, and (for mTLS) a non-empty CA
-  bundle.
+- `BrokerCertificate.Load` validates all material once at startup and again on each
+  reload: PFX or PEM certificate, optional PEM key, private key present, and (for mTLS)
+  a non-empty CA bundle. It is the only loader.
 - Windows loads keys with `UserKeySet | Exportable` because Schannel refuses server
   credentials with ephemeral keys; Unix uses `EphemeralKeySet`. PEM material is
   re-imported through PKCS#12 so its key lives in the platform-compatible key set.
@@ -527,7 +527,33 @@ TLS is a listener-level concern; the wire layer above it is unchanged.
 - `BrokerListeners.Create` composes plaintext and TLS listeners; `AmqpBrokerServer`
   runs one accept loop per listener and one shared reaper.
 
-Certificate rotation requires a restart: the material is loaded once per listener.
+Certificate contents rotate without a restart:
+
+- A `CertificateState` bundles everything one handshake needs: the
+  `BrokerCertificate` (key + certificate) and the prebuilt
+  `SslServerAuthenticationOptions`. The listener holds the current state in a single
+  reference.
+- Each handshake takes a **lease** on the state it observes
+  (`AcquireState`/`TryAcquire`). A reload builds a complete replacement state and
+  publishes it with `Interlocked.Exchange`, then retires the old state. Retiring marks
+  it unavailable to new handshakes and disposes it only after its last lease is
+  released, so an in-flight handshake never sees a disposed key.
+- A background poller wakes every `CertificateReloadInterval` (default 10 s; zero or
+  negative disables it; values below 10 ms clamp to 10 ms). It compares a file stamp
+  (existence, length, last-write time) for the certificate, PEM key and mTLS CA
+  bundle. Only a changed stamp triggers a load, and the successful stamp is stored so
+  one replacement is loaded once. A failed load is logged and counted once per
+  distinct stamp; the previous state keeps serving.
+- The handshake path never reads certificate files, never awaits a reload and never
+  takes the reload lock. It only reads the state reference and takes a lease, so
+  filesystem latency cannot stall an accept loop.
+- `ReloadCertificate()` forces the same atomic swap immediately. It is serialized with
+  the poller by the reload lock and throws `BrokerConfigurationException` on invalid
+  material without disturbing the serving state.
+
+Startup-only TLS configuration: the certificate/key/CA **paths**, the PFX password,
+mTLS mode and `MinTlsVersion` are read once. Changing any of them still requires a
+restart; only the contents at the configured paths rotate.
 
 ---
 

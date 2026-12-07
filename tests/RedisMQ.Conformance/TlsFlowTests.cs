@@ -1,4 +1,5 @@
 using System.Net.Security;
+using System.Net.Sockets;
 using RabbitMQ.Client;
 using RedisMQ.Broker.Server;
 using RedisMQ.Broker.Tests;
@@ -49,7 +50,75 @@ public sealed class TlsFlowTests
         });
     }
 
+    [Fact]
+    public async Task Tls_rotation_serves_the_new_certificate_without_restarting()
+    {
+        using var certs = new TestCertificates();
+        await using TestBrokerHost host = TestBrokerHost.Start(options =>
+        {
+            options.Tls = new BrokerTlsOptions
+            {
+                Enabled = true,
+                Port = 0,
+                CertificatePath = certs.ServerPfxPath,
+                CertificatePassword = TestCertificates.Password,
+                CertificateReloadInterval = TimeSpan.FromMilliseconds(50),
+                HandshakeTimeout = TimeSpan.FromSeconds(5),
+            };
+        });
+
+        Assert.NotNull(host.TlsListener);
+        Assert.Equal("CN=localhost", await ReadRemoteSubjectAsync(host.TlsPort!.Value));
+
+        certs.ReplaceServerPfx();
+
+        await WaitUntilAsync(async () =>
+        {
+            try
+            {
+                return (await ReadRemoteSubjectAsync(host.TlsPort.Value))
+                    == "CN=localhost-rotated";
+            }
+            catch
+            {
+                return false;
+            }
+        }, TimeSpan.FromSeconds(10));
+
+        await using IConnection connection = await ConnectAsync(host, clientCertificatePath: null);
+        await using IChannel channel = await connection.CreateChannelAsync(
+            cancellationToken: TestContext.Current.CancellationToken);
+        await PublishAndGetAsync(channel, "tls-rotation-q", "rotated"u8.ToArray());
+    }
+
     // ---------- harness ----------
+
+    private static async Task<string> ReadRemoteSubjectAsync(int port)
+    {
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync("localhost", port, TestContext.Current.CancellationToken);
+        using var ssl = new SslStream(tcp.GetStream(), leaveInnerStreamOpen: false, (_, _, _, _) => true);
+        await ssl.AuthenticateAsClientAsync(
+            new SslClientAuthenticationOptions { TargetHost = "localhost" },
+            TestContext.Current.CancellationToken);
+        return ssl.RemoteCertificate!.Subject;
+    }
+
+    private static async Task WaitUntilAsync(Func<Task<bool>> condition, TimeSpan timeout)
+    {
+        DateTime deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (await condition())
+            {
+                return;
+            }
+
+            await Task.Delay(25, TestContext.Current.CancellationToken);
+        }
+
+        Assert.Fail("The rotated certificate was not served before the timeout.");
+    }
 
     private static TestBrokerHost StartTls(
         TestCertificates certs,

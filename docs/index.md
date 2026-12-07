@@ -16,9 +16,9 @@
 RedisMQ.sln
 src/RedisMQ.Broker/          # core engine (zero external deps, net10.0)
 src/RedisMQ.Redis/           # Redis Streams write-ahead engine (StackExchange.Redis)
-tests/RedisMQ.Broker.Tests/  # codec/FSM/engine/server/permission/TLS tests (359)
-tests/RedisMQ.Conformance/   # RabbitMQ.Client 7.x conformance over sockets (19)
-tests/RedisMQ.Redis.Tests/   # Redis mirror/replay/dedupe tests (67)
+tests/RedisMQ.Broker.Tests/  # codec/FSM/engine/server/permission/TLS tests (373)
+tests/RedisMQ.Conformance/   # RabbitMQ.Client 7.x conformance over sockets (20)
+tests/RedisMQ.Redis.Tests/   # Redis mirror/replay/dedupe tests (86)
 benchmarks/RedisMQ.Benchmarks/ # real-client performance gate and JSON report
 .github/workflows/ci.yml     # ubuntu-latest, dotnet 10.0.x
 ```
@@ -27,9 +27,9 @@ benchmarks/RedisMQ.Benchmarks/ # real-client performance gate and JSON report
 
 | Suite | Total | Failed | Warnings | Runner |
 |-------|-------|--------|----------|--------|
-| `RedisMQ.Broker.Tests` | 359 | 0 | 0 | `dotnet test` |
-| `RedisMQ.Conformance` | 19 | 0 | 0 | `dotnet test` |
-| `RedisMQ.Redis.Tests` | 67 | 0 | 0 | `dotnet test` (Redis required) |
+| `RedisMQ.Broker.Tests` | 373 | 0 | 0 | `dotnet test` |
+| `RedisMQ.Conformance` | 20 | 0 | 0 | `dotnet test` |
+| `RedisMQ.Redis.Tests` | 86 | 0 | 0 | `dotnet test` (Redis required) |
 | `RedisMQ.Hosting.Tests` | 11 | 0 | 0 | `dotnet test` |
 | `dotnet build RedisMQ.sln` | — | — | 0 | — |
 
@@ -67,8 +67,7 @@ benchmarks/RedisMQ.Benchmarks/ # real-client performance gate and JSON report
 - Connection/channel profiles and tuning beyond RabbitMQ defaults.
 - Performance: the pipelined Redis mirror and the v1 envelope gate have landed; see
   [`PERFORMANCE.md`](PERFORMANCE.md).
-- Operational hardening: certificate hot-reload and runtime
-  user/vhost/permission management.
+- Operational hardening: runtime user/vhost/permission management.
 
 ## SDD artifacts
 

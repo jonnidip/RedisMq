@@ -173,6 +173,7 @@ public sealed class BrokerTlsOptions
     public string? ClientCertificateAuthorityPath { get; set; }
     public SslProtocols MinTlsVersion { get; set; } = SslProtocols.Tls12;
     public TimeSpan HandshakeTimeout { get; set; } = TimeSpan.FromSeconds(10);
+    public TimeSpan CertificateReloadInterval { get; set; } = TimeSpan.FromSeconds(10);
 }
 ```
 
@@ -186,6 +187,34 @@ public sealed class BrokerTlsOptions
   at `ClientCertificateAuthorityPath` (custom root trust, revocation disabled).
 - TLS runs **beside** plaintext: the plaintext listener is unaffected when TLS is
   enabled.
+- `CertificateReloadInterval` is how often the listener checks the configured
+  certificate files for a replacement. The default is 10 s; zero or negative disables
+  automatic polling (manual reloads still work); values below 10 ms are clamped to
+  10 ms. The interval governs when a poll starts; it does not bound how long a
+  handshake may take (that is `HandshakeTimeout`).
+
+Certificate **contents** reload without a restart:
+
+- The listener captures a file stamp (existence, length, last-write time) for the
+  certificate, PEM key and mTLS CA bundle. A background poller reloads only when the
+  stamp changes, and a successful reload records the new stamp so one replacement is
+  not loaded twice.
+- Reloads are atomic for new handshakes: the listener swaps a whole
+  `CertificateState` (certificate, private key and client-CA validation options)
+  with `Interlocked.Exchange`. Each handshake takes a lease on the state it started
+  with, so an in-flight handshake finishes on the old certificate while new
+  handshakes see the replacement; the retired state is disposed after its last lease
+  is released.
+- `ReloadCertificate()` forces an immediate reload. A load failure (missing or
+  malformed file, missing private key, unreadable CA bundle) throws
+  `BrokerConfigurationException` and keeps the previous certificate serving. The
+  poller logs a failure once per distinct file stamp and continues.
+- Trigger a manual reload through the listener the host created:
+  `listeners.OfType<TlsSocketListener>().Single().ReloadCertificate()`.
+- Paths, the PFX password, mTLS mode/CA path and `MinTlsVersion` are startup
+  configuration. Changing them still requires a restart; only file contents rotate.
+- The handshake path never reads the filesystem, awaits a reload or takes the reload
+  lock.
 
 ### `BrokerConfigurationException`
 
@@ -847,18 +876,23 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
 {
     public TlsSocketListener(BrokerTlsOptions options, BrokerDiagnostics? diagnostics = null);
     public int AnnouncedPort { get; }
+    public void ReloadCertificate();
     public ValueTask<TransportSide?> AcceptAsync(CancellationToken ct = default);
     public ValueTask DisposeAsync();
 }
 ```
 
 - Loads and owns its `BrokerCertificate`; `DisposeAsync` releases both socket and
-  certificate.
+  certificate. After disposal a manual reload throws `ObjectDisposedException`.
 - A failed, timed-out or mTLS-rejected handshake disposes only that socket; the
   accept stream continues. Only cancellation/listener disposal ends the stream.
 - Each handshake records `redismq.tls.handshakes` and
   `redismq.tls.handshake.duration` (tagged `result=success|failure`); a failure logs
   `TlsHandshakeFailed` at **Debug** with only the exception type.
+- `ReloadCertificate()` loads a complete replacement from the configured paths and
+  swaps it in for new handshakes without stopping the listener. A failed load throws
+  `BrokerConfigurationException` and leaves the current certificate serving. Reloads
+  are serialized by an internal lock that the handshake path never takes.
 
 ### `BrokerCertificate`
 
@@ -873,7 +907,8 @@ public sealed class BrokerCertificate : IDisposable
 ```
 
 Loads PFX or PEM material, validates that a private key is present, and (for mutual
-TLS) imports the CA bundle used to chain client certificates.
+TLS) imports the CA bundle used to chain client certificates. The TLS listener calls it
+at startup and on every reload; it is the only PFX/PEM/CA loader.
 
 ### `BrokerListeners`
 
@@ -941,6 +976,7 @@ public enum BrokerLogEvent
     DeadLetterDropped, QueueExpired, MessageExpired, RedisMirrorFailed,
     RedisMirrorRecovered, DrainerSaturated, TlsHandshakeFailed,
     RedisTopologyResynced, RedisTopologyResyncFailed,
+    TlsCertificateReloaded, TlsCertificateReloadFailed,
 }
 
 public readonly record struct BrokerLogEntry(
@@ -1037,6 +1073,7 @@ Every instrument also carries `broker.instance`. Durations are seconds.
 | `redismq.permission.denials` | Counter | `{denial}` | `operation` |
 | `redismq.tls.handshakes` | Counter | `{handshake}` | `result` |
 | `redismq.tls.handshake.duration` | Histogram | `s` | `result` |
+| `redismq.tls.certificate.reloads` | Counter | `{reload}` | `result` |
 | `redismq.publishes` | Counter | `{message}` | `vhost`, `exchange`, `exchange_type`, `outcome` |
 | `redismq.publish.size` | Histogram | `By` | `vhost` |
 | `redismq.confirms` | Counter | `{confirm}` | `outcome` |

@@ -37,6 +37,11 @@ public sealed class TestBrokerHost : IAsyncDisposable, IDisposable
     /// <summary>The TLS port when a TLS listener is running; null otherwise.</summary>
     public int? TlsPort => _tlsPort;
 
+    /// <summary>The TLS listener when TLS is enabled; null otherwise. Lets a test or host
+    /// trigger a manual certificate reload.</summary>
+    public TlsSocketListener? TlsListener =>
+        _listeners.OfType<TlsSocketListener>().SingleOrDefault();
+
     public static TestBrokerHost Start(Action<BrokerServerOptions>? configure = null)
     {
         BrokerServerOptions options = NewOptions();
