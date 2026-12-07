@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
 using RedisMQ.Broker.Diagnostics;
 using RedisMQ.Broker.Server;
 using RedisMQ.Broker.Transport;
@@ -191,6 +193,97 @@ public sealed class TlsCertificateReloadTests
         Assert.DoesNotContain(
             meter.For("redismq.tls.certificate.reloads"),
             r => r.Tags["broker.instance"] is "reload-dispose");
+    }
+
+    [Fact]
+    public async Task Pem_pair_reload_swaps_in_new_material()
+    {
+        using var certs = new TestCertificates();
+        BrokerTlsOptions options = new()
+        {
+            Enabled = true,
+            Port = 0,
+            CertificatePath = certs.ServerCertPemPath,
+            CertificateKeyPath = certs.ServerKeyPemPath,
+            HandshakeTimeout = TimeSpan.FromSeconds(5),
+            CertificateReloadInterval = TimeSpan.Zero,
+        };
+        await using var listener = new TlsSocketListener(options);
+
+        certs.ReplaceServerPem();
+        listener.ReloadCertificate();
+
+        ValueTask<TransportSide?> accepted = listener.AcceptAsync(TestContext.Current.CancellationToken);
+        (TcpClient tcp, SslStream ssl) = await TlsTestClient.ConnectAsync(
+            listener.AnnouncedPort, cancellationToken: TestContext.Current.CancellationToken);
+        using (tcp)
+        using (ssl)
+        {
+            Assert.Equal("CN=localhost-rotated", TlsTestClient.Subject(ssl));
+            _ = Assert.IsType<TransportSide>(await accepted);
+        }
+    }
+
+    [Fact]
+    public async Task Mutual_tls_ca_bundle_is_reloaded()
+    {
+        using var certs = new TestCertificates();
+        BrokerTlsOptions options = ServerOptions(certs);
+        options.ClientCertificateRequired = true;
+        options.ClientCertificateAuthorityPath = certs.CaPemPath;
+        await using var listener = new TlsSocketListener(options);
+
+        ValueTask<TransportSide?> oldAccept = listener.AcceptAsync(TestContext.Current.CancellationToken);
+        (TcpClient oldTcp, SslStream oldSsl) = await TlsTestClient.ConnectAsync(
+            listener.AnnouncedPort, certs.ClientCertificate, TestContext.Current.CancellationToken);
+        using (oldTcp)
+        using (oldSsl)
+        {
+            TransportSide oldSide = Assert.IsType<TransportSide>(await oldAccept);
+
+            using X509Certificate2 newClient = certs.ReplaceClientAuthority();
+            listener.ReloadCertificate();
+
+            ValueTask<TransportSide?> newAccept = listener.AcceptAsync(TestContext.Current.CancellationToken);
+            (TcpClient newTcp, SslStream newSsl) = await TlsTestClient.ConnectAsync(
+                listener.AnnouncedPort, newClient, TestContext.Current.CancellationToken);
+            using (newTcp)
+            using (newSsl)
+            {
+                _ = Assert.IsType<TransportSide>(await newAccept);
+            }
+
+            byte[] payload = [7, 7];
+            await oldSsl.WriteAsync(payload, TestContext.Current.CancellationToken);
+            Assert.Equal(payload, await TlsTestClient.ReadExactlyAsync(oldSide.Reader, payload.Length));
+
+            using var refusal = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            ValueTask<TransportSide?> staleAccept = listener.AcceptAsync(refusal.Token);
+            try
+            {
+                (TcpClient staleTcp, SslStream staleSsl) = await TlsTestClient.ConnectAsync(
+                    listener.AnnouncedPort, certs.ClientCertificate, refusal.Token);
+                using (staleTcp)
+                using (staleSsl)
+                {
+                    await staleSsl.WriteAsync(new byte[] { 0 }, refusal.Token);
+                    await staleSsl.ReadExactlyAsync(new byte[1], refusal.Token);
+                }
+
+                Assert.Fail("the old CA-signed client was accepted after the CA bundle changed");
+            }
+            catch (Exception exception) when (
+                exception is AuthenticationException or IOException
+                    or OperationCanceledException or SocketException)
+            {
+                // expected: the old client no longer chains to the configured CA
+            }
+            finally
+            {
+                refusal.Cancel();
+                _ = await staleAccept;
+            }
+        }
     }
 
     private static BrokerTlsOptions ServerOptions(TestCertificates certs) => new()
