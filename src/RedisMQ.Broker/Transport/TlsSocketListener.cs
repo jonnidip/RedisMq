@@ -1,9 +1,11 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using System.Globalization;
 using System.IO.Pipelines;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
 using RedisMQ.Broker.Diagnostics;
 using RedisMQ.Broker.Server;
 
@@ -25,6 +27,7 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
     private readonly BrokerDiagnostics _diagnostics;
     private CertificateState? _state;
     private readonly object _reloadGate = new();
+    private MaterialStamp? _failedStamp;
     private bool _disposed;
 
     /// <summary>Loads the configured certificate and binds the TLS port.</summary>
@@ -74,16 +77,100 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
         lock (_reloadGate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            ReloadCore();
+            ReloadCore(CaptureStamp(_options));
         }
     }
 
-    private void ReloadCore()
+    private void ReloadCore(MaterialStamp stamp)
     {
-        CertificateState next = LoadState();
+        CertificateState next;
+        try
+        {
+            next = LoadState();
+        }
+        catch (BrokerConfigurationException exception)
+        {
+            _diagnostics.Count(
+                _diagnostics.TlsCertificateReloads,
+                new TagList { { "result", "failure" } });
+            if (_failedStamp != stamp)
+            {
+                _failedStamp = stamp;
+                if (_diagnostics.IsLogEnabled(BrokerLogLevel.Warning))
+                {
+                    _diagnostics.WriteLog(
+                        BrokerLogLevel.Warning,
+                        BrokerLogEvent.TlsCertificateReloadFailed,
+                        "TLS certificate reload failed; the previous certificate is still serving",
+                        data:
+                        [
+                            new KeyValuePair<string, object?>(
+                                "exception", exception.GetType().Name),
+                        ]);
+                }
+            }
+
+            throw;
+        }
+
         CertificateState? previous = Interlocked.Exchange(ref _state, next);
         previous?.Retire();
+        _failedStamp = null;
+
+        _diagnostics.Count(
+            _diagnostics.TlsCertificateReloads,
+            new TagList { { "result", "success" } });
+        if (_diagnostics.IsLogEnabled(BrokerLogLevel.Information))
+        {
+            X509Certificate2 certificate = next.Certificate.Certificate;
+            _diagnostics.WriteLog(
+                BrokerLogLevel.Information,
+                BrokerLogEvent.TlsCertificateReloaded,
+                "TLS certificate reloaded",
+                data:
+                [
+                    new KeyValuePair<string, object?>("thumbprint", certificate.Thumbprint),
+                    new KeyValuePair<string, object?>(
+                        "notAfter",
+                        certificate.NotAfter.ToUniversalTime().ToString(
+                            "O", CultureInfo.InvariantCulture)),
+                ]);
+        }
     }
+
+    private static MaterialStamp CaptureStamp(BrokerTlsOptions options) => new(
+        CaptureFile(options.CertificatePath),
+        CaptureFile(options.CertificateKeyPath),
+        options.ClientCertificateRequired
+            ? CaptureFile(options.ClientCertificateAuthorityPath)
+            : default);
+
+    private static FileStamp CaptureFile(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return default;
+        }
+
+        try
+        {
+            var info = new FileInfo(path);
+            return info.Exists
+                ? new FileStamp(true, info.Length, info.LastWriteTimeUtc.Ticks)
+                : default;
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException
+                or ArgumentException or NotSupportedException)
+        {
+            return default;
+        }
+    }
+
+    private readonly record struct FileStamp(bool Exists, long Length, long LastWriteUtcTicks);
+
+    private readonly record struct MaterialStamp(
+        FileStamp Certificate, FileStamp Key, FileStamp Authority);
 
     private CertificateState LoadState()
     {
