@@ -541,9 +541,11 @@ Certificate contents rotate without a restart:
 - A background poller wakes every `CertificateReloadInterval` (default 10 s; zero or
   negative disables it; values below 10 ms clamp to 10 ms). It compares a file stamp
   (existence, length, last-write time) for the certificate, PEM key and mTLS CA
-  bundle. Only a changed stamp triggers a load, and the successful stamp is stored so
-  one replacement is loaded once. A failed load is logged and counted once per
-  distinct stamp; the previous state keeps serving.
+  bundle. A load runs when the stamp differs from the last successful stamp; the
+  successful stamp is stored so one replacement is loaded once. A persistently invalid
+  stamp is retried on every poll: the `redismq.tls.certificate.reloads` counter counts
+  every attempt (`result=success|failure`), while the failure log fires once per
+  distinct failed stamp. The previous state keeps serving throughout.
 - The handshake path never reads certificate files, never awaits a reload and never
   takes the reload lock. It only reads the state reference and takes a lease, so
   filesystem latency cannot stall an accept loop.

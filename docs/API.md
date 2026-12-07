@@ -196,9 +196,11 @@ public sealed class BrokerTlsOptions
 Certificate **contents** reload without a restart:
 
 - The listener captures a file stamp (existence, length, last-write time) for the
-  certificate, PEM key and mTLS CA bundle. A background poller reloads only when the
-  stamp changes, and a successful reload records the new stamp so one replacement is
-  not loaded twice.
+  certificate, PEM key and mTLS CA bundle. A background poller reloads when the stamp
+  differs from the last successful stamp, and a successful reload records the new
+  stamp so one replacement is not loaded twice. A persistently invalid stamp is
+  retried each interval: the reload counter counts every attempt, while the failure
+  log is deduplicated per distinct failed stamp.
 - Reloads are atomic for new handshakes: the listener swaps a whole
   `CertificateState` (certificate, private key and client-CA validation options)
   with `Interlocked.Exchange`. Each handshake takes a lease on the state it started
@@ -1073,7 +1075,7 @@ Every instrument also carries `broker.instance`. Durations are seconds.
 | `redismq.permission.denials` | Counter | `{denial}` | `operation` |
 | `redismq.tls.handshakes` | Counter | `{handshake}` | `result` |
 | `redismq.tls.handshake.duration` | Histogram | `s` | `result` |
-| `redismq.tls.certificate.reloads` | Counter | `{reload}` | `result` |
+| `redismq.tls.certificate.reloads` | Counter | `{attempt}` | `result` |
 | `redismq.publishes` | Counter | `{message}` | `vhost`, `exchange`, `exchange_type`, `outcome` |
 | `redismq.publish.size` | Histogram | `By` | `vhost` |
 | `redismq.confirms` | Counter | `{confirm}` | `outcome` |

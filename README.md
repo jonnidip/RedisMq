@@ -187,7 +187,7 @@ options.Tls = new BrokerTlsOptions
     CertificatePassword = Environment.GetEnvironmentVariable("REDISMQ_TLS_PASSWORD"),
     MinTlsVersion = System.Security.Authentication.SslProtocols.Tls12,
     HandshakeTimeout = TimeSpan.FromSeconds(10),
-    CertificateReloadInterval = TimeSpan.FromSeconds(10), // 0 disables polling
+    CertificateReloadInterval = TimeSpan.FromSeconds(10), // <= 0 disables polling
     // Mutual TLS:
     // ClientCertificateRequired = true,
     // ClientCertificateAuthorityPath = "/etc/redismq/client-ca.pem",
