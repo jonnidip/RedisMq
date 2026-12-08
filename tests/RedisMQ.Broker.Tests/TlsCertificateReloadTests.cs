@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using RedisMQ.Broker.Diagnostics;
@@ -51,7 +52,10 @@ public sealed class TlsCertificateReloadTests
         await using var listener = new TlsSocketListener(ServerOptions(certs));
 
         certs.CorruptServerPfx();
-        Assert.Throws<BrokerConfigurationException>(() => listener.ReloadCertificate());
+        BrokerConfigurationException failure = Assert.Throws<BrokerConfigurationException>(
+            () => listener.ReloadCertificate());
+        Assert.IsType<System.Security.Cryptography.CryptographicException>(
+            failure.InnerException);
 
         ValueTask<TransportSide?> accepted = listener.AcceptAsync(TestContext.Current.CancellationToken);
         (TcpClient tcp, SslStream ssl) = await TlsTestClient.ConnectAsync(listener.AnnouncedPort, cancellationToken: TestContext.Current.CancellationToken);
@@ -61,6 +65,46 @@ public sealed class TlsCertificateReloadTests
             Assert.Equal("CN=localhost", TlsTestClient.Subject(ssl));
             _ = Assert.IsType<TransportSide>(await accepted);
         }
+    }
+
+    [Fact]
+    public async Task Repeated_mtls_ca_reload_failure_keeps_the_previous_certificate_serving()
+    {
+        using var certs = new TestCertificates();
+        BrokerTlsOptions options = ServerOptions(certs);
+        options.ClientCertificateRequired = true;
+        options.ClientCertificateAuthorityPath = certs.CaPemPath;
+        await using var listener = new TlsSocketListener(options);
+
+        File.Delete(certs.CaPemPath);
+        Assert.Throws<BrokerConfigurationException>(() => listener.ReloadCertificate());
+        Assert.Throws<BrokerConfigurationException>(() => listener.ReloadCertificate());
+
+        using var handshake = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        ValueTask<TransportSide?> accepted = listener.AcceptAsync(handshake.Token);
+        (TcpClient tcp, SslStream ssl) = await TlsTestClient.ConnectAsync(
+            listener.AnnouncedPort, certs.ClientCertificate, TestContext.Current.CancellationToken);
+        using (tcp)
+        using (ssl)
+        {
+            _ = Assert.IsType<TransportSide>(await accepted);
+        }
+    }
+
+    [Fact]
+    public async Task Oversized_reload_interval_does_not_fault_the_poller()
+    {
+        using var certs = new TestCertificates();
+        BrokerTlsOptions options = ServerOptions(certs);
+        options.CertificateReloadInterval = TimeSpan.MaxValue;
+        await using var listener = new TlsSocketListener(options);
+
+        FieldInfo? field = typeof(TlsSocketListener).GetField(
+            "_reloadTask", BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(field);
+        Task poller = Assert.IsAssignableFrom<Task>(field!.GetValue(listener));
+        Assert.False(poller.IsFaulted);
+        Assert.False(poller.IsCompleted);
     }
 
     [Fact]

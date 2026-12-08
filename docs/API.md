@@ -209,7 +209,11 @@ Certificate **contents** reload without a restart:
   is released.
 - `ReloadCertificate()` forces an immediate reload. A load failure (missing or
   malformed file, missing private key, unreadable CA bundle) throws
-  `BrokerConfigurationException` and keeps the previous certificate serving. The
+  `BrokerConfigurationException` and keeps the previous certificate serving. When a
+  loader exception (for example `CryptographicException`, `IOException` or
+  `UnauthorizedAccessException`) caused the failure it is preserved as
+  `InnerException`; validation-only failures such as a missing file have a null
+  `InnerException`. After disposal the method throws `ObjectDisposedException`. The
   poller logs a failure once per distinct file stamp and continues.
 - Trigger a manual reload through the listener the host created:
   `listeners.OfType<TlsSocketListener>().Single().ReloadCertificate()`.

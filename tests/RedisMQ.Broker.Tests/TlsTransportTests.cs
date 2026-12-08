@@ -66,6 +66,25 @@ public sealed class TlsTransportTests
     }
 
     [Fact]
+    public void Tls_listener_bind_failure_throws_SocketException()
+    {
+        using var certs = new TestCertificates();
+        using var blocker = new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp)
+        {
+            DualMode = true,
+        };
+        blocker.Bind(new IPEndPoint(IPAddress.IPv6Any, 0));
+        blocker.Listen();
+        int port = ((IPEndPoint)blocker.LocalEndPoint!).Port;
+
+        BrokerTlsOptions options = ServerOptions(certs);
+        options.Port = port;
+        options.CertificateReloadInterval = TimeSpan.Zero;
+
+        Assert.Throws<SocketException>(() => new TlsSocketListener(options));
+    }
+
+    [Fact]
     public async Task Tls_listener_accepts_an_ssl_client_and_relays_bytes()
     {
         using var certs = new TestCertificates();
