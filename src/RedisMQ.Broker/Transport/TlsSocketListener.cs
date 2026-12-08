@@ -35,6 +35,10 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
 
     private static readonly TimeSpan MinimumReloadInterval = TimeSpan.FromMilliseconds(10);
 
+    // PeriodicTimer rejects periods above (uint.MaxValue - 1) milliseconds.
+    private static readonly TimeSpan MaximumReloadInterval =
+        TimeSpan.FromTicks((uint.MaxValue - 1L) * TimeSpan.TicksPerMillisecond);
+
     /// <summary>Loads the configured certificate and binds the TLS port.</summary>
     public TlsSocketListener(BrokerTlsOptions options, BrokerDiagnostics? diagnostics = null)
         : this(options, diagnostics, initial: null)
@@ -48,9 +52,8 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
         BrokerTlsOptions options,
         BrokerCertificate certificate,
         BrokerDiagnostics? diagnostics = null)
-        : this(options, diagnostics, certificate)
+        : this(options, diagnostics, certificate ?? throw new ArgumentNullException(nameof(certificate)))
     {
-        ArgumentNullException.ThrowIfNull(certificate);
     }
 
     private TlsSocketListener(
@@ -61,10 +64,32 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
         ArgumentNullException.ThrowIfNull(options);
         _options = options;
         _diagnostics = diagnostics ?? new BrokerDiagnostics();
-        _stamp = CaptureStamp(options);
-        _state = new CertificateState(initial ?? BrokerCertificate.Load(options));
-        (_socket, _announcedPort) = SocketBinder.Bind(options.Port);
-        StartPoller();
+        try
+        {
+            _stamp = CaptureStamp(options);
+            _state = new CertificateState(initial ?? BrokerCertificate.Load(options));
+            (_socket, _announcedPort) = SocketBinder.Bind(options.Port);
+            StartPoller();
+        }
+        catch
+        {
+            CancellationTokenSource? cts = Interlocked.Exchange(ref _reloadCts, null);
+            if (cts is not null)
+            {
+                cts.Cancel();
+                cts.Dispose();
+            }
+
+            Socket? socket = Interlocked.Exchange(ref _socket, null);
+            if (socket is not null)
+            {
+                socket.Dispose();
+            }
+
+            CertificateState? state = Interlocked.Exchange(ref _state, null);
+            state?.Retire();
+            throw;
+        }
     }
 
     /// <summary>The port the bound TLS listener is reachable on (0 requested →
@@ -79,6 +104,11 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
     /// handshake releases it. A load failure throws
     /// <see cref="BrokerConfigurationException"/> and keeps the current certificate
     /// serving.</summary>
+    /// <exception cref="BrokerConfigurationException">The configured certificate
+    /// material cannot be loaded. When a loader exception is the cause it is preserved
+    /// as <see cref="Exception.InnerException"/>; validation failures such as a missing
+    /// file, absent private key or empty CA bundle have no underlying exception.</exception>
+    /// <exception cref="ObjectDisposedException">The listener has been disposed.</exception>
     public void ReloadCertificate()
     {
         lock (_reloadGate)
@@ -100,21 +130,18 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
             _diagnostics.Count(
                 _diagnostics.TlsCertificateReloads,
                 new TagList { { "result", "failure" } });
-            if (_failedStamp != stamp)
+            if (_failedStamp != stamp && _diagnostics.IsLogEnabled(BrokerLogLevel.Warning))
             {
                 _failedStamp = stamp;
-                if (_diagnostics.IsLogEnabled(BrokerLogLevel.Warning))
-                {
-                    _diagnostics.WriteLog(
-                        BrokerLogLevel.Warning,
-                        BrokerLogEvent.TlsCertificateReloadFailed,
-                        "TLS certificate reload failed; the previous certificate is still serving",
-                        data:
-                        [
-                            new KeyValuePair<string, object?>(
-                                "exception", exception.GetType().Name),
-                        ]);
-                }
+                _diagnostics.WriteLog(
+                    BrokerLogLevel.Warning,
+                    BrokerLogEvent.TlsCertificateReloadFailed,
+                    "TLS certificate reload failed; the previous certificate is still serving",
+                    data:
+                    [
+                        new KeyValuePair<string, object?>(
+                            "exception", exception.GetType().Name),
+                    ]);
             }
 
             throw;
@@ -169,6 +196,7 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException
+                or System.Security.SecurityException
                 or ArgumentException or NotSupportedException)
         {
             return default;
@@ -243,55 +271,63 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
                 return null;
             }
 
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(_options.HandshakeTimeout);
-            long started = Stopwatch.GetTimestamp();
             try
             {
-                await ssl.AuthenticateAsServerAsync(state.Authentication, timeout.Token);
-                _diagnostics.Count(
-                    _diagnostics.TlsHandshakes,
-                    new TagList { { "result", "success" } });
-                _diagnostics.Measure(
-                    _diagnostics.TlsHandshakeDuration,
-                    Stopwatch.GetElapsedTime(started).TotalSeconds,
-                    new TagList { { "result", "success" } });
-                return new TransportSide(PipeReader.Create(ssl), PipeWriter.Create(ssl));
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeout.CancelAfter(_options.HandshakeTimeout);
+                long started = Stopwatch.GetTimestamp();
+                try
+                {
+                    await ssl.AuthenticateAsServerAsync(state.Authentication, timeout.Token);
+                    _diagnostics.Count(
+                        _diagnostics.TlsHandshakes,
+                        new TagList { { "result", "success" } });
+                    _diagnostics.Measure(
+                        _diagnostics.TlsHandshakeDuration,
+                        Stopwatch.GetElapsedTime(started).TotalSeconds,
+                        new TagList { { "result", "success" } });
+                    return new TransportSide(PipeReader.Create(ssl), PipeWriter.Create(ssl));
+                }
+                catch (Exception exception) when (
+                    exception is AuthenticationException or IOException or SocketException or OperationCanceledException)
+                {
+                    ssl.Dispose();
+                    if (cancellationToken.IsCancellationRequested)
+                    {
+                        return null;
+                    }
+
+                    // A failure is one peer's attempt: count it, but log only the exception
+                    // type at Debug so hostile traffic cannot flood the host's log.
+                    _diagnostics.Count(
+                        _diagnostics.TlsHandshakes,
+                        new TagList { { "result", "failure" } });
+                    _diagnostics.Measure(
+                        _diagnostics.TlsHandshakeDuration,
+                        Stopwatch.GetElapsedTime(started).TotalSeconds,
+                        new TagList { { "result", "failure" } });
+                    if (_diagnostics.IsLogEnabled(BrokerLogLevel.Debug))
+                    {
+                        _diagnostics.WriteLog(
+                            BrokerLogLevel.Debug,
+                            BrokerLogEvent.TlsHandshakeFailed,
+                            "TLS handshake failed",
+                            data:
+                            [
+                                new KeyValuePair<string, object?>(
+                                    "exception", exception.GetType().Name),
+                            ]);
+                    }
+
+                    // A bad, timed-out or mTLS-rejected handshake belongs to that one peer;
+                    // keep accepting so the listener survives hostile traffic.
+                    continue;
+                }
             }
-            catch (Exception exception) when (
-                exception is AuthenticationException or IOException or SocketException or OperationCanceledException)
+            catch
             {
                 ssl.Dispose();
-                if (cancellationToken.IsCancellationRequested)
-                {
-                    return null;
-                }
-
-                // A failure is one peer's attempt: count it, but log only the exception
-                // type at Debug so hostile traffic cannot flood the host's log.
-                _diagnostics.Count(
-                    _diagnostics.TlsHandshakes,
-                    new TagList { { "result", "failure" } });
-                _diagnostics.Measure(
-                    _diagnostics.TlsHandshakeDuration,
-                    Stopwatch.GetElapsedTime(started).TotalSeconds,
-                    new TagList { { "result", "failure" } });
-                if (_diagnostics.IsLogEnabled(BrokerLogLevel.Debug))
-                {
-                    _diagnostics.WriteLog(
-                        BrokerLogLevel.Debug,
-                        BrokerLogEvent.TlsHandshakeFailed,
-                        "TLS handshake failed",
-                        data:
-                        [
-                            new KeyValuePair<string, object?>(
-                                "exception", exception.GetType().Name),
-                        ]);
-                }
-
-                // A bad, timed-out or mTLS-rejected handshake belongs to that one peer;
-                // keep accepting so the listener survives hostile traffic.
-                continue;
+                throw;
             }
             finally
             {
@@ -377,6 +413,10 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
         if (interval < MinimumReloadInterval)
         {
             interval = MinimumReloadInterval;
+        }
+        else if (interval > MaximumReloadInterval)
+        {
+            interval = MaximumReloadInterval;
         }
 
         _reloadCts = new CancellationTokenSource();

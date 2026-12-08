@@ -98,17 +98,25 @@ internal static class SocketBinder
         Socket socket = NewDualModeSocket();
         try
         {
-            socket.Bind(new IPEndPoint(IPAddress.IPv6Any, port));
+            try
+            {
+                socket.Bind(new IPEndPoint(IPAddress.IPv6Any, port));
+            }
+            catch (SocketException ex) when (ex.SocketErrorCode is SocketError.AddressFamilyNotSupported or SocketError.ProtocolNotSupported or SocketError.AddressNotAvailable)
+            {
+                socket.Dispose();
+                socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                socket.Bind(new IPEndPoint(IPAddress.Loopback, port));
+            }
+
+            socket.Listen();
+            return (socket, ((IPEndPoint)socket.LocalEndPoint!).Port);
         }
-        catch (SocketException ex) when (ex.SocketErrorCode is SocketError.AddressFamilyNotSupported or SocketError.ProtocolNotSupported or SocketError.AddressNotAvailable)
+        catch
         {
             socket.Dispose();
-            socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            socket.Bind(new IPEndPoint(IPAddress.Loopback, port));
+            throw;
         }
-
-        socket.Listen();
-        return (socket, ((IPEndPoint)socket.LocalEndPoint!).Port);
     }
 
     private static Socket NewDualModeSocket() => new(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp)
