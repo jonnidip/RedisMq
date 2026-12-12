@@ -12,10 +12,10 @@ the same AMQP 0-9-1 dialect a real RabbitMQ broker does.
 | `FlowTests.cs` | End-to-end flow scenarios, including queue expiry (9 tests). |
 | `ErrorTests.cs` | Error-surface scenarios (5 tests). |
 | `WireFlowTests.cs` | Wire-level `channel.flow` over raw `TcpClient` + broker codec primitives (2 tests). |
-| `TlsFlowTests.cs` | TLS and mutual TLS over a real socket (3 tests). |
+| `TlsFlowTests.cs` | TLS and mutual TLS over a real socket, plus certificate rotation without restart (4 tests). |
 | `TestCertificates.cs` | Shared test material (linked from `Broker.Tests`): self-signed localhost PFX/PEM, test CA, CA-signed client certificate. |
 
-Total: **19 tests**.
+Total: **20 tests**.
 
 ## TestBrokerHost
 
@@ -85,6 +85,7 @@ RabbitMQ.Client 7.x has **no client API for `channel.flow`**, so these tests use
 | `Connect_over_tls_and_publish_consume` | Server-auth TLS using a self-signed localhost PFX; declare, publish, get |
 | `Mutual_tls_accepts_a_client_certificate` | `ClientCertificateRequired` + CA path; client presents a CA-signed PFX via `SslOption.CertPath`/`CertPassphrase`; publish/get succeeds |
 | `Mutual_tls_refuses_a_client_without_a_certificate` | A certificate-less client cannot establish a usable connection |
+| `Tls_rotation_serves_the_new_certificate_without_restarting` | Replace the PFX while the host runs; the poller serves `CN=localhost-rotated` on a new handshake, and a RabbitMQ.Client connection publishes/consumes over the rotated certificate |
 
 TLS clients must attach the `SslOption` to the explicit endpoint:
 `new AmqpTcpEndpoint("localhost", host.TlsPort!.Value, ssl)`. Setting
@@ -116,7 +117,7 @@ on a free port per client, and fails unless every required scenario prints
 
 [`tests/clients/scenarios.json`](../tests/clients/scenarios.json) maps every id to the
 C# test that pins the same semantics; `confirms` maps to
-`RedisMQ.Broker.Tests/ConfirmPipelineTests.cs`. The C# conformance suite remains **19
+`RedisMQ.Broker.Tests/ConfirmPipelineTests.cs`. The C# conformance suite remains **20
 tests** and is still the semantic reference; this gate adds real third-party client
 behavior on top.
 
@@ -137,7 +138,7 @@ memory-only (`InMemoryEngine`).
 ## Beyond the conformance suite
 
 Observability added **no wire surface**: no new frames, methods or content-property
-fields, so the 19 conformance tests above are unchanged and still describe the whole
+fields, so the 20 conformance tests above are unchanged and still describe the whole
 protocol contract. Metrics, structured logs and the health snapshot are in-process
 library seams only; see [API.md](API.md#diagnostics-and-observability).
 
@@ -162,7 +163,9 @@ because it needs fault injection or engine introspection:
   `XADD` completes later.
 - **Partial fan-out.** A publish can persist on some targets and fail on others; the
   confirm is a nack.
-- **TLS certificate rotation requires a restart.**
+- **TLS certificate paths and passwords are startup configuration.** Certificate file
+  contents rotate without a restart; changing paths, the password, mTLS mode/CA path
+  or the protocol floor requires one.
 - **No guest-loopback restriction.** Configure permissions instead.
 
 ## Known client quirk (documented in tests)
@@ -195,7 +198,7 @@ DLL (build first with `dotnet build tests/RedisMQ.Conformance`):
 dotnet exec tests\RedisMQ.Conformance\bin\Debug\net10.0\RedisMQ.Conformance.dll
 ```
 
-Expected: `Total: 19, Errors: 0, Failed: 0, Skipped: 0`.
+Expected: `Total: 20, Errors: 0, Failed: 0, Skipped: 0`.
 
 Run it twice when touching TLS or confirm timing; the second pass catches handshake
 and backpressure flakes.

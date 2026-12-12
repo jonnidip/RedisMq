@@ -63,6 +63,9 @@ public sealed class BrokerDiagnostics : IDisposable
             "redismq.permission.denials", "{denial}", "Permission checks that denied an operation.");
         TlsHandshakes = CreateCounter(
             "redismq.tls.handshakes", "{handshake}", "TLS handshakes, by result.");
+        TlsCertificateReloads = CreateCounter(
+            "redismq.tls.certificate.reloads", "{attempt}",
+            "TLS certificate reload attempts, by result.");
         Publishes = CreateCounter(
             "redismq.publishes", "{message}", "Content dispatches completed, by outcome.");
         Confirms = CreateCounter(
@@ -155,6 +158,8 @@ public sealed class BrokerDiagnostics : IDisposable
     internal Counter<long> PermissionDenials { get; }
 
     internal Counter<long> TlsHandshakes { get; }
+
+    internal Counter<long> TlsCertificateReloads { get; }
 
     internal Counter<long> Publishes { get; }
 

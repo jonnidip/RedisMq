@@ -43,6 +43,8 @@ public enum BrokerLogEvent
     TlsHandshakeFailed,
     RedisTopologyResynced,
     RedisTopologyResyncFailed,
+    TlsCertificateReloaded,
+    TlsCertificateReloadFailed,
 }
 
 /// <summary>One structured log record: the event id is stable, the message is

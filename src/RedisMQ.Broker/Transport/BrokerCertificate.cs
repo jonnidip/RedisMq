@@ -8,8 +8,8 @@ namespace RedisMQ.Broker.Transport;
 
 /// <summary>
 /// The broker's loaded server certificate plus, for mutual TLS, the CA bundle client
-/// certificates must chain to. Loading happens once at startup: a PFX is read with
-/// <see cref="X509CertificateLoader"/>, a PEM pair is read with
+/// certificates must chain to. Loaded at startup and whenever the listener reloads: a
+/// PFX is read with <see cref="X509CertificateLoader"/>, a PEM pair is read with
 /// <see cref="X509Certificate2.CreateFromPemFile"/> and re-exported into an ephemeral
 /// PKCS#12 context (SslStream requires a cert whose key is usable on the platform).
 /// Every malformed or missing input throws <see cref="BrokerConfigurationException"/>.
@@ -79,32 +79,50 @@ public sealed class BrokerCertificate : IDisposable
         }
 
         X509Certificate2Collection? authorities = null;
-        if (options.ClientCertificateRequired)
+        bool ownershipTransferred = false;
+        try
         {
-            string caPath = RequireFile(
-                options.ClientCertificateAuthorityPath, "TLS client certificate authority");
-            authorities = new X509Certificate2Collection();
-            try
+            if (options.ClientCertificateRequired)
             {
-                authorities.ImportFromPemFile(caPath);
-            }
-            catch (CryptographicException exception)
-            {
-                certificate.Dispose();
-                throw new BrokerConfigurationException(
-                    $"Could not load the TLS client CA bundle '{caPath}': {exception.Message}",
-                    exception);
+                string caPath = RequireFile(
+                    options.ClientCertificateAuthorityPath, "TLS client certificate authority");
+                authorities = new X509Certificate2Collection();
+                try
+                {
+                    authorities.ImportFromPemFile(caPath);
+                }
+                catch (CryptographicException exception)
+                {
+                    throw new BrokerConfigurationException(
+                        $"Could not load the TLS client CA bundle '{caPath}': {exception.Message}",
+                        exception);
+                }
+
+                if (authorities.Count == 0)
+                {
+                    throw new BrokerConfigurationException(
+                        $"The TLS client CA bundle '{caPath}' contains no certificates");
+                }
             }
 
-            if (authorities.Count == 0)
+            var loaded = new BrokerCertificate(certificate, options, authorities);
+            ownershipTransferred = true;
+            return loaded;
+        }
+        finally
+        {
+            if (!ownershipTransferred)
             {
                 certificate.Dispose();
-                throw new BrokerConfigurationException(
-                    $"The TLS client CA bundle '{caPath}' contains no certificates");
+                if (authorities is not null)
+                {
+                    foreach (X509Certificate2 authority in authorities)
+                    {
+                        authority.Dispose();
+                    }
+                }
             }
         }
-
-        return new BrokerCertificate(certificate, options, authorities);
     }
 
     /// <summary>Builds the per-connection server authentication options. The client

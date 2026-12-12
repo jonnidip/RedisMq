@@ -1296,7 +1296,7 @@ public sealed class ChannelContext
             tag = $"amq.ctag-{++_serverConsumerTags:x}";
         }
 
-        var entry = new ConsumerEntry(this, tag, queue, noAck, exclusive);
+        var entry = new ConsumerEntry(this, tag, queue, noAck, exclusive, deliveryEnabled: nowait);
         switch (_engine.RegisterConsumer(_vhost, queue, entry))
         {
             case ConsumeRegisterOutcome.QueueNotFound:
@@ -1322,7 +1322,20 @@ public sealed class ChannelContext
             return new ChannelOutcomeSilent();
         }
 
-        return ChainReply("basic.consume-ok", ok => ok.Set("consumer-tag", tag));
+        ChannelOutcome reply = ChainReply("basic.consume-ok", ok => ok.Set("consumer-tag", tag));
+
+        // AMQP requires consume-ok before any delivery for the new consumer. Registering
+        // wakes the queue pump, which may claim and schedule a deliver before this method
+        // returns, so the consumer stays gated until the consume-ok write has run. The
+        // follow-up job is scheduled after the reply on the same serialized writer chain.
+        ScheduleWriterJob(() =>
+        {
+            entry.EnableDelivery();
+            _engine.Nudge(_vhost, queue);
+            return ValueTask.CompletedTask;
+        });
+
+        return reply;
     }
 
     /// <summary>Cancel unregisters the consumer (unacked deliveries keep riding the
@@ -1885,11 +1898,23 @@ public sealed class ChannelContext
     /// (credit gate → ledger → writer job) under _deliveryLock, synchronous by
     /// contract because the pump holds the engine gate across the call.
     /// </summary>
-    private sealed class ConsumerEntry(ChannelContext owner, string consumerTag, string queueName, bool noAck, bool exclusive) : IQueueConsumer
+    private sealed class ConsumerEntry(
+        ChannelContext owner,
+        string consumerTag,
+        string queueName,
+        bool noAck,
+        bool exclusive,
+        bool deliveryEnabled) : IQueueConsumer
     {
+        private bool _deliveryEnabled = deliveryEnabled;
+
         public string ConsumerTag => consumerTag;
 
         public bool IsExclusive => exclusive;
+
+        /// <summary>Opens delivery after the consume-ok write has run. The writer chain
+        /// calls this, so no deliver can be scheduled ahead of the acknowledgement.</summary>
+        public void EnableDelivery() => Volatile.Write(ref _deliveryEnabled, true);
 
         public bool TryAdmitForDelivery(InMemoryMessage message)
         {
@@ -1907,6 +1932,13 @@ public sealed class ChannelContext
 
                 // Channel flow control: if flow is off, no new deliveries are admitted
                 if (!owner._flowActive)
+                {
+                    return false;
+                }
+
+                // basic.consume is not acknowledged yet: the pump may have woken on
+                // registration, but a delivery here would precede consume-ok on the wire.
+                if (!Volatile.Read(ref _deliveryEnabled))
                 {
                     return false;
                 }

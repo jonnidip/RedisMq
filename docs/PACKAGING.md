@@ -126,6 +126,7 @@ Settings live under the `RedisMQ` section. In JSON use `:`, in environment varia
 | `Broker:Tls:ClientCertificateAuthorityPath` | none | `RedisMQ__Broker__Tls__ClientCertificateAuthorityPath` |
 | `Broker:Tls:MinTlsVersion` | `Tls12` | `RedisMQ__Broker__Tls__MinTlsVersion` |
 | `Broker:Tls:HandshakeTimeout` | `00:00:10` | `RedisMQ__Broker__Tls__HandshakeTimeout` |
+| `Broker:Tls:CertificateReloadInterval` | `00:00:10`; `<= 0` disables polling | `RedisMQ__Broker__Tls__CertificateReloadInterval` |
 | `Redis:ConnectionString` | empty = in-memory engine | `RedisMQ__Redis__ConnectionString` |
 | `Redis:ReplayOnStart` | `true` | `RedisMQ__Redis__ReplayOnStart` |
 | `Redis:DrainerCapacity` | `1024` | `RedisMQ__Redis__DrainerCapacity` |
@@ -201,8 +202,26 @@ environment:
   RedisMQ__Broker__Tls__ClientCertificateAuthorityPath: "/certs/client-ca.pem"
 ```
 
-TLS runs beside plaintext on its own port. There is no hot reload: rotating a
-certificate requires a restart.
+TLS runs beside plaintext on its own port. Certificate **file contents** rotate
+without a restart:
+
+1. Replace the PFX, or the PEM certificate and key pair, **atomically** — write the new
+   file beside the live one and rename/move it over the configured path, so a poller
+   never sees a half-written file. A PEM pair needs both files replaced before the
+   next check.
+2. Wait up to `Broker:Tls:CertificateReloadInterval` (10 s by default). The listener
+   notices the changed file stamp, loads the new material and swaps it in for new
+   handshakes; in-flight handshakes finish on the old certificate.
+3. For an immediate rotation, call the listener directly:
+
+   ```csharp
+   listeners.OfType<TlsSocketListener>().Single().ReloadCertificate();
+   ```
+
+An invalid replacement logs `TlsCertificateReloadFailed`, increments
+`redismq.tls.certificate.reloads{result="failure"}` and keeps the previous certificate
+serving. Changing the paths, the PFX password, mTLS mode/CA path or `MinTlsVersion`
+still requires a restart.
 
 ## Container
 
