@@ -89,6 +89,46 @@ public sealed class ConsumeTests
     }
 
     [Fact]
+    public async Task Consume_ok_precedes_the_first_delivery_when_the_queue_already_has_messages()
+    {
+        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        try
+        {
+            await HandshakeAsync(client);
+            _ = await client.ReadMethodAsync(10, 41);
+            await client.SendAsync(MethodFrameOn(1, ChannelOpenFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 20, 11);
+
+            // The Java client throws "Unsolicited delivery" when a basic.deliver for a
+            // new consumer arrives before its basic.consume-ok: it only registers the
+            // consumer after the reply. Registering wakes the queue pump, so the broker
+            // must not let it claim a ready message ahead of the reply. Read strictly
+            // (no parking) so an out-of-order deliver fails the test.
+            for (int i = 0; i < 12; i++)
+            {
+                string tag = $"t{i}";
+                await LoadAsync(client, 1, "q", $"m-{i}");
+
+                await client.SendAsync(MethodFrameOn(1, ConsumeFrame(1, "q", consumerTag: tag)));
+                AmqpMethod consumeOk = await client.ReadMethodAsync(60, 21);
+                Assert.Equal(tag, consumeOk.Get("consumer-tag"));
+
+                (AmqpMethod deliver, ContentHeader _, byte[] body) = await ReadDeliverAsync(client, 1);
+                Assert.Equal(tag, deliver.Get("consumer-tag"));
+                Assert.Equal($"m-{i}", Encoding.UTF8.GetString(body));
+
+                await client.SendAsync(MethodFrameOn(1, AckFrame(deliver.Get("delivery-tag") as long? ?? 0)));
+                await client.SendAsync(MethodFrameOn(1, CancelFrame(tag)));
+                _ = await client.ReadMethodOnChannelAsync(1, 60, 31);
+            }
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
     public async Task Qos_prefetch_count_gates_delivery_until_a_message_is_acked()
     {
         (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
