@@ -178,7 +178,11 @@ public sealed class M0RegressionTests
         await channel.QueueDeclareAsync("any-q", durable: false, exclusive: false, autoDelete: false, cancellationToken: TestContext.Current.CancellationToken);
         await channel.BasicPublishAsync("nope", "anything", mandatory: false, new BasicProperties(), "x"u8.ToArray(), cancellationToken: TestContext.Current.CancellationToken);
 
-        OperationInterruptedException ex = await Assert.ThrowsAsync<OperationInterruptedException>(async () =>
+        // The channel.close may be processed before this next RPC is written, in which
+        // case the client surfaces AlreadyClosedException (a subclass of
+        // OperationInterruptedException) instead of interrupting the RPC. Both carry the
+        // same peer-initiated 404 shutdown reason, so accept the derived form too.
+        OperationInterruptedException ex = await Assert.ThrowsAnyAsync<OperationInterruptedException>(async () =>
             await channel.QueueDeclareAsync("any-q", durable: false, exclusive: false, autoDelete: false, cancellationToken: TestContext.Current.CancellationToken));
         Assert.Equal(404, ex.ShutdownReason!.ReplyCode);
         Assert.Equal(60, ex.ShutdownReason.ClassId);
