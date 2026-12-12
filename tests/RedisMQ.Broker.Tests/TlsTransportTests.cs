@@ -1,10 +1,7 @@
-using System.Buffers;
-using System.IO.Pipelines;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
-using System.Security.Cryptography.X509Certificates;
 using RedisMQ.Broker.Server;
 using RedisMQ.Broker.Transport;
 using Xunit;
@@ -69,19 +66,18 @@ public sealed class TlsTransportTests
     public void Tls_listener_bind_failure_throws_SocketException()
     {
         using var certs = new TestCertificates();
-        using var blocker = new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp)
+
+        // Occupy a port through the same binder the listener uses, so the test does not
+        // require IPv6: SocketBinder falls back to IPv4 where IPv6 is unavailable.
+        (Socket blocker, int port) = SocketBinder.Bind(0);
+        using (blocker)
         {
-            DualMode = true,
-        };
-        blocker.Bind(new IPEndPoint(IPAddress.IPv6Any, 0));
-        blocker.Listen();
-        int port = ((IPEndPoint)blocker.LocalEndPoint!).Port;
+            BrokerTlsOptions options = ServerOptions(certs);
+            options.Port = port;
+            options.CertificateReloadInterval = TimeSpan.Zero;
 
-        BrokerTlsOptions options = ServerOptions(certs);
-        options.Port = port;
-        options.CertificateReloadInterval = TimeSpan.Zero;
-
-        Assert.Throws<SocketException>(() => new TlsSocketListener(options));
+            Assert.Throws<SocketException>(() => new TlsSocketListener(options));
+        }
     }
 
     [Fact]
@@ -91,7 +87,7 @@ public sealed class TlsTransportTests
         await using var listener = new TlsSocketListener(ServerOptions(certs));
 
         ValueTask<TransportSide?> accepted = listener.AcceptAsync(TestContext.Current.CancellationToken);
-        (TcpClient tcp, SslStream ssl) = await ConnectTlsAsync(listener.AnnouncedPort, cancellationToken: TestContext.Current.CancellationToken);
+        (TcpClient tcp, SslStream ssl) = await TlsTestClient.ConnectAsync(listener.AnnouncedPort, cancellationToken: TestContext.Current.CancellationToken);
         using (tcp)
         using (ssl)
         {
@@ -99,7 +95,7 @@ public sealed class TlsTransportTests
 
             byte[] payload = [1, 2, 3, 4];
             await ssl.WriteAsync(payload, TestContext.Current.CancellationToken);
-            Assert.Equal(payload, await ReadExactlyAsync(side.Reader, payload.Length));
+            Assert.Equal(payload, await TlsTestClient.ReadExactlyAsync(side.Reader, payload.Length));
 
             byte[] reply = [9, 8, 7];
             await side.Writer.WriteAsync(reply, TestContext.Current.CancellationToken);
@@ -127,14 +123,14 @@ public sealed class TlsTransportTests
         }
 
         ValueTask<TransportSide?> accepted = listener.AcceptAsync(TestContext.Current.CancellationToken);
-        (TcpClient tcp, SslStream ssl) = await ConnectTlsAsync(listener.AnnouncedPort, cancellationToken: TestContext.Current.CancellationToken);
+        (TcpClient tcp, SslStream ssl) = await TlsTestClient.ConnectAsync(listener.AnnouncedPort, cancellationToken: TestContext.Current.CancellationToken);
         using (tcp)
         using (ssl)
         {
             TransportSide side = Assert.IsType<TransportSide>(await accepted);
             byte[] payload = [4, 5, 6];
             await ssl.WriteAsync(payload, TestContext.Current.CancellationToken);
-            Assert.Equal(payload, await ReadExactlyAsync(side.Reader, payload.Length));
+            Assert.Equal(payload, await TlsTestClient.ReadExactlyAsync(side.Reader, payload.Length));
         }
     }
 
@@ -153,7 +149,7 @@ public sealed class TlsTransportTests
         {
             try
             {
-                (TcpClient tcp, SslStream ssl) = await ConnectTlsAsync(
+                (TcpClient tcp, SslStream ssl) = await TlsTestClient.ConnectAsync(
                     listener.AnnouncedPort, cancellationToken: refusal.Token);
                 using (tcp)
                 using (ssl)
@@ -170,7 +166,7 @@ public sealed class TlsTransportTests
             }
         }
 
-        (TcpClient goodTcp, SslStream goodSsl) = await ConnectTlsAsync(
+        (TcpClient goodTcp, SslStream goodSsl) = await TlsTestClient.ConnectAsync(
             listener.AnnouncedPort, certs.ClientCertificate, TestContext.Current.CancellationToken);
         using (goodTcp)
         using (goodSsl)
@@ -178,7 +174,7 @@ public sealed class TlsTransportTests
             TransportSide side = Assert.IsType<TransportSide>(await accepted);
             byte[] payload = [7, 8, 9];
             await goodSsl.WriteAsync(payload, TestContext.Current.CancellationToken);
-            Assert.Equal(payload, await ReadExactlyAsync(side.Reader, payload.Length));
+            Assert.Equal(payload, await TlsTestClient.ReadExactlyAsync(side.Reader, payload.Length));
         }
     }
 
@@ -189,7 +185,7 @@ public sealed class TlsTransportTests
         await using var listener = new TlsSocketListener(MutualTlsOptions(certs));
 
         ValueTask<TransportSide?> accepted = listener.AcceptAsync(TestContext.Current.CancellationToken);
-        (TcpClient tcp, SslStream ssl) = await ConnectTlsAsync(
+        (TcpClient tcp, SslStream ssl) = await TlsTestClient.ConnectAsync(
             listener.AnnouncedPort, certs.ClientCertificate, TestContext.Current.CancellationToken);
         using (tcp)
         using (ssl)
@@ -197,7 +193,7 @@ public sealed class TlsTransportTests
             TransportSide side = Assert.IsType<TransportSide>(await accepted);
             byte[] payload = [10, 11, 12];
             await ssl.WriteAsync(payload, TestContext.Current.CancellationToken);
-            Assert.Equal(payload, await ReadExactlyAsync(side.Reader, payload.Length));
+            Assert.Equal(payload, await TlsTestClient.ReadExactlyAsync(side.Reader, payload.Length));
         }
     }
 
@@ -217,14 +213,14 @@ public sealed class TlsTransportTests
             IPAddress.Loopback, listener.AnnouncedPort, TestContext.Current.CancellationToken);
         await Task.Delay(50, TestContext.Current.CancellationToken);
 
-        (TcpClient tcp, SslStream ssl) = await ConnectTlsAsync(listener.AnnouncedPort, cancellationToken: TestContext.Current.CancellationToken);
+        (TcpClient tcp, SslStream ssl) = await TlsTestClient.ConnectAsync(listener.AnnouncedPort, cancellationToken: TestContext.Current.CancellationToken);
         using (tcp)
         using (ssl)
         {
             TransportSide side = Assert.IsType<TransportSide>(await accepted);
             byte[] payload = [13, 14];
             await ssl.WriteAsync(payload, TestContext.Current.CancellationToken);
-            Assert.Equal(payload, await ReadExactlyAsync(side.Reader, payload.Length));
+            Assert.Equal(payload, await TlsTestClient.ReadExactlyAsync(side.Reader, payload.Length));
         }
     }
 
@@ -245,65 +241,5 @@ public sealed class TlsTransportTests
         options.ClientCertificateRequired = true;
         options.ClientCertificateAuthorityPath = certs.CaPemPath;
         return options;
-    }
-
-    private static async Task<(TcpClient Tcp, SslStream Ssl)> ConnectTlsAsync(
-        int port,
-        X509Certificate2? clientCertificate = null,
-        CancellationToken cancellationToken = default)
-    {
-        CancellationToken ct = cancellationToken == default
-            ? TestContext.Current.CancellationToken
-            : cancellationToken;
-
-        var tcp = new TcpClient();
-        try
-        {
-            await tcp.ConnectAsync(IPAddress.Loopback, port, ct);
-            var network = new NetworkStream(tcp.Client, ownsSocket: true);
-            var ssl = new SslStream(network, leaveInnerStreamOpen: false, (_, _, _, _) => true);
-            var options = new SslClientAuthenticationOptions { TargetHost = "localhost" };
-            if (clientCertificate is not null)
-            {
-                options.ClientCertificates = new X509CertificateCollection { clientCertificate };
-            }
-
-            await ssl.AuthenticateAsClientAsync(options, ct);
-            return (tcp, ssl);
-        }
-        catch
-        {
-            tcp.Dispose();
-            throw;
-        }
-    }
-
-    private static async Task<byte[]> ReadExactlyAsync(PipeReader reader, int count)
-    {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        byte[] buffer = new byte[count];
-        int total = 0;
-        while (total < count)
-        {
-            ReadResult result = await reader.ReadAsync(cts.Token);
-            ReadOnlySequence<byte> sequence = result.Buffer;
-            if (sequence.Length > 0)
-            {
-                int take = (int)Math.Min(sequence.Length, count - total);
-                sequence.Slice(0, take).CopyTo(buffer.AsSpan(total));
-                total += take;
-                reader.AdvanceTo(sequence.GetPosition(take));
-            }
-            else
-            {
-                reader.AdvanceTo(sequence.Start, sequence.End);
-                if (result.IsCompleted)
-                {
-                    throw new IOException("The TLS transport closed before all bytes arrived");
-                }
-            }
-        }
-
-        return buffer;
     }
 }

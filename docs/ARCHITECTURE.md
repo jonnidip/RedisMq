@@ -539,7 +539,8 @@ Certificate contents rotate without a restart:
   it unavailable to new handshakes and disposes it only after its last lease is
   released, so an in-flight handshake never sees a disposed key.
 - A background poller wakes every `CertificateReloadInterval` (default 10 s; zero or
-  negative disables it; values below 10 ms clamp to 10 ms). It compares a file stamp
+  negative disables it; values below 10 ms clamp to 10 ms, and values above the platform
+  timer maximum (about 49.7 days) clamp to that maximum). It compares a file stamp
   (existence, length, last-write time) for the certificate, PEM key and mTLS CA
   bundle. A load runs when the stamp differs from the last successful stamp; the
   successful stamp is stored so one replacement is loaded once. A persistently invalid

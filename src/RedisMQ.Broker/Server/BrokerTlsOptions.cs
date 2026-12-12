@@ -36,11 +36,14 @@ public sealed class BrokerTlsOptions
     /// <summary>The minimum accepted protocol; TLS 1.2 also enables TLS 1.3.</summary>
     public SslProtocols MinTlsVersion { get; set; } = SslProtocols.Tls12;
 
-    /// <summary>How long one TLS handshake may take before the socket is dropped.</summary>
+    /// <summary>How long one TLS handshake may take before the socket is dropped.
+    /// Must be greater than zero; <see cref="BrokerServerOptions.Validate"/> rejects a
+    /// non-positive value when TLS is enabled.</summary>
     public TimeSpan HandshakeTimeout { get; set; } = TimeSpan.FromSeconds(10);
 
     /// <summary>How often the listener checks the configured certificate files for a
     /// replacement. Zero or negative disables automatic reloads; manual reloads still work.
-    /// Values below 10 ms are clamped to 10 ms.</summary>
+    /// Values below 10 ms are clamped to 10 ms, and values above the platform timer
+    /// maximum (about 49.7 days) are clamped to that maximum.</summary>
     public TimeSpan CertificateReloadInterval { get; set; } = TimeSpan.FromSeconds(10);
 }

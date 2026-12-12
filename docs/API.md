@@ -183,6 +183,8 @@ public sealed class BrokerTlsOptions
   Schannel rejects ephemeral keys for server authentication; Unix uses
   `EphemeralKeySet`.
 - `MinTlsVersion = Tls12` enables TLS 1.2 and 1.3; `Tls13` enables only 1.3.
+- `HandshakeTimeout` bounds one handshake and must be greater than zero;
+  `BrokerServerOptions.Validate` rejects a non-positive value when TLS is enabled.
 - With `ClientCertificateRequired`, client certificates must chain to the PEM bundle
   at `ClientCertificateAuthorityPath` (custom root trust, revocation disabled).
 - TLS runs **beside** plaintext: the plaintext listener is unaffected when TLS is
@@ -190,7 +192,8 @@ public sealed class BrokerTlsOptions
 - `CertificateReloadInterval` is how often the listener checks the configured
   certificate files for a replacement. The default is 10 s; zero or negative disables
   automatic polling (manual reloads still work); values below 10 ms are clamped to
-  10 ms. The interval governs when a poll starts; it does not bound how long a
+  10 ms, and values above the platform timer maximum (about 49.7 days) are clamped to
+  that maximum. The interval governs when a poll starts; it does not bound how long a
   handshake may take (that is `HandshakeTimeout`).
 
 Certificate **contents** reload without a restart:
