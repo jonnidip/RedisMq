@@ -318,7 +318,7 @@ metric catalog, event ids and tracing rules.
 - **Dead-lettering** via `x-dead-letter-exchange` / `x-dead-letter-routing-key`,
   `x-death` headers, and `x-delivery-limit` overflow.
 - **TTL**: per-message `expiration` and queue idle expiry (`x-expires`) driven by a
-  shared reaper; `x-max-length` drop-oldest.
+  shared reaper; `x-max-length` with `x-overflow` drop-oldest or reject-publish.
 - **Per-vhost permissions** (configure/write/read regexes) that are **default-deny**,
   with plaintext or PBKDF2-SHA256 credentials.
 - **TLS** (`SslStream`) with PFX/PEM certificates and optional mutual TLS.
@@ -671,7 +671,8 @@ public sealed record EngineDelta(
 | Argument | Meaning |
 |----------|---------|
 | `x-expires` | Queue idle expiry in milliseconds (deleted without dead-lettering) |
-| `x-max-length` | Ready-message cap; oldest messages are dropped on overflow |
+| `x-max-length` | Ready-message cap; the `x-overflow` strategy applies when it is reached |
+| `x-overflow` | `drop-head` (default) evicts the oldest ready message; `reject-publish` refuses the new copy |
 | `x-delivery-limit` | After N deliveries, the next requeue dead-letters the message |
 | `x-dead-letter-exchange` | Dead-letter target (explicit `""` = default exchange) |
 | `x-dead-letter-routing-key` | Overrides the routing key for dead-letter copies |

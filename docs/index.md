@@ -54,7 +54,7 @@ benchmarks/RedisMQ.Benchmarks/ # real-client performance gate and JSON report
 - One ordered confirm loop per connection with bounded backpressure.
 - `EngineDelta` mirroring for ack/reject/requeue/DLX/expiry, enqueue-first remove-second,
   crash-window dedupe on replay.
-- `x-expires`, `x-max-length`, `x-delivery-limit`, `x-dead-letter-exchange`,
+- `x-expires`, `x-max-length`, `x-overflow`, `x-delivery-limit`, `x-dead-letter-exchange`,
   `x-dead-letter-routing-key`, `x-death` headers.
 - Relative `expiration` converted to absolute deadlines; shared reaper.
 - Default-deny configure/write/read permissions, PBKDF2-SHA256 accounts,
