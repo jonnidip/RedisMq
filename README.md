@@ -66,9 +66,9 @@ Expected results:
 
 | Suite | Total | Failed | Warnings |
 |-------|-------|--------|----------|
-| `RedisMQ.Broker.Tests` | 373 | 0 | 0 |
+| `RedisMQ.Broker.Tests` | 394 | 0 | 0 |
 | `RedisMQ.Conformance` | 20 | 0 | 0 |
-| `RedisMQ.Redis.Tests` | 86 | 0 | 0 |
+| `RedisMQ.Redis.Tests` | 88 | 0 | 0 |
 | `RedisMQ.Hosting.Tests` | 11 | 0 | 0 |
 | `dotnet build RedisMQ.sln` | — | 0 | 0 |
 
@@ -475,13 +475,13 @@ the MTP client/server handshake - useful for fast, filtered runs or for isolatin
 runner problem. Build first (`dotnet build RedisMQ.sln`), then:
 
 ```bash
-# Unit tests (373 expected)
+# Unit tests (394 expected)
 dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dll
 
 # Conformance suite (20 expected)
 dotnet exec tests\RedisMQ.Conformance\bin\Debug\net10.0\RedisMQ.Conformance.dll
 
-# Redis mirror/replay tests (86 expected; needs Redis on localhost:6379)
+# Redis mirror/replay tests (88 expected; needs Redis on localhost:6379)
 dotnet exec tests\RedisMQ.Redis.Tests\bin\Debug\net10.0\RedisMQ.Redis.Tests.dll
 
 # Hosting/configuration tests (11 expected)

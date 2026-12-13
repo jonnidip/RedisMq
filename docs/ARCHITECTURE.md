@@ -471,6 +471,14 @@ exchange, which addresses a queue by routing key. The routing key is
 `x-max-length` applies to dead-letter targets too: a copy that overflows a target
 queue drops that target's oldest message, and the removal is mirrored.
 
+A bounded queue's `x-overflow` selects what happens when the ready buffer is full
+(unacked messages are not counted): `drop-head` (default) evicts the oldest ready
+message; `reject-publish` refuses the new copy before it is stored, which the publish
+path reports as an `EnqueueReceipt` with `Rejected = true` — a confirm-mode publish is
+nacked, a non-confirm publish is dropped silently, and a fan-out still lands the copy
+on every target with room. The Redis engine short-circuits a rejected receipt before
+the `XADD`, so nothing is mirrored.
+
 ---
 
 ## Permissions

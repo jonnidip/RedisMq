@@ -150,6 +150,7 @@ because it needs fault injection or engine introspection:
 | Honest confirms / backpressure / ordering / retired channels | `RedisMQ.Broker.Tests` (`ConfirmPipelineTests`) | Receipt failure → nack; full pipeline blocks; mandatory return before confirm; late confirm discarded |
 | DLX, `x-death`, delivery limit, TTL | `RedisMQ.Broker.Tests` (engine + wire tests) | Reject/expiry dead-letter; loop guard; count reset; relative expiry preserved on requeue |
 | Queue expiry / `LastUsed` | `RedisMQ.Broker.Tests` (`ReaperTests`) + conformance | Idle queue deleted; active consumer keeps it alive |
+| `x-overflow=reject-publish` | `RedisMQ.Broker.Tests` (`OverflowRejectPublishTests`) | Full ready buffer refuses the copy; nack with confirms, silent otherwise; fan-out keeps other target copies |
 | Permissions / PBKDF2 / TLS transport faults | `RedisMQ.Broker.Tests` (`PermissionTests`, `PermissionWireTests`, `TlsTransportTests`, `BrokerListenersTests`) | Default deny, 403 wording, regex timeout, bad handshake survival, mTLS rejection |
 | Redis mirror / replay / dedupe / eviction gate | `RedisMQ.Redis.Tests` | Receipt completion, settle removal, requeue replacement, crash-window dedupe, topology replay |
 
@@ -161,8 +162,8 @@ because it needs fault injection or engine introspection:
   unacked; they return as ready.
 - **Confirm timeout may still land.** A nacked publish can persist if the timed-out
   `XADD` completes later.
-- **Partial fan-out.** A publish can persist on some targets and fail on others; the
-  confirm is a nack.
+- **Partial fan-out.** A publish can persist on some targets and fail on others
+  (including an `x-overflow=reject-publish` refusal); the confirm is a nack.
 - **TLS certificate paths and passwords are startup configuration.** Certificate file
   contents rotate without a restart; changing paths, the password, mTLS mode/CA path
   or the protocol floor requires one.

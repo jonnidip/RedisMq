@@ -139,9 +139,14 @@ internal sealed class DiagnosticsWireHarness : IAsyncDisposable
 
     // ---------- topology and publish ----------
 
-    public async Task DeclareQueueAsync(ushort channel, string queue)
+    public async Task DeclareQueueAsync(
+        ushort channel,
+        string queue,
+        FieldTable? arguments = null,
+        bool passive = false)
     {
-        await Client.SendAsync(MethodFrameOn(channel, QueueDeclareFrame(channel, queue)));
+        await Client.SendAsync(MethodFrameOn(
+            channel, QueueDeclareFrame(channel, queue, arguments, passive)));
         _ = await Client.ReadMethodOnChannelAsync(channel, 50, 11);
     }
 
@@ -320,17 +325,21 @@ internal sealed class DiagnosticsWireHarness : IAsyncDisposable
         return method;
     }
 
-    private static AmqpMethod QueueDeclareFrame(ushort channel, string queue)
+    private static AmqpMethod QueueDeclareFrame(
+        ushort channel,
+        string queue,
+        FieldTable? arguments = null,
+        bool passive = false)
     {
         AmqpMethod method = NewMethod("queue.declare");
         method.Set("ticket", (short)0);
         method.Set("queue", queue);
-        method.Set("passive", false);
+        method.Set("passive", passive);
         method.Set("durable", false);
         method.Set("exclusive", false);
         method.Set("auto-delete", false);
         method.Set("nowait", false);
-        method.Set("arguments", new FieldTable());
+        method.Set("arguments", arguments ?? new FieldTable());
         return method;
     }
 

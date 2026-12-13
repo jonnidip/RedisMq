@@ -146,17 +146,24 @@ number that has since been closed and reused is discarded.
 | Argument | Wire value | Meaning |
 |----------|-----------|---------|
 | `x-expires` | non-negative integer (ms) | Delete the queue after that much idle time with no consumers. Messages are dropped, not dead-lettered. |
-| `x-max-length` | non-negative integer | Cap on ready messages; overflow drops the oldest. |
+| `x-max-length` | non-negative integer | Cap on ready messages; the overflow strategy is `x-overflow` (default drops the oldest). |
+| `x-overflow` | `drop-head` or `reject-publish` | Full ready buffer: `drop-head` (default) evicts the oldest message; `reject-publish` refuses the new copy (nack in confirm mode, silent drop otherwise). |
 | `x-delivery-limit` | non-negative integer | After N deliveries, a requeue dead-letters the message (reason `rejected`). |
 | `x-dead-letter-exchange` | string | Dead-letter target. Explicit `""` means the default exchange; absent means no dead-lettering. |
 | `x-dead-letter-routing-key` | string | Overrides the routing key on dead-letter copies. |
 
 - Unknown arguments → `not_implemented` (540).
-- Non-integral or negative integral values, or a non-string dead-letter name → soft
-  `precondition-failed` (406) naming the argument.
+- Non-integral or negative integral values, a non-string dead-letter name or an unknown
+  `x-overflow` keyword → soft `precondition-failed` (406) naming the argument.
 - Integral values are clamped to `int.MaxValue` after the non-negative check.
 - Redeclaring with different arguments → soft 406 with RabbitMQ's `inequivalent arg`
-  explanation; `x-expires` is rendered as its millisecond count.
+  explanation; `x-expires` is rendered as its millisecond count. `x-overflow` is
+  normalized, so an absent argument and an explicit `drop-head` are equivalent.
+
+Only ready messages count toward `x-max-length`: unacked deliveries do not occupy a
+slot. With `x-overflow=reject-publish`, a full queue refuses the copy before it is
+stored; a fan-out still lands the copy in every target with room, and the publish is
+nacked if at least one target refused.
 
 ### Message expiry
 

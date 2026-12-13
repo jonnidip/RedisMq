@@ -252,7 +252,8 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
                 : null,
             queue.DeadLetterExchange,
             queue.DeadLetterRoutingKey,
-            queue.DeliveryLimit));
+            queue.DeliveryLimit,
+            queue.Overflow));
 
         // Track exclusive queue ownership for connection teardown reconciliation.
         if (queue.Exclusive)
@@ -320,6 +321,14 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
         {
             _drainerSlots.Release();
             throw;
+        }
+
+        if (memoryReceipt.Rejected)
+        {
+            // x-overflow=reject-publish: the copy never entered memory, so there is
+            // nothing to mirror and the reserved drainer slot returns immediately.
+            _drainerSlots.Release();
+            return memoryReceipt;
         }
 
         var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1031,7 +1040,10 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
                         int.TryParse(dict.GetValueOrDefault("x-max-length"), out var ml) ? ml : null,
                         dict.GetValueOrDefault("x-dead-letter-exchange"),
                         dict.GetValueOrDefault("x-dead-letter-routing-key"),
-                        int.TryParse(dict.GetValueOrDefault("x-delivery-limit"), out var dl) ? dl : null));
+                        int.TryParse(dict.GetValueOrDefault("x-delivery-limit"), out var dl) ? dl : null,
+                        dict.GetValueOrDefault("x-overflow") == "reject-publish"
+                            ? QueueOverflow.RejectPublish
+                            : QueueOverflow.DropHead));
                     break;
 
                 case nameof(WriteCommandKind.Bind):

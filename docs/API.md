@@ -415,10 +415,12 @@ must do. Deltas order enqueues/mutations before removals.
 public readonly record struct EnqueueReceipt(
     ulong EnvelopeId,
     ValueTask<bool> Durable,
-    IReadOnlyList<ulong> DroppedEnvelopeIds)
+    IReadOnlyList<ulong> DroppedEnvelopeIds,
+    bool Rejected = false)
 {
     public static EnqueueReceipt Immediate(ulong envelopeId,
                                            IReadOnlyList<ulong>? dropped = null);
+    public static EnqueueReceipt OverflowRejected();
 }
 ```
 
@@ -428,6 +430,9 @@ public readonly record struct EnqueueReceipt(
   or could not write it. Await it at most once.
 - `DroppedEnvelopeIds` lists messages evicted by `x-max-length` while landing this
   one.
+- `Rejected` is the `x-overflow=reject-publish` verdict: no copy was stored,
+  `EnvelopeId` is 0 and `Durable` is already `false`. Confirm mode nacks the publish;
+  a non-confirm channel drops the copy silently.
 
 ### `EngineDelta` / `QueuedMessage` / `QueuedMessageRef`
 
@@ -468,7 +473,8 @@ Also implements all `IRouteEngine` members. Thread-safe via a single `_lock`. Ow
   the clock).
 - The `Reap(now)` sweep: idle queues first (deleted without dead-lettering), then
   ready-message expiry.
-- `x-max-length` drop-oldest on enqueue and dead-letter copies.
+- `x-max-length` drop-oldest on enqueue and dead-letter copies, or `reject-publish`
+  overflow refusal (counted as `redismq.messages.dropped{reason=reject_publish}`).
 
 ### `ExchangeInfo` / `QueueInfo`
 
@@ -484,13 +490,16 @@ public sealed record QueueInfo(
     int? MaxLength = null,
     string? DeadLetterExchange = null,
     string? DeadLetterRoutingKey = null,
-    int? DeliveryLimit = null);
+    int? DeliveryLimit = null,
+    QueueOverflow Overflow = QueueOverflow.DropHead);
 ```
 
 - `Expiration` is the `x-expires` **idle duration**, not a deadline.
 - `DeadLetterExchange` preserves the absent (`null`, no dead-lettering) versus
   explicitly empty (`""`, the default exchange) distinction.
 - `DeliveryLimit` is `x-delivery-limit`.
+- `Overflow` is the normalized `x-overflow` strategy (`DropHead` default or
+  `RejectPublish`); absent and explicit `drop-head` compare equal on redeclare.
 
 ### `InMemoryMessage`
 
@@ -1112,11 +1121,12 @@ Every instrument also carries `broker.instance`. Durations are seconds.
 | `redismq.redis.replay.messages` | Counter | `{message}` | — |
 | `redismq.redis.replay.failures` | Counter | `{failure}` | — |
 
-Publish outcomes are `routed`, `unroutable`, `mandatory_return`, `refused` and
-`error`; confirm outcomes are `ack`, `nack` and `timeout`; settlement `kind` is
-`ack`/`requeue`/`reject` and `method` is `ack`/`nack`/`reject`. The Redis wrapper
-emits mirror/replay metrics only; the inner memory engine emits the message-level
-counters.
+Publish outcomes are `routed`, `unroutable`, `mandatory_return`, `rejected`, `refused`
+and `error`; confirm outcomes are `ack`, `nack` and `timeout`; settlement `kind` is
+`ack`/`requeue`/`reject` and `method` is `ack`/`nack`/`reject`. `redismq.messages.dropped`
+uses `reason=max_length` for drop-head evictions and `reason=reject_publish` for an
+`x-overflow=reject-publish` refusal. The Redis wrapper emits mirror/replay metrics only;
+the inner memory engine emits the message-level counters.
 
 ### Tracing
 

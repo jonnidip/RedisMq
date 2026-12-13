@@ -463,27 +463,50 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IDisposab
     {
         ArgumentNullException.ThrowIfNull(properties);
         ArgumentNullException.ThrowIfNull(body);
-        ulong envelopeId;
+        ulong envelopeId = 0;
         List<InMemoryMessage> dropped = [];
+        bool rejected = false;
         lock (_lock)
         {
-            // The AMQP `expiration` property is milliseconds from enqueue, not an
-            // absolute Unix timestamp: resolve the deadline now. Negative or
-            // unparseable values leave no deadline (M1 behavior, pinned by tests),
-            // and an overflowing deadline is dropped rather than thrown.
-            DateTimeOffset? expiration = ResolveExpiration(properties.Expiration);
-
             _lastUsed[(vhost, queue)] = DateTimeOffset.UtcNow;
             InMemoryQueue delivery = DeliveryQueueAlreadyLocked(vhost, queue);
-            envelopeId = ++_lastEnvelopeId;
-            delivery.AppendAlreadyLocked(new InMemoryMessage(properties, DefensiveCopy(body), exchange, routingKey, envelopeId, Expiration: expiration));
-            delivery.WakeAlreadyLocked();
+            _queues.TryGetValue((vhost, queue), out QueueInfo? info);
 
-            // Enforce x-max-length if set
-            if (_queues.TryGetValue((vhost, queue), out var qi) && qi.MaxLength is int maxLen && maxLen > 0)
+            // x-overflow=reject-publish: only ready messages count toward the limit
+            // (unacked ones are not eligible and RabbitMQ's length is a ready-buffer
+            // length). A full queue refuses the copy instead of evicting, so
+            // x-max-length 0 rejects every publish.
+            if (info is { Overflow: QueueOverflow.RejectPublish, MaxLength: int rejectLimit }
+                && delivery.ReadyCount >= rejectLimit)
             {
-                dropped = delivery.RemoveOldestMessages(maxLen);
+                rejected = true;
             }
+            else
+            {
+                // The AMQP `expiration` property is milliseconds from enqueue, not an
+                // absolute Unix timestamp: resolve the deadline now. Negative or
+                // unparseable values leave no deadline (M1 behavior, pinned by tests),
+                // and an overflowing deadline is dropped rather than thrown.
+                DateTimeOffset? expiration = ResolveExpiration(properties.Expiration);
+
+                envelopeId = ++_lastEnvelopeId;
+                delivery.AppendAlreadyLocked(new InMemoryMessage(properties, DefensiveCopy(body), exchange, routingKey, envelopeId, Expiration: expiration));
+                delivery.WakeAlreadyLocked();
+
+                // Enforce x-max-length drop-head if set
+                if (info is { MaxLength: int maxLen } && maxLen > 0)
+                {
+                    dropped = delivery.RemoveOldestMessages(maxLen);
+                }
+            }
+        }
+
+        if (rejected)
+        {
+            _diagnostics.Count(
+                _diagnostics.MessagesDropped,
+                new TagList { { "vhost", vhost }, { "queue", queue }, { "reason", "reject_publish" } });
+            return EnqueueReceipt.OverflowRejected();
         }
 
         foreach (InMemoryMessage _ in dropped)

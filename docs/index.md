@@ -16,9 +16,9 @@
 RedisMQ.sln
 src/RedisMQ.Broker/          # core engine (zero external deps, net10.0)
 src/RedisMQ.Redis/           # Redis Streams write-ahead engine (StackExchange.Redis)
-tests/RedisMQ.Broker.Tests/  # codec/FSM/engine/server/permission/TLS tests (373)
+tests/RedisMQ.Broker.Tests/  # codec/FSM/engine/server/permission/TLS tests (394)
 tests/RedisMQ.Conformance/   # RabbitMQ.Client 7.x conformance over sockets (20)
-tests/RedisMQ.Redis.Tests/   # Redis mirror/replay/dedupe tests (86)
+tests/RedisMQ.Redis.Tests/   # Redis mirror/replay/dedupe tests (88)
 benchmarks/RedisMQ.Benchmarks/ # real-client performance gate and JSON report
 .github/workflows/ci.yml     # ubuntu-latest, dotnet 10.0.x
 ```
@@ -27,9 +27,9 @@ benchmarks/RedisMQ.Benchmarks/ # real-client performance gate and JSON report
 
 | Suite | Total | Failed | Warnings | Runner |
 |-------|-------|--------|----------|--------|
-| `RedisMQ.Broker.Tests` | 373 | 0 | 0 | `dotnet test` |
+| `RedisMQ.Broker.Tests` | 394 | 0 | 0 | `dotnet test` |
 | `RedisMQ.Conformance` | 20 | 0 | 0 | `dotnet test` |
-| `RedisMQ.Redis.Tests` | 86 | 0 | 0 | `dotnet test` (Redis required) |
+| `RedisMQ.Redis.Tests` | 88 | 0 | 0 | `dotnet test` (Redis required) |
 | `RedisMQ.Hosting.Tests` | 11 | 0 | 0 | `dotnet test` |
 | `dotnet build RedisMQ.sln` | — | — | 0 | — |
 
