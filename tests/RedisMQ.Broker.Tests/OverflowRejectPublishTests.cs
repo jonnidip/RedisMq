@@ -63,6 +63,20 @@ public sealed class OverflowRejectPublishTests
     }
 
     [Fact]
+    public void Reject_publish_without_a_max_length_never_rejects()
+    {
+        var engine = new InMemoryEngine(["/"]);
+        engine.DeclareQueue(new QueueInfo("/", "q", Overflow: QueueOverflow.RejectPublish));
+
+        for (int i = 0; i < 5; i++)
+        {
+            Assert.False(engine.Enqueue("/", "q", new ContentProperties(), [(byte)i], "", "q").Rejected);
+        }
+
+        Assert.Equal(5, engine.PeekQueue("q").Count);
+    }
+
+    [Fact]
     public void Drop_head_remains_the_default_and_still_evicts()
     {
         var engine = new InMemoryEngine(["/"]);
