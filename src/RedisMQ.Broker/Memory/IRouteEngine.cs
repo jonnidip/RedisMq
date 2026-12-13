@@ -16,12 +16,27 @@ public sealed record ExchangeInfo(
     bool Internal = false);
 
 /// <summary>
+/// The declared <c>x-overflow</c> strategy of a bounded classic queue. Absent (and
+/// RabbitMQ's default) is <see cref="DropHead"/>; <see cref="RejectPublish"/> refuses
+/// new copies once the ready buffer is full instead of evicting the oldest.
+/// </summary>
+public enum QueueOverflow
+{
+    /// <summary>Evict the oldest ready message to make room (RabbitMQ's default).</summary>
+    DropHead,
+
+    /// <summary>Refuse the publish copy; with confirms on the publish is nacked.</summary>
+    RejectPublish,
+}
+
+/// <summary>
 /// Manifest of a declared queue. Flags again verbatim as declared: RabbitMQ's
 /// channel strips <c>durable</c> when <c>exclusive</c> is declared; M0 does not
 /// (Task 5 report deviation), so the stored record is exactly what arrived.
 /// <see cref="Expiration"/> is the x-expires idle duration (not a deadline); the
 /// dead-letter fields preserve the difference between absent (null) and explicitly
-/// empty (the default exchange), and <see cref="DeliveryLimit"/> is the x-delivery-limit.
+/// empty (the default exchange), <see cref="DeliveryLimit"/> is the x-delivery-limit,
+/// and <see cref="Overflow"/> is the normalized x-overflow strategy.
 /// </summary>
 public sealed record QueueInfo(
     string Vhost,
@@ -33,7 +48,8 @@ public sealed record QueueInfo(
     int? MaxLength = null,
     string? DeadLetterExchange = null,
     string? DeadLetterRoutingKey = null,
-    int? DeliveryLimit = null);
+    int? DeliveryLimit = null,
+    QueueOverflow Overflow = QueueOverflow.DropHead);
 
 /// <summary>One binding as recorded by the engine, including its argument table.</summary>
 public sealed record BindingSnapshot(
@@ -100,16 +116,27 @@ public enum GetClaimOutcome
 /// It completes <c>false</c> when the store refused or the drainer could not write
 /// it. Await it at most once.
 /// </para>
+/// <para>
+/// <see cref="Rejected"/> is the <c>x-overflow=reject-publish</c> verdict: the queue
+/// was full, so no copy was stored, <see cref="EnvelopeId"/> is 0 and
+/// <see cref="Durable"/> is already <c>false</c>. A rejected receipt is not a storage
+/// fault; the publish path nacks it in confirm mode and drops it silently otherwise.
+/// </para>
 /// </summary>
 public readonly record struct EnqueueReceipt(
     ulong EnvelopeId,
     ValueTask<bool> Durable,
-    IReadOnlyList<ulong> DroppedEnvelopeIds)
+    IReadOnlyList<ulong> DroppedEnvelopeIds,
+    bool Rejected = false)
 {
     /// <summary>The memory-only receipt: already durable by contract, with any
     /// max-length evictions reported.</summary>
     public static EnqueueReceipt Immediate(ulong envelopeId, IReadOnlyList<ulong>? dropped = null) =>
         new(envelopeId, ValueTask.FromResult(true), dropped ?? []);
+
+    /// <summary>The <c>reject-publish</c> verdict: nothing was stored.</summary>
+    public static EnqueueReceipt OverflowRejected() =>
+        new(0, ValueTask.FromResult(false), [], Rejected: true);
 }
 
 /// <summary>

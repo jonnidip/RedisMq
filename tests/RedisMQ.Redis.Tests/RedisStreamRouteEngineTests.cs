@@ -247,6 +247,21 @@ public sealed class WriteCommandTests
     }
 
     [Fact]
+    public void DeclareQueue_overflow_round_trips_through_stream_fields()
+    {
+        WriteCommand declare = WriteCommand.DeclareQueue(
+            "/", "q", durable: false, exclusive: false, autoDelete: false,
+            maxLength: 4, overflow: QueueOverflow.RejectPublish);
+
+        var fields = declare.ToStreamFields();
+        Assert.Contains(("x-overflow", "reject-publish"), fields);
+
+        WriteCommand decoded = WriteCommand.FromStreamFields(WriteCommandKind.DeclareQueue, fields);
+        Assert.Equal(4, decoded.MaxLength);
+        Assert.Equal(QueueOverflow.RejectPublish, decoded.Overflow);
+    }
+
+    [Fact]
     public void Delta_is_never_serialized()
     {
         WriteCommand delta = WriteCommand.Delta(WriteCommand.Remove("/", "q", 1));
@@ -467,7 +482,8 @@ public sealed class RedisStreamRouteEngineTests
                 MaxLength: 5,
                 DeadLetterExchange: "dlx",
                 DeadLetterRoutingKey: "dead",
-                DeliveryLimit: 3));
+                DeliveryLimit: 3,
+                Overflow: QueueOverflow.RejectPublish));
             await Task.Delay(500, TestContext.Current.CancellationToken); // let the drainer mirror the declare
         }
 
@@ -479,6 +495,7 @@ public sealed class RedisStreamRouteEngineTests
         Assert.Equal("dlx", restored.DeadLetterExchange);
         Assert.Equal("dead", restored.DeadLetterRoutingKey);
         Assert.Equal(3, restored.DeliveryLimit);
+        Assert.Equal(QueueOverflow.RejectPublish, restored.Overflow);
     }
 
     [Fact]
@@ -741,6 +758,35 @@ public sealed class RedisStreamRouteEngineTests
         await WaitUntilAsync(async () => await db.StreamLengthAsync(queueKey) == 1, "max-length drop to XDEL the oldest entry");
         EnvelopeRecord survivor = DecodeEntry(Assert.Single(await db.StreamRangeAsync(queueKey)));
         Assert.Equal(second.EnvelopeId, survivor.EnvelopeId);
+    }
+
+    [Fact]
+    public async Task Reject_publish_does_not_mirror_the_rejected_copy()
+    {
+        IDatabase? db = TryConnectRedis();
+        if (db is null)
+        {
+            return; // Redis unavailable: skip gracefully
+        }
+
+        string vhost = $"/overflow-reject-{Guid.NewGuid():N}";
+        string queueKey = RedisKeys.QueueKey(vhost, "q");
+
+        await using var engine = new RedisStreamRouteEngine(
+            db, [vhost], replayOnStart: false, drainerCapacity: 16, enforceEvictionGate: false);
+        engine.DeclareQueue(new QueueInfo(vhost, "q", MaxLength: 1, Overflow: QueueOverflow.RejectPublish));
+
+        EnqueueReceipt accepted = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
+        Assert.True(await accepted.Durable);
+
+        EnqueueReceipt rejected = engine.Enqueue(vhost, "q", new ContentProperties(), [2], "", "q");
+        Assert.True(rejected.Rejected);
+        Assert.False(await rejected.Durable);
+
+        // Only the accepted copy may reach the stream; the rejected one never becomes
+        // a write command. A short grace window catches a stray late XADD.
+        await Task.Delay(200, TestContext.Current.CancellationToken);
+        Assert.Equal(1, await db.StreamLengthAsync(queueKey));
     }
 
     [Fact]

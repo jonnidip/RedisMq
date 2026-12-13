@@ -66,9 +66,9 @@ Expected results:
 
 | Suite | Total | Failed | Warnings |
 |-------|-------|--------|----------|
-| `RedisMQ.Broker.Tests` | 373 | 0 | 0 |
+| `RedisMQ.Broker.Tests` | 395 | 0 | 0 |
 | `RedisMQ.Conformance` | 20 | 0 | 0 |
-| `RedisMQ.Redis.Tests` | 86 | 0 | 0 |
+| `RedisMQ.Redis.Tests` | 88 | 0 | 0 |
 | `RedisMQ.Hosting.Tests` | 11 | 0 | 0 |
 | `dotnet build RedisMQ.sln` | — | 0 | 0 |
 
@@ -318,7 +318,7 @@ metric catalog, event ids and tracing rules.
 - **Dead-lettering** via `x-dead-letter-exchange` / `x-dead-letter-routing-key`,
   `x-death` headers, and `x-delivery-limit` overflow.
 - **TTL**: per-message `expiration` and queue idle expiry (`x-expires`) driven by a
-  shared reaper; `x-max-length` drop-oldest.
+  shared reaper; `x-max-length` with `x-overflow` drop-oldest or reject-publish.
 - **Per-vhost permissions** (configure/write/read regexes) that are **default-deny**,
   with plaintext or PBKDF2-SHA256 credentials.
 - **TLS** (`SslStream`) with PFX/PEM certificates and optional mutual TLS.
@@ -475,13 +475,13 @@ the MTP client/server handshake - useful for fast, filtered runs or for isolatin
 runner problem. Build first (`dotnet build RedisMQ.sln`), then:
 
 ```bash
-# Unit tests (373 expected)
+# Unit tests (395 expected)
 dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dll
 
 # Conformance suite (20 expected)
 dotnet exec tests\RedisMQ.Conformance\bin\Debug\net10.0\RedisMQ.Conformance.dll
 
-# Redis mirror/replay tests (86 expected; needs Redis on localhost:6379)
+# Redis mirror/replay tests (88 expected; needs Redis on localhost:6379)
 dotnet exec tests\RedisMQ.Redis.Tests\bin\Debug\net10.0\RedisMQ.Redis.Tests.dll
 
 # Hosting/configuration tests (11 expected)
@@ -671,7 +671,8 @@ public sealed record EngineDelta(
 | Argument | Meaning |
 |----------|---------|
 | `x-expires` | Queue idle expiry in milliseconds (deleted without dead-lettering) |
-| `x-max-length` | Ready-message cap; oldest messages are dropped on overflow |
+| `x-max-length` | Ready-message cap; the `x-overflow` strategy applies when it is reached |
+| `x-overflow` | `drop-head` (default) evicts the oldest ready message; `reject-publish` refuses the new copy |
 | `x-delivery-limit` | After N deliveries, the next requeue dead-letters the message |
 | `x-dead-letter-exchange` | Dead-letter target (explicit `""` = default exchange) |
 | `x-dead-letter-routing-key` | Overrides the routing key for dead-letter copies |

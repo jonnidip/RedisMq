@@ -1,4 +1,5 @@
 using RedisMQ.Broker.Codec;
+using RedisMQ.Broker.Memory;
 
 namespace RedisMQ.Redis;
 
@@ -27,6 +28,7 @@ public sealed record WriteCommand
     public string? DeadLetterExchange { get; init; }
     public string? DeadLetterRoutingKey { get; init; }
     public int? DeliveryLimit { get; init; }
+    public QueueOverflow? Overflow { get; init; }
 
     /// <summary>Binding arguments (headers exchanges match on them). Encoded as the
     /// AMQP field-table wire form so arbitrary <see cref="FieldValue"/> payloads
@@ -82,7 +84,8 @@ public sealed record WriteCommand
         int? expiresMs = null,
         string? deadLetterExchange = null,
         string? deadLetterRoutingKey = null,
-        int? deliveryLimit = null) => new()
+        int? deliveryLimit = null,
+        QueueOverflow? overflow = null) => new()
     {
         Kind = WriteCommandKind.DeclareQueue,
         Vhost = vhost,
@@ -95,6 +98,7 @@ public sealed record WriteCommand
         DeadLetterExchange = deadLetterExchange,
         DeadLetterRoutingKey = deadLetterRoutingKey,
         DeliveryLimit = deliveryLimit,
+        Overflow = overflow,
     };
 
     public static WriteCommand Bind(string vhost, string exchange, string queue, string routingKey, FieldTable? arguments = null) => new()
@@ -240,6 +244,13 @@ public sealed record WriteCommand
                 {
                     fields.Add(("x-delivery-limit", deliveryLimit.ToString()));
                 }
+
+                if (Overflow == QueueOverflow.RejectPublish)
+                {
+                    // The default (drop-head) stays omitted so existing topology
+                    // streams are byte-identical; replay normalizes absence to it.
+                    fields.Add(("x-overflow", "reject-publish"));
+                }
                 break;
 
             case WriteCommandKind.Bind or WriteCommandKind.Unbind:
@@ -314,7 +325,13 @@ public sealed record WriteCommand
                 int.TryParse(dict.GetValueOrDefault("x-expires"), out var exp) ? exp : null,
                 dict.GetValueOrDefault("x-dead-letter-exchange"),
                 dict.GetValueOrDefault("x-dead-letter-routing-key"),
-                int.TryParse(dict.GetValueOrDefault("x-delivery-limit"), out var dl) ? dl : null),
+                int.TryParse(dict.GetValueOrDefault("x-delivery-limit"), out var dl) ? dl : null,
+                dict.GetValueOrDefault("x-overflow") switch
+                {
+                    "reject-publish" => QueueOverflow.RejectPublish,
+                    "drop-head" => QueueOverflow.DropHead,
+                    _ => null,
+                }),
 
             WriteCommandKind.Bind => Bind(
                 vhost,

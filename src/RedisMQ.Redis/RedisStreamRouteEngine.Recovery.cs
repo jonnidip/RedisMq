@@ -320,7 +320,8 @@ public sealed partial class RedisStreamRouteEngine
                 : null,
             queue.DeadLetterExchange,
             queue.DeadLetterRoutingKey,
-            queue.DeliveryLimit);
+            queue.DeliveryLimit,
+            queue.Overflow);
 
     private static TimeSpan ResyncBackoff(int attempts) =>
         TimeSpan.FromSeconds(Math.Min(30, Math.Pow(2, Math.Clamp(attempts - 1, 0, 5))));

@@ -636,9 +636,14 @@ public sealed class ChannelContext
                 }
 
                 // An engine refusal (drainer exhaustion, storage rejection) is reported
-                // as EnvelopeId 0; the publish outcome is refused even if other queues
-                // accepted a copy.
-                if (receipts.Exists(static receipt => receipt.EnvelopeId == 0))
+                // as EnvelopeId 0; an x-overflow=reject-publish verdict is reported by
+                // Rejected. Either way the publish did not fully land even if other
+                // queues accepted a copy.
+                if (receipts.Exists(static receipt => receipt.Rejected))
+                {
+                    outcome = "rejected";
+                }
+                else if (receipts.Exists(static receipt => receipt.EnvelopeId == 0))
                 {
                     outcome = "refused";
                 }
@@ -930,7 +935,8 @@ public sealed class ChannelContext
             parsed.MaxLength,
             parsed.DeadLetterExchange,
             parsed.DeadLetterRoutingKey,
-            parsed.DeliveryLimit));
+            parsed.DeliveryLimit,
+            parsed.Overflow ?? QueueOverflow.DropHead));
         if (prior is not null)
         {
             return DeclaredQueueOutcome(method, actual, prior, durable, exclusive, autoDelete, parsed, nowait);
@@ -1009,6 +1015,16 @@ public sealed class ChannelContext
             return InequivalentQueue(method, name, "x-delivery-limit", arguments.DeliveryLimit, declared.DeliveryLimit);
         }
 
+        // x-overflow is normalized to the strategy (absent = drop-head), so an explicit
+        // drop-head redeclare of a queue declared without the argument is equivalent.
+        QueueOverflow receivedOverflow = arguments.Overflow ?? QueueOverflow.DropHead;
+        if (declared.Overflow != receivedOverflow)
+        {
+            return InequivalentQueue(
+                method, name, "x-overflow",
+                OverflowName(receivedOverflow), OverflowName(declared.Overflow));
+        }
+
         return DeclareOk(nowait, "queue.declare-ok", name, updateMrdq: name);
     }
 
@@ -1018,7 +1034,8 @@ public sealed class ChannelContext
         int? MaxLength,
         string? DeadLetterExchange,
         string? DeadLetterRoutingKey,
-        int? DeliveryLimit);
+        int? DeliveryLimit,
+        QueueOverflow? Overflow);
 
     /// <summary>
     /// Validates and reads the v1 queue arguments. Unknown keys keep the M0
@@ -1041,6 +1058,7 @@ public sealed class ChannelContext
         int? deliveryLimit = null;
         string? deadLetterExchange = null;
         string? deadLetterRoutingKey = null;
+        QueueOverflow? overflow = null;
 
         foreach ((string key, FieldValue value) in arguments)
         {
@@ -1094,6 +1112,16 @@ public sealed class ChannelContext
 
                     break;
 
+                case "x-overflow":
+                    if (!TryReadOverflow(value, out QueueOverflow overflowValue))
+                    {
+                        failure = InvalidQueueArgument(method, queue, key);
+                        return false;
+                    }
+
+                    overflow = overflowValue;
+                    break;
+
                 default:
                     failure = NotSupportedArguments(method);
                     return false;
@@ -1101,7 +1129,7 @@ public sealed class ChannelContext
         }
 
         parsed = new QueueDeclareArguments(
-            expiration, maxLength, deadLetterExchange, deadLetterRoutingKey, deliveryLimit);
+            expiration, maxLength, deadLetterExchange, deadLetterRoutingKey, deliveryLimit, overflow);
         return true;
     }
 
@@ -1128,6 +1156,30 @@ public sealed class ChannelContext
         name = null;
         return false;
     }
+
+    /// <summary>The two classic-queue strategies; quorum-only keywords and unknown
+    /// strings are invalid values (RabbitMQ's PRECONDITION_FAILED), not silently
+    /// treated as the default.</summary>
+    private static bool TryReadOverflow(FieldValue value, out QueueOverflow overflow)
+    {
+        switch (value.Raw)
+        {
+            case "drop-head":
+                overflow = QueueOverflow.DropHead;
+                return true;
+
+            case "reject-publish":
+                overflow = QueueOverflow.RejectPublish;
+                return true;
+
+            default:
+                overflow = QueueOverflow.DropHead;
+                return false;
+        }
+    }
+
+    private static string OverflowName(QueueOverflow overflow) =>
+        overflow == QueueOverflow.RejectPublish ? "reject-publish" : "drop-head";
 
     private ChannelOutcome InvalidQueueArgument(AmqpMethod method, string queue, string key) =>
         Soft(
