@@ -104,5 +104,14 @@ public sealed class BrokerServerOptions
             // for an invalid pattern, which is exactly the startup contract.
             _ = new BrokerPrincipal(user.Name, user.Permissions ?? []);
         }
+
+        // Zero would cancel every handshake immediately and a negative value makes
+        // CancellationTokenSource.CancelAfter throw from the accept loop; either is a
+        // configuration mistake, not a runtime condition to tolerate.
+        if (Tls is { Enabled: true } tls && tls.HandshakeTimeout <= TimeSpan.Zero)
+        {
+            throw new BrokerConfigurationException(
+                "Broker:Tls:HandshakeTimeout must be greater than zero");
+        }
     }
 }

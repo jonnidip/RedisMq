@@ -70,6 +70,29 @@ public sealed class TlsCertificateReloadDiagnosticsTests
     }
 
     [Fact]
+    public async Task Disabled_log_does_not_consume_the_failed_stamp()
+    {
+        using var certs = new TestCertificates();
+        var sink = new RecordingLogSink { Enabled = false };
+        using var diag = new BrokerDiagnostics("reload-disabled", sink);
+        await using var listener = new TlsSocketListener(ServerOptions(certs), diag);
+
+        // A disabled sink must neither receive nor "spend" the one-shot failure log:
+        // the stamp stays unconsumed so the next failure after enabling still logs.
+        certs.CorruptServerPfx();
+        Assert.Throws<BrokerConfigurationException>(() => listener.ReloadCertificate());
+        Assert.Throws<BrokerConfigurationException>(() => listener.ReloadCertificate());
+        Assert.DoesNotContain(sink.Entries, e => e.Event == BrokerLogEvent.TlsCertificateReloadFailed);
+
+        sink.Enabled = true;
+        Assert.Throws<BrokerConfigurationException>(() => listener.ReloadCertificate());
+        Assert.Single(sink.Entries, e => e.Event == BrokerLogEvent.TlsCertificateReloadFailed);
+
+        Assert.Throws<BrokerConfigurationException>(() => listener.ReloadCertificate());
+        Assert.Single(sink.Entries, e => e.Event == BrokerLogEvent.TlsCertificateReloadFailed);
+    }
+
+    [Fact]
     public async Task Manual_reload_always_reloads_even_when_the_stamp_is_unchanged()
     {
         using var certs = new TestCertificates();

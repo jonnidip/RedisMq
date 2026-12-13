@@ -125,8 +125,8 @@ Settings live under the `RedisMQ` section. In JSON use `:`, in environment varia
 | `Broker:Tls:ClientCertificateRequired` | `false` | `RedisMQ__Broker__Tls__ClientCertificateRequired` |
 | `Broker:Tls:ClientCertificateAuthorityPath` | none | `RedisMQ__Broker__Tls__ClientCertificateAuthorityPath` |
 | `Broker:Tls:MinTlsVersion` | `Tls12` | `RedisMQ__Broker__Tls__MinTlsVersion` |
-| `Broker:Tls:HandshakeTimeout` | `00:00:10` | `RedisMQ__Broker__Tls__HandshakeTimeout` |
-| `Broker:Tls:CertificateReloadInterval` | `00:00:10`; `<= 0` disables polling | `RedisMQ__Broker__Tls__CertificateReloadInterval` |
+| `Broker:Tls:HandshakeTimeout` | `00:00:10`; must be `> 0` | `RedisMQ__Broker__Tls__HandshakeTimeout` |
+| `Broker:Tls:CertificateReloadInterval` | `00:00:10`; `<= 0` disables polling, otherwise clamped to 10 ms..~49.7 days | `RedisMQ__Broker__Tls__CertificateReloadInterval` |
 | `Redis:ConnectionString` | empty = in-memory engine | `RedisMQ__Redis__ConnectionString` |
 | `Redis:ReplayOnStart` | `true` | `RedisMQ__Redis__ReplayOnStart` |
 | `Redis:DrainerCapacity` | `1024` | `RedisMQ__Redis__DrainerCapacity` |
