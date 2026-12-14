@@ -152,6 +152,7 @@ because it needs fault injection or engine introspection:
 
 | Area | Suite | Examples |
 |------|-------|----------|
+| Connection handshake / TuneOk tuning | `RedisMQ.Broker.Tests` (`ConnectionFsmTests`) | Binary/ASCII header, frame-max and channel-max negotiation, channel-limit enforcement, heartbeat watchdog, hard close paths |
 | Honest confirms / backpressure / ordering / retired channels | `RedisMQ.Broker.Tests` (`ConfirmPipelineTests`) | Receipt failure → nack; full pipeline blocks; mandatory return before confirm; late confirm discarded |
 | DLX, `x-death`, delivery limit, TTL | `RedisMQ.Broker.Tests` (engine + wire tests) | Reject/expiry dead-letter; loop guard; count reset; relative expiry preserved on requeue |
 | Queue expiry / `LastUsed` | `RedisMQ.Broker.Tests` (`ReaperTests`) + conformance | Idle queue deleted; active consumer keeps it alive |

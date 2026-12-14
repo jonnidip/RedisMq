@@ -245,6 +245,10 @@ public sealed class ChannelContext
 
     public bool IsMourning => _state == ChannelState.Mourning;
 
+    /// <summary>True while the channel has not seen a successful channel.open yet;
+    /// the connection uses this to distinguish a fresh open from a second one.</summary>
+    internal bool IsStarting => _state == ChannelState.Starting;
+
     /// <summary>The channel's content assembler phase; content dispatch consults it,
     /// and a method frame arriving out of phase dies with the assembler's wording.</summary>
     internal ContentPhase PendingContentPhase => _pendingContentPhase;

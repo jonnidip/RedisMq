@@ -28,7 +28,8 @@ namespace RedisMQ.Broker.Server;
 /// keeping the offer, but a TuneOk below <see cref="AmqpFrame.FrameMinSize"/> is
 /// refused with not_allowed (RabbitMQ's rabbit_reader.erl semantics — never clamped
 /// up, because a clamp could push the negotiated max above the client's own declared
-/// value), channel-max is min(offer, client) but unenforced in M0, and the heartbeat
+/// value), channel-max is validated against the broker's offer then enforced as an
+/// open-channel count (RabbitMQ's rule), and the heartbeat
 /// is adopted verbatim — 0 disables it entirely. Like the RabbitMQ server, no second
 /// Tune is sent after TuneOk.</item>
 /// <item>Open names the vhost; an unknown one closes with invalid-path.</item>
@@ -60,8 +61,8 @@ namespace RedisMQ.Broker.Server;
 /// </summary>
 public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
 {
-    /// <summary>The channel-max the broker offers at connection.tune in M0; channels
-    /// are accepted but their count is not enforced (Task 5 territory).</summary>
+    /// <summary>The channel-max the broker offers at connection.tune by default;
+    /// the negotiated count is enforced against open channels.</summary>
     public const ushort DefaultChannelMax = 2047;
 
     private const string ProductVersion = "0.1.0-M0";
@@ -86,6 +87,7 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
     private HeartbeatWatchdog? _watchdog;
     private ConnectionState _state = ConnectionState.AwaitStartOk;
     private uint _frameMax; // the negotiated frame-max; starts at the broker's offer
+    private ushort _channelMax; // the negotiated channel-max; starts at the broker's offer
     private string _vhost = string.Empty; // captured at connection.open for channel dispatch
     private BrokerPrincipal? _principal; // the authenticated account's resolved permissions
     private readonly Dictionary<ushort, ChannelContext> _channels = []; // Running and Mourning channels
@@ -148,6 +150,7 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
         _listenerKind = listenerKind;
         _connectionId = connectionId ?? Guid.NewGuid().ToString("N");
         _frameMax = options.FrameMax; // pre-TuneOk bound: the broker's own configured max
+        _channelMax = options.ChannelMax; // pre-TuneOk bound: the broker's own offer
         // The topology engine backs Task 5's channel dispatch: every channel context
         // hands its declare/bind calls to it.
         Routes = routes;
@@ -655,13 +658,38 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
     /// <summary>Runs one Serving-state method through the channel's FSM. The syntax /
     /// codec checks were already applied by the caller; the per-channel semantics live
     /// entirely in <see cref="ChannelContext"/>.</summary>
-    private Task<bool> DispatchChannelMethodAsync(
+    private async Task<bool> DispatchChannelMethodAsync(
         ushort channel,
         AmqpMethod method,
         CancellationToken ct)
     {
+        // Channel-max enforcement (RabbitMQ's create_channel/2 rule): it limits the
+        // number of simultaneously open channels, not the channel-number value. A
+        // channel that has not opened yet counts as a fresh open; the refusal is the
+        // same soft not-allowed close RabbitMQ sends, on the offending channel.
+        if (method.ClassId == 20 && method.MethodId == 10 && _channelMax != 0)
+        {
+            bool freshOpen = !_channels.TryGetValue(channel, out ChannelContext? existing) ||
+                existing.IsStarting;
+            if (freshOpen)
+            {
+                int openCount = _channels.Values.Count(context => context.IsOpen);
+                if (openCount >= _channelMax)
+                {
+                    ChannelContext refused = GetOrCreateChannel(channel);
+                    refused.Mourn();
+                    return await SendChannelCloseAsync(
+                        channel,
+                        AmqpConstants.NotAllowed,
+                        $"NOT_ALLOWED - number of channels opened ({openCount}) has reached the negotiated channel_max ({_channelMax})",
+                        20, 10,
+                        ct);
+                }
+            }
+        }
+
         ChannelContext context = GetOrCreateChannel(channel);
-        return DispatchChannelOutcomeAsync(channel, context, context.OnMethod(method), ct);
+        return await DispatchChannelOutcomeAsync(channel, context, context.OnMethod(method), ct);
     }
 
     /// <summary>Carries one channel decision (from a method or a content frame) to the
@@ -1061,7 +1089,7 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
 
         await SendMethodAsync(Method(tune =>
         {
-            tune.Set("channel-max", (short)DefaultChannelMax);
+            tune.Set("channel-max", (short)_options.ChannelMax);
             tune.Set("frame-max", (int)_options.FrameMax);
             tune.Set("heartbeat", (short)_options.Heartbeat);
         }, "connection.tune"), ct);
@@ -1130,8 +1158,23 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
             StartWatchdog(heartbeatSeconds);
         }
 
-        // Channel-max: Task 5 accepts channels; M0 stores nothing and enforces none
-        // (the brief rules channel-max out of enforcement for this milestone).
+        // Channel-max: RabbitMQ's validate_negotiated_integer_value rule - a finite
+        // server offer refuses both a client 0 ("no limit") and any client value above
+        // the offer. A client value at or below the offer is adopted verbatim, so the
+        // connection enforces exactly the limit the client asked for.
+        ushort negotiatedChannelMax = (ushort)channelMax;
+        if (_options.ChannelMax != 0 &&
+            (negotiatedChannelMax == 0 || negotiatedChannelMax > _options.ChannelMax))
+        {
+            string clientDetail = negotiatedChannelMax == 0 ? " (no limit)" : string.Empty;
+            return await CloseConnectionAsync(
+                AmqpConstants.NotAllowed,
+                $"NOT_ALLOWED - negotiated channel-max = {negotiatedChannelMax}{clientDetail} is higher than the maximum allowed value ({_options.ChannelMax})",
+                schema.ClassId, schema.MethodId, ct);
+        }
+
+        _channelMax = negotiatedChannelMax == 0 ? _options.ChannelMax : negotiatedChannelMax;
+
         _state = ConnectionState.AwaitOpen;
         return true;
     }

@@ -74,6 +74,43 @@ public sealed class ChannelTopologyTests
         }
     }
 
+    [Fact]
+    public async Task Channel_open_beyond_the_negotiated_max_closes_that_channel_with_not_allowed()
+    {
+        BrokerServerOptions options = NewOptions();
+        options.ChannelMax = 5; // offered; TuneOk lowers it to 2
+        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(options);
+        try
+        {
+            await HandshakeAsync(client, channelMax: 2);
+            _ = await client.ReadMethodAsync(10, 41); // connection.open-ok
+
+            await client.SendAsync(MethodFrameOn(1, ChannelOpenFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 20, 11);
+            await client.SendAsync(MethodFrameOn(2, ChannelOpenFrame()));
+            _ = await client.ReadMethodOnChannelAsync(2, 20, 11);
+
+            // RabbitMQ counts open channels; the refused number mourns until close-ok.
+            await client.SendAsync(MethodFrameOn(3, ChannelOpenFrame()));
+            (ushort code, string text) = await ReadChannelCloseAsync(client, 3);
+            Assert.Equal(AmqpConstants.NotAllowed, code);
+            Assert.Equal(
+                "NOT_ALLOWED - number of channels opened (2) has reached the negotiated channel_max (2)",
+                text);
+
+            // close-ok retires the refused number; closing a channel frees a slot.
+            await client.SendAsync(MethodFrameOn(3, ChannelCloseOkFrame()));
+            await client.SendAsync(MethodFrameOn(1, ClientChannelCloseFrame(1)));
+            _ = await client.ReadMethodOnChannelAsync(1, 20, 41);
+            await client.SendAsync(MethodFrameOn(3, ChannelOpenFrame()));
+            _ = await client.ReadMethodOnChannelAsync(3, 20, 11);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
     // ---------- (b) happy exchange.declare + queue.declare ----------
 
     [Fact]
@@ -1076,13 +1113,13 @@ public sealed class ChannelTopologyTests
 
     /// <summary>The tuned handshake the channel tests start from; heartbeats are
     /// disabled via TuneOk so no watchdog ever fires mid-scenario.</summary>
-    private static async Task HandshakeAsync(WireClient client)
+    private static async Task HandshakeAsync(WireClient client, ushort channelMax = 2047)
     {
         await SendHeaderAsync(client);
         _ = await client.ReadMethodAsync(10, 10); // connection.start
         await client.SendAsync(StartOkFrame(PlainResponse("guest", "guest")));
         _ = await client.ReadMethodAsync(10, 30); // connection.tune
-        await client.SendAsync(TuneOkFrame(2047, 131072, 0));
+        await client.SendAsync(TuneOkFrame(channelMax, 131072, 0));
         await client.SendAsync(OpenFrame("/"));
     }
 

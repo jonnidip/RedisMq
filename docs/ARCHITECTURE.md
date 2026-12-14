@@ -184,8 +184,11 @@ without adding a wire surface or a package dependency:
 - PLAIN response format: `authzid\0authcid\0password` (authzid unused).
   `BrokerPassword.Verify` compares plaintext or PBKDF2 in fixed time.
 - TuneOk negotiation: frame-max = min(offer, client), 0 keeps the offer; below 4096 →
-  `not_allowed` (530) hard close. Heartbeat adopted verbatim; 0 disables the
-  watchdog. No second `connection.tune` is ever sent.
+  `not_allowed` (530) hard close. Channel-max: a finite offer refuses a client 0 or a
+  value above the offer with the same 530 hard close; an accepted value is enforced as
+  the count of simultaneously open channels (a further `channel.open` gets a soft 530
+  channel close). Heartbeat adopted verbatim; 0 disables the watchdog. No second
+  `connection.tune` is ever sent.
 - `connection.open` first checks `BrokerServerOptions.Vhosts` (unknown → hard 402),
   then the account's permissions. It is **default-deny**: a vhost with no permission
   entry for the account, or no account permissions at all, gets a hard 403
@@ -196,7 +199,8 @@ without adding a wire surface or a package dependency:
 ### Hard vs soft errors
 
 - **Hard errors** (connection close, channel 0): frame-error (501), syntax-error
-  (502), channel-error (504), not-allowed (530), not-implemented (540),
+  (502), channel-error (504), not-allowed (530: TuneOk negotiation; channel-count
+  refusals are soft 530 closes), not-implemented (540),
   internal-error (541), content-too-large (311), invalid-path (402), access-refused
   for authentication/vhost-open (403).
 - **Soft errors** (channel close, channel mourns): access-refused for resource

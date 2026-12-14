@@ -63,7 +63,11 @@ Client                          Server
 - A client TuneOk frame-max **below 4096** → hard `not_allowed` (530) connection
   close. Never clamped up.
 - Heartbeat adopted verbatim. 0 disables heartbeats entirely (no watchdog).
-- Channel-max = min(offer, client), stored but unenforced.
+- Channel-max: a finite server offer refuses a client TuneOk of 0 ("no limit") or any
+  value above the offer with a hard `not_allowed` (530) close; a value at or below the
+  offer is adopted and enforced as the count of simultaneously open channels. A
+  `channel.open` that would exceed it gets a soft 530 channel close. An offer of 0
+  means no limit.
 - No second `connection.tune` is ever sent.
 
 ### TLS
@@ -331,7 +335,7 @@ A dead-letter copy is produced when a message is rejected without requeue, excee
 | 502 | SyntaxError | Hard | malformed method payload |
 | 504 | ChannelError | Hard | second channel.open, expected channel.open |
 | 505 | UnexpectedFrame | Soft (M0 pin) | content/method out of phase |
-| 530 | NotAllowed | Hard | TuneOk frame-max < 4096 |
+| 530 | NotAllowed | Hard or soft | TuneOk frame-max < 4096 or channel-max above a finite offer (hard); `channel.open` beyond the negotiated channel count (soft channel close) |
 | 540 | NotImplemented | Hard | out-of-set method, recover(false), unknown queue argument |
 | 541 | InternalError | Hard | encode failure |
 

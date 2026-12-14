@@ -68,7 +68,7 @@ Expected results:
 
 | Suite | Total | Failed | Warnings |
 |-------|-------|--------|----------|
-| `RedisMQ.Broker.Tests` | 414 | 0 | 0 |
+| `RedisMQ.Broker.Tests` | 420 | 0 | 0 |
 | `RedisMQ.Conformance` | 20 | 0 | 0 |
 | `RedisMQ.Redis.Tests` | 92 | 0 | 0 |
 | `RedisMQ.Hosting.Tests` | 11 | 0 | 0 |
@@ -484,7 +484,7 @@ the MTP client/server handshake - useful for fast, filtered runs or for isolatin
 runner problem. Build first (`dotnet build RedisMQ.sln`), then:
 
 ```bash
-# Unit tests (414 expected)
+# Unit tests (420 expected)
 dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dll
 
 # Conformance suite (20 expected)
@@ -567,6 +567,7 @@ public sealed class BrokerServerOptions
     public string[] Vhosts { get; set; } = ["/"];
     public IReadOnlyList<BrokerUser> Users { get; set; } = [];
     public uint FrameMax { get; set; } = 131072;
+    public ushort ChannelMax { get; set; } = 2047; // 0 = no limit
     public ushort Heartbeat { get; set; } = 60;
     public int ConfirmQueueCapacity { get; set; } = 4096;
     public TimeSpan ConfirmTimeout { get; set; } = TimeSpan.FromSeconds(5);

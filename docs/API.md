@@ -67,6 +67,7 @@ public sealed class BrokerServerOptions
     public string[] Vhosts { get; set; } = ["/"];
     public IReadOnlyList<BrokerUser> Users { get; set; } = [];
     public uint FrameMax { get; set; } = 131072;
+    public ushort ChannelMax { get; set; } = 2047;
     public ushort Heartbeat { get; set; } = 60;
     public int ConfirmQueueCapacity { get; set; } = 4096;
     public TimeSpan ConfirmTimeout { get; set; } = TimeSpan.FromSeconds(5);
@@ -82,7 +83,7 @@ public sealed class BrokerServerOptions
 | `Port` | Plaintext listener port. `0` asks the OS for an ephemeral port; a negative value disables the plaintext listener (TLS-only deployments). |
 | `Vhosts` | Virtual hosts the broker can open. Opening is still permission-gated per user. |
 | `Users` | PLAIN accounts. Empty by default: nobody can authenticate until a user is configured. |
-| `FrameMax` / `Heartbeat` | Values offered at `connection.tune`. |
+| `FrameMax` / `ChannelMax` / `Heartbeat` | Values offered at `connection.tune`. `ChannelMax` caps simultaneously open channels; 0 means no limit. |
 | `ConfirmQueueCapacity` | Admitted-but-unflushed confirms per connection. A full pipeline blocks the frame pump (backpressure), never drops or invents a confirm. |
 | `ConfirmTimeout` | How long the confirm loop waits for a publish's receipts before `basic.nack`. |
 | `ReaperInterval` | Sweep interval for message TTL, `x-expires` and `x-delivery-limit` work. `<= 0` disables the reaper. |

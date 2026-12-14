@@ -276,6 +276,120 @@ public sealed class ConnectionFsmTests
 
     // ---------- (h) client connection.close → close-ok and drain ----------
 
+    // ---------- channel-max negotiation (RabbitMQ validate_negotiated_integer_value) ----------
+
+    [Fact]
+    public async Task Tune_offers_the_configured_channel_max()
+    {
+        BrokerServerOptions options = NewOptions();
+        options.ChannelMax = 7;
+        (AmqpBrokerServer server, WireClient client) = SpawnServer(options);
+        try
+        {
+            await SendHeaderAsync(client);
+            _ = await client.ReadMethodAsync(10, 10);
+            await client.SendAsync(StartOkFrame(PlainResponse("guest", "guest")));
+            AmqpMethod tune = await client.ReadMethodAsync(10, 30);
+            Assert.Equal((short)7, tune.Get("channel-max"));
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task TuneOk_channel_max_above_the_offer_closes_with_not_allowed()
+    {
+        (AmqpBrokerServer server, WireClient client) = SpawnServer(NewOptions());
+        try
+        {
+            await SendHeaderAsync(client);
+            _ = await client.ReadMethodAsync(10, 10);
+            await client.SendAsync(StartOkFrame(PlainResponse("guest", "guest")));
+            _ = await client.ReadMethodAsync(10, 30);
+            await client.SendAsync(TuneOkFrame(2048, 131072, 0)); // offer is 2047
+
+            (ushort code, string text) close = await ReadConnectionCloseAsync(client);
+            Assert.Equal(AmqpConstants.NotAllowed, close.code);
+            Assert.Equal(
+                "NOT_ALLOWED - negotiated channel-max = 2048 is higher than the maximum allowed value (2047)",
+                close.text);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task TuneOk_zero_channel_max_is_above_a_finite_offer()
+    {
+        // RabbitMQ's rule: a server-side nonzero channel_max treats a client 0
+        // ("no limit") as a negotiation failure, not as "adopt the offer".
+        (AmqpBrokerServer server, WireClient client) = SpawnServer(NewOptions());
+        try
+        {
+            await SendHeaderAsync(client);
+            _ = await client.ReadMethodAsync(10, 10);
+            await client.SendAsync(StartOkFrame(PlainResponse("guest", "guest")));
+            _ = await client.ReadMethodAsync(10, 30);
+            await client.SendAsync(TuneOkFrame(0, 131072, 0));
+
+            (ushort code, string text) close = await ReadConnectionCloseAsync(client);
+            Assert.Equal(AmqpConstants.NotAllowed, close.code);
+            Assert.Equal(
+                "NOT_ALLOWED - negotiated channel-max = 0 (no limit) is higher than the maximum allowed value (2047)",
+                close.text);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task TuneOk_channel_max_below_the_offer_is_adopted()
+    {
+        (AmqpBrokerServer server, WireClient client) = SpawnServer(NewOptions());
+        try
+        {
+            await SendHeaderAsync(client);
+            _ = await client.ReadMethodAsync(10, 10);
+            await client.SendAsync(StartOkFrame(PlainResponse("guest", "guest")));
+            _ = await client.ReadMethodAsync(10, 30);
+            await client.SendAsync(TuneOkFrame(3, 131072, 0));
+            await client.SendAsync(OpenFrame("/"));
+            _ = await client.ReadMethodAsync(10, 41); // connection.open-ok
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task TuneOk_zero_channel_max_is_accepted_when_the_offer_has_no_limit()
+    {
+        BrokerServerOptions options = NewOptions();
+        options.ChannelMax = 0; // broker imposes no limit
+        (AmqpBrokerServer server, WireClient client) = SpawnServer(options);
+        try
+        {
+            await SendHeaderAsync(client);
+            _ = await client.ReadMethodAsync(10, 10);
+            await client.SendAsync(StartOkFrame(PlainResponse("guest", "guest")));
+            _ = await client.ReadMethodAsync(10, 30);
+            await client.SendAsync(TuneOkFrame(0, 131072, 0));
+            await client.SendAsync(OpenFrame("/"));
+            _ = await client.ReadMethodAsync(10, 41); // connection.open-ok
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
     [Fact]
     public async Task Client_close_yields_close_ok_and_drain()
     {

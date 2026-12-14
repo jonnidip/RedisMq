@@ -49,6 +49,12 @@ public sealed class BrokerServerOptions
     /// even hold 131072 (pinned by the Task-2 frame codec tests).</summary>
     public uint FrameMax { get; set; } = 131072;
 
+    /// <summary>The channel-max the broker offers at connection.tune: the maximum
+    /// number of channels that may be open on one connection. 0 means no limit.
+    /// RabbitMQ's default is 2047; values above 32767 cannot be carried by this
+    /// server's signed-short tune codec.</summary>
+    public ushort ChannelMax { get; set; } = 2047;
+
     /// <summary>The heartbeat the broker offers at connection.tune, in seconds.</summary>
     public ushort Heartbeat { get; set; } = 60;
 
