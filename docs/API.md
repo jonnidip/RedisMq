@@ -281,6 +281,8 @@ Created lazily by `WireConnection.GetOrCreateChannel(channel)`. Owns:
 - Unacked ledger (`_unacked`: tag → queue + message).
 - Consumer registries (`_consumerQueues`, `_consumerEntries`).
 - Publisher-confirm state (`_confirmMode`, `_confirmSequence`).
+- Transaction state (`_tx`): buffered publishes, buffered settlement batches and
+  claimed delivery tags; `null` unless `tx.select` ran on this channel.
 - Flow state (`_flowActive`); `channel.flow(false)` pauses admissions.
 - Serialized writer chain (`_writerGate` + job queue, drained by
   `RunWriterChainAsync`).
@@ -300,6 +302,26 @@ public sealed record PendingConfirm(
 One publish outcome waiting on the connection's confirm loop. `Receipts` is empty for
 an unroutable publish; `ReturnFirst` carries the mandatory `basic.return` that must
 precede the confirm.
+
+#### Transactions
+
+`tx.select` puts a channel in transactional mode (`tx.select-ok`; idempotent). The
+transaction buffer holds completed publishes and settlement batches until
+`tx.commit`; `tx.rollback` discards both. A channel cannot be transactional and
+confirm-mode at once (both switches answer the pinned 406), and buffered work is capped
+at 10,000 publishes per transaction.
+
+At commit the publishes are delivered in publish order, then settlements are applied in
+call order, then `tx.commit-ok` is written. Mandatory-unroutable returns precede the
+commit-ok. A failing copy makes the commit a soft 406 `partial tx completion` after the
+earlier copies have landed. Buffered acks never leave the unacked ledger, so rollback,
+`basic.recover` and channel teardown all keep their usual semantics.
+
+Diagnostics follow the commit, not the buffer: `redismq.publishes`,
+`redismq.publish.size` and the `amqp.publish` span belong to the commit (a rolled-back
+batch produces no publish metric and its spans end `abandoned`), and
+`redismq.settlements` is counted only when a settlement is applied. See
+[PROTOCOL.md](PROTOCOL.md#transactions) for the wire-level rules and deviations.
 
 ### `IChannelDeliveryHost`
 

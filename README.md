@@ -66,7 +66,7 @@ Expected results:
 
 | Suite | Total | Failed | Warnings |
 |-------|-------|--------|----------|
-| `RedisMQ.Broker.Tests` | 395 | 0 | 0 |
+| `RedisMQ.Broker.Tests` | 410 | 0 | 0 |
 | `RedisMQ.Conformance` | 20 | 0 | 0 |
 | `RedisMQ.Redis.Tests` | 88 | 0 | 0 |
 | `RedisMQ.Hosting.Tests` | 11 | 0 | 0 |
@@ -314,6 +314,8 @@ metric catalog, event ids and tracing rules.
   `headers` (`x-match` all/any), plus the default exchange.
 - **Publisher confirms** with a bounded, ordered pipeline and honest nack on
   refusal, fault or timeout.
+- **AMQP transactions** (`tx.select`/`tx.commit`/`tx.rollback`): buffered publishes
+  and settlements, ordered commit, rollback restore and a 10,000-publish cap.
 - **Redis Streams write-ahead log** with startup replay and topology persistence.
 - **Dead-lettering** via `x-dead-letter-exchange` / `x-dead-letter-routing-key`,
   `x-death` headers, and `x-delivery-limit` overflow.
@@ -328,7 +330,8 @@ metric catalog, event ids and tracing rules.
 
 - **Not a RabbitMQ replacement for clusters.** No quorum queues, no federation, no
   shovel, no management UI.
-- **No exactly-once delivery** and no transactional publishes (`tx.*`).
+- **No exactly-once delivery.** Transactions batch publishes and settlements over a
+  single channel; they do not add cross-channel or cross-connection atomicity.
 - **No `basic.recover` with `requeue=false`** (hard `not_implemented`), no
   `channel.flow` hard-close behavior (flow pauses a channel in this version).
 - **No vhost CRUD over the wire** and no runtime permission management: users,
@@ -475,7 +478,7 @@ the MTP client/server handshake - useful for fast, filtered runs or for isolatin
 runner problem. Build first (`dotnet build RedisMQ.sln`), then:
 
 ```bash
-# Unit tests (395 expected)
+# Unit tests (410 expected)
 dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dll
 
 # Conformance suite (20 expected)
