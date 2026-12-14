@@ -170,7 +170,8 @@ public sealed class TransactionTests
             _ = await client.ReadMethodOnChannelAsync(1, 90, 21);
             Assert.Equal(
                 ["one", "two"],
-                engine.PeekQueue("q").Select(message => Encoding.UTF8.GetString(message.Body)));            await PublishAsync(client, 1, "", "q", body: "three");
+                engine.PeekQueue("q").Select(message => Encoding.UTF8.GetString(message.Body)));
+            await PublishAsync(client, 1, "", "q", body: "three");
             await client.SendAsync(MethodFrameOn(1, RollbackFrame()));
             _ = await client.ReadMethodOnChannelAsync(1, 90, 31);
             Assert.Equal(
@@ -207,6 +208,39 @@ public sealed class TransactionTests
             (ContentHeader header, byte[] body) = await client.ReadContentOnChannelAsync(1);
             Assert.Equal(4, header.BodySize);
             Assert.Equal("lost", Encoding.UTF8.GetString(body));
+
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 21);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Multiple_mandatory_returns_keep_publish_order()
+    {
+        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        try
+        {
+            await OpenChannelAsync(client);
+            await client.SendAsync(MethodFrameOn(1, TxSelectFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 11);
+
+            await PublishAsync(client, 1, "", "missing-a", body: "a", mandatory: true);
+            await PublishAsync(client, 1, "", "missing-b", body: "b", mandatory: true);
+
+            await client.SendAsync(MethodFrameOn(1, CommitFrame()));
+
+            AmqpMethod first = await client.ReadMethodOnChannelAsync(1, 60, 50);
+            Assert.Equal("missing-a", first.Get("routing-key"));
+            (_, byte[] firstBody) = await client.ReadContentOnChannelAsync(1);
+            Assert.Equal("a", Encoding.UTF8.GetString(firstBody));
+
+            AmqpMethod second = await client.ReadMethodOnChannelAsync(1, 60, 50);
+            Assert.Equal("missing-b", second.Get("routing-key"));
+            (_, byte[] secondBody) = await client.ReadContentOnChannelAsync(1);
+            Assert.Equal("b", Encoding.UTF8.GetString(secondBody));
 
             _ = await client.ReadMethodOnChannelAsync(1, 90, 21);
         }
@@ -412,6 +446,144 @@ public sealed class TransactionTests
             await client.SendAsync(MethodFrameOn(2, ChannelOpenFrame()));
             _ = await client.ReadMethodOnChannelAsync(2, 20, 11);
             await AssertGetEmptyAsync(client, 2, "q");
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Ack_with_multiple_claims_every_tag_at_or_below_it()
+    {
+        using var diag = new BrokerDiagnostics("tx-multi-ack");
+        using var meter = new MeterCollector();
+        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer(diag);
+        try
+        {
+            await OpenChannelAsync(client);
+            await DeclareQueueAsync(client, 1, "q");
+            await PublishAsync(client, 1, "", "q", body: "one");
+            await PublishAsync(client, 1, "", "q", body: "two");
+            await PublishAsync(client, 1, "", "q", body: "three");
+            _ = await BasicGetAsync(client, 1, "q");
+            _ = await BasicGetAsync(client, 1, "q");
+            _ = await BasicGetAsync(client, 1, "q");
+
+            await client.SendAsync(MethodFrameOn(1, TxSelectFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 11);
+            await client.SendAsync(MethodFrameOn(1, AckFrame(3, multiple: true)));
+
+            Assert.DoesNotContain(
+                meter.For("redismq.settlements"),
+                record => record.Tags["broker.instance"] is "tx-multi-ack");
+
+            await client.SendAsync(MethodFrameOn(1, CommitFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 21);
+
+            Assert.Equal(
+                3,
+                meter.For("redismq.settlements").Count(
+                    record => record.Tags["broker.instance"] is "tx-multi-ack"
+                        && record.Tags["method"] is "ack"));
+            Assert.Empty(engine.PeekQueue("q"));
+
+            // Every claimed entry left the ledger at commit, so teardown cannot
+            // resurrect any of the three messages.
+            await client.SendAsync(MethodFrameOn(1, ChannelCloseFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 20, 41);
+            await client.SendAsync(MethodFrameOn(2, ChannelOpenFrame()));
+            _ = await client.ReadMethodOnChannelAsync(2, 20, 11);
+            await AssertGetEmptyAsync(client, 2, "q");
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Nack_with_multiple_requeues_every_claimed_tag_at_commit()
+    {
+        using var diag = new BrokerDiagnostics("tx-multi-nack");
+        using var meter = new MeterCollector();
+        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer(diag);
+        try
+        {
+            await OpenChannelAsync(client);
+            await DeclareQueueAsync(client, 1, "q");
+            await PublishAsync(client, 1, "", "q", body: "one");
+            await PublishAsync(client, 1, "", "q", body: "two");
+            await PublishAsync(client, 1, "", "q", body: "three");
+            _ = await BasicGetAsync(client, 1, "q");
+            _ = await BasicGetAsync(client, 1, "q");
+            _ = await BasicGetAsync(client, 1, "q");
+
+            await client.SendAsync(MethodFrameOn(1, TxSelectFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 11);
+            await client.SendAsync(MethodFrameOn(1, NackFrame(3, multiple: true, requeue: true)));
+
+            Assert.DoesNotContain(
+                meter.For("redismq.settlements"),
+                record => record.Tags["broker.instance"] is "tx-multi-nack");
+            Assert.Empty(engine.PeekQueue("q"));
+
+            await client.SendAsync(MethodFrameOn(1, CommitFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 21);
+
+            Assert.Equal(
+                3,
+                meter.For("redismq.settlements").Count(
+                    record => record.Tags["broker.instance"] is "tx-multi-nack"
+                        && record.Tags["method"] is "nack"
+                        && record.Tags["kind"] is "requeue"));
+
+            foreach (string expected in new[] { "one", "two", "three" })
+            {
+                (AmqpMethod getOk, _, byte[] body) = await BasicGetAsync(client, 1, "q");
+                Assert.Equal(true, getOk.Get("redelivered"));
+                Assert.Equal(expected, Encoding.UTF8.GetString(body));
+            }
+
+            await AssertGetEmptyAsync(client, 1, "q");
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Reject_is_buffered_until_commit()
+    {
+        using var diag = new BrokerDiagnostics("tx-reject");
+        using var meter = new MeterCollector();
+        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer(diag);
+        try
+        {
+            await OpenChannelAsync(client);
+            await DeclareQueueAsync(client, 1, "q");
+            await PublishAsync(client, 1, "", "q", body: "m");
+            _ = await BasicGetAsync(client, 1, "q");
+
+            await client.SendAsync(MethodFrameOn(1, TxSelectFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 11);
+            await client.SendAsync(MethodFrameOn(1, RejectFrame(1, requeue: false)));
+
+            Assert.DoesNotContain(
+                meter.For("redismq.settlements"),
+                record => record.Tags["broker.instance"] is "tx-reject");
+            Assert.Empty(engine.PeekQueue("q"));
+
+            await client.SendAsync(MethodFrameOn(1, CommitFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 21);
+
+            Assert.Single(
+                meter.For("redismq.settlements"),
+                record => record.Tags["broker.instance"] is "tx-reject"
+                    && record.Tags["method"] is "reject"
+                    && record.Tags["kind"] is "reject");
+            Assert.Empty(engine.PeekQueue("q"));
         }
         finally
         {
@@ -767,11 +939,19 @@ public sealed class TransactionTests
         return method;
     }
 
-    private static AmqpMethod NackFrame(long deliveryTag, bool requeue)
+    private static AmqpMethod NackFrame(long deliveryTag, bool multiple = false, bool requeue = true)
     {
         AmqpMethod method = NewMethod("basic.nack");
         method.Set("delivery-tag", deliveryTag);
-        method.Set("multiple", false);
+        method.Set("multiple", multiple);
+        method.Set("requeue", requeue);
+        return method;
+    }
+
+    private static AmqpMethod RejectFrame(long deliveryTag, bool requeue)
+    {
+        AmqpMethod method = NewMethod("basic.reject");
+        method.Set("delivery-tag", deliveryTag);
         method.Set("requeue", requeue);
         return method;
     }

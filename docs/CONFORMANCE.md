@@ -156,7 +156,7 @@ because it needs fault injection or engine introspection:
 | DLX, `x-death`, delivery limit, TTL | `RedisMQ.Broker.Tests` (engine + wire tests) | Reject/expiry dead-letter; loop guard; count reset; relative expiry preserved on requeue |
 | Queue expiry / `LastUsed` | `RedisMQ.Broker.Tests` (`ReaperTests`) + conformance | Idle queue deleted; active consumer keeps it alive |
 | `x-overflow=reject-publish` | `RedisMQ.Broker.Tests` (`OverflowRejectPublishTests`) | Full ready buffer refuses the copy; nack with confirms, silent otherwise; fan-out keeps other target copies |
-| AMQP transactions | `RedisMQ.Broker.Tests` (`TransactionTests`) | Mode conflicts, publish/settlement buffering, commit order, rollback, 10,000 cap, partial completion |
+| AMQP transactions | `RedisMQ.Broker.Tests` (`TransactionTests`) | Mode conflicts, publish/settlement buffering (single, `multiple=true`, reject), commit order, rollback, 10,000 cap, partial completion, ordered mandatory returns |
 | Permissions / PBKDF2 / TLS transport faults | `RedisMQ.Broker.Tests` (`PermissionTests`, `PermissionWireTests`, `TlsTransportTests`, `BrokerListenersTests`) | Default deny, 403 wording, regex timeout, bad handshake survival, mTLS rejection |
 | Redis mirror / replay / dedupe / eviction gate | `RedisMQ.Redis.Tests` | Receipt completion, settle removal, requeue replacement, crash-window dedupe, topology replay |
 

@@ -197,6 +197,10 @@ public sealed class ChannelContext
     private bool _confirmMode; // publisher confirms enabled via confirm.select
     private long _confirmSequence; // monotonic confirm sequence, ascends 1, 2, 3 per channel
     private long? _pendingConfirmSequence; // sequence assigned to the in-flight publish
+    // All writes to _tx and to the ledger entries it references happen on the
+    // connection's frame-loop task, which also runs dispatch, recover and teardown.
+    // The ledger itself is additionally guarded by _deliveryLock for the delivery
+    // pump; _tx needs no separate lock because those paths are serialized.
     private TransactionState? _tx; // non-null = tx.select active on this channel
 
     /// <summary>RabbitMQ caps one transaction at 10000 buffered publishes; the 10001st
@@ -1986,17 +1990,28 @@ public sealed class ChannelContext
                 continue;
             }
 
-            List<Unacked> entries = [.. batch.Select(item => item.Entry)];
+            List<Unacked> entries = [];
             lock (_deliveryLock)
             {
-                foreach (Unacked entry in entries)
+                foreach (TxSettle item in batch)
                 {
-                    _unacked.Remove(entry.Tag);
-                    _outstandingBytes -= entry.Message.Body.LongLength;
+                    // Defensive: only serialized code removes ledger entries today
+                    // (dispatch, recover, teardown), so a claimed tag is always
+                    // present here. If a future remover breaks that invariant, a
+                    // missing entry must not drive _outstandingBytes negative or
+                    // settle the same message twice.
+                    if (_unacked.Remove(item.Entry.Tag, out _))
+                    {
+                        _outstandingBytes -= item.Entry.Message.Body.LongLength;
+                        entries.Add(item.Entry);
+                    }
                 }
             }
 
-            ApplySettles(entries, batch[0].Action, batch[0].WireMethod);
+            if (entries.Count > 0)
+            {
+                ApplySettles(entries, batch[0].Action, batch[0].WireMethod);
+            }
         }
     }
 
