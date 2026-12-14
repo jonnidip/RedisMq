@@ -22,6 +22,7 @@ public sealed record WriteCommand
     public bool Durable { get; init; }
     public bool Exclusive { get; init; }
     public bool AutoDelete { get; init; }
+    public bool Internal { get; init; }
     public string? Type { get; init; }
     public int? MaxLength { get; init; }
     public int? ExpiresMs { get; init; }
@@ -66,12 +67,21 @@ public sealed record WriteCommand
 
     // ---------- factory methods ----------
 
-    public static WriteCommand DeclareExchange(string vhost, string name, string type) => new()
+    public static WriteCommand DeclareExchange(
+        string vhost,
+        string name,
+        string type,
+        bool durable = false,
+        bool autoDelete = false,
+        bool isInternal = false) => new()
     {
         Kind = WriteCommandKind.DeclareExchange,
         Vhost = vhost,
         Name = name,
         Type = type,
+        Durable = durable,
+        AutoDelete = autoDelete,
+        Internal = isInternal,
     };
 
     public static WriteCommand DeclareQueue(
@@ -213,6 +223,9 @@ public sealed record WriteCommand
             case WriteCommandKind.DeclareExchange:
                 fields.Add(("exchange", Name ?? string.Empty));
                 fields.Add(("type", Type ?? string.Empty));
+                fields.Add(("durable", Durable ? "1" : "0"));
+                fields.Add(("auto-delete", AutoDelete ? "1" : "0"));
+                fields.Add(("internal", Internal ? "1" : "0"));
                 break;
 
             case WriteCommandKind.DeclareQueue:
@@ -293,6 +306,11 @@ public sealed record WriteCommand
         return fields.ToArray();
     }
 
+    /// <summary>Parses a topology-log flag. Writers store <c>"1"</c>/<c>"0"</c>;
+    /// the older <c>"true"</c>/<c>"false"</c> spellings parse too.</summary>
+    internal static bool ParseFlag(string? value) =>
+        value == "1" || (bool.TryParse(value, out bool parsed) && parsed);
+
     /// <summary>Deserializes a command from stream field/value pairs.</summary>
     public static WriteCommand FromStreamFields(WriteCommandKind kind, IReadOnlyList<(string Field, string Value)> fields)
     {
@@ -313,14 +331,17 @@ public sealed record WriteCommand
             WriteCommandKind.DeclareExchange => DeclareExchange(
                 vhost,
                 dict.GetValueOrDefault("exchange") ?? string.Empty,
-                dict.GetValueOrDefault("type") ?? string.Empty),
+                dict.GetValueOrDefault("type") ?? string.Empty,
+                ParseFlag(dict.GetValueOrDefault("durable")),
+                ParseFlag(dict.GetValueOrDefault("auto-delete")),
+                ParseFlag(dict.GetValueOrDefault("internal"))),
 
             WriteCommandKind.DeclareQueue => DeclareQueue(
                 vhost,
                 dict.GetValueOrDefault("queue") ?? string.Empty,
-                bool.TryParse(dict.GetValueOrDefault("durable"), out var d) && d,
-                bool.TryParse(dict.GetValueOrDefault("exclusive"), out var e) && e,
-                bool.TryParse(dict.GetValueOrDefault("auto-delete"), out var a) && a,
+                ParseFlag(dict.GetValueOrDefault("durable")),
+                ParseFlag(dict.GetValueOrDefault("exclusive")),
+                ParseFlag(dict.GetValueOrDefault("auto-delete")),
                 int.TryParse(dict.GetValueOrDefault("x-max-length"), out var ml) ? ml : null,
                 int.TryParse(dict.GetValueOrDefault("x-expires"), out var exp) ? exp : null,
                 dict.GetValueOrDefault("x-dead-letter-exchange"),

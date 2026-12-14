@@ -233,7 +233,9 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
     public ExchangeInfo? DeclareExchange(ExchangeInfo exchange)
     {
         var prior = _memory.DeclareExchange(exchange);
-        EnqueueCommand(WriteCommand.DeclareExchange(exchange.Vhost, exchange.Name, exchange.Type));
+        EnqueueCommand(WriteCommand.DeclareExchange(
+            exchange.Vhost, exchange.Name, exchange.Type,
+            exchange.Durable, exchange.AutoDelete, exchange.Internal));
         return prior;
     }
 
@@ -1024,16 +1026,19 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
                     _memory.DeclareExchange(new ExchangeInfo(
                         vhost,
                         dict.GetValueOrDefault("exchange") ?? string.Empty,
-                        dict.GetValueOrDefault("type") ?? string.Empty));
+                        dict.GetValueOrDefault("type") ?? string.Empty,
+                        WriteCommand.ParseFlag(dict.GetValueOrDefault("durable")),
+                        WriteCommand.ParseFlag(dict.GetValueOrDefault("auto-delete")),
+                        WriteCommand.ParseFlag(dict.GetValueOrDefault("internal"))));
                     break;
 
                 case nameof(WriteCommandKind.DeclareQueue):
                     _memory.DeclareQueue(new QueueInfo(
                         vhost,
                         dict.GetValueOrDefault("queue") ?? string.Empty,
-                        bool.TryParse(dict.GetValueOrDefault("durable") ?? "0", out var d) && d,
-                        bool.TryParse(dict.GetValueOrDefault("exclusive") ?? "0", out var e) && e,
-                        bool.TryParse(dict.GetValueOrDefault("auto-delete") ?? "0", out var a) && a,
+                        WriteCommand.ParseFlag(dict.GetValueOrDefault("durable")),
+                        WriteCommand.ParseFlag(dict.GetValueOrDefault("exclusive")),
+                        WriteCommand.ParseFlag(dict.GetValueOrDefault("auto-delete")),
                         int.TryParse(dict.GetValueOrDefault("x-expires"), out var ex)
                             ? TimeSpan.FromMilliseconds(ex)
                             : null,

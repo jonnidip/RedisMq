@@ -246,7 +246,8 @@ public sealed partial class RedisStreamRouteEngine
                 }
 
                 WriteCommand command = WriteCommand.DeclareExchange(
-                    exchange.Vhost, exchange.Name, exchange.Type);
+                    exchange.Vhost, exchange.Name, exchange.Type,
+                    exchange.Durable, exchange.AutoDelete, exchange.Internal);
                 await _redis.StreamAddAsync(tempKey, ToEntries(command.ToStreamFields()));
                 written++;
             }

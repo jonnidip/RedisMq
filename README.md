@@ -70,7 +70,7 @@ Expected results:
 |-------|-------|--------|----------|
 | `RedisMQ.Broker.Tests` | 414 | 0 | 0 |
 | `RedisMQ.Conformance` | 20 | 0 | 0 |
-| `RedisMQ.Redis.Tests` | 88 | 0 | 0 |
+| `RedisMQ.Redis.Tests` | 92 | 0 | 0 |
 | `RedisMQ.Hosting.Tests` | 11 | 0 | 0 |
 | `dotnet build RedisMQ.sln` | — | 0 | 0 |
 
@@ -490,7 +490,7 @@ dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dl
 # Conformance suite (20 expected)
 dotnet exec tests\RedisMQ.Conformance\bin\Debug\net10.0\RedisMQ.Conformance.dll
 
-# Redis mirror/replay tests (88 expected; needs Redis on localhost:6379)
+# Redis mirror/replay tests (92 expected; needs Redis on localhost:6379)
 dotnet exec tests\RedisMQ.Redis.Tests\bin\Debug\net10.0\RedisMQ.Redis.Tests.dll
 
 # Hosting/configuration tests (11 expected)
@@ -741,9 +741,6 @@ Documented and pinned by tests rather than hidden:
   best-effort by design; memory remains the system of record.
 - **Partial fan-out on failure.** A publish to N queues can persist on some and
   fail on others; the confirm is `nack` when any receipt fails.
-- **Topology rebuild does not restore exchange flags.** The topology log stores the
-  declare fields it always stored; durable/auto-delete/internal flags keep the
-  existing replay behaviour.
 - **`x-death` copies that are unroutable are dropped silently.** There is no logging
   surface in v1.
 - **The `x-death` loop guard is unconditional** for a matching (queue, reason): a

@@ -200,6 +200,34 @@ public sealed class WriteCommandTests
     }
 
     [Fact]
+    public void Declare_exchange_round_trips_flags()
+    {
+        WriteCommand command = WriteCommand.DeclareExchange(
+            "/", "fex", "direct", durable: true, autoDelete: true, isInternal: true);
+
+        WriteCommand decoded = WriteCommand.FromStreamFields(
+            WriteCommandKind.DeclareExchange, command.ToStreamFields());
+
+        Assert.True(decoded.Durable);
+        Assert.True(decoded.AutoDelete);
+        Assert.True(decoded.Internal);
+    }
+
+    [Fact]
+    public void Declare_queue_round_trips_flags()
+    {
+        WriteCommand command = WriteCommand.DeclareQueue(
+            "/", "q", durable: true, exclusive: true, autoDelete: true);
+
+        WriteCommand decoded = WriteCommand.FromStreamFields(
+            WriteCommandKind.DeclareQueue, command.ToStreamFields());
+
+        Assert.True(decoded.Durable);
+        Assert.True(decoded.Exclusive);
+        Assert.True(decoded.AutoDelete);
+    }
+
+    [Fact]
     public void Enqueue_round_trips_amqp_properties_and_delivery_metadata()
     {
         var properties = new ContentProperties(
@@ -496,6 +524,58 @@ public sealed class RedisStreamRouteEngineTests
         Assert.Equal("dead", restored.DeadLetterRoutingKey);
         Assert.Equal(3, restored.DeliveryLimit);
         Assert.Equal(QueueOverflow.RejectPublish, restored.Overflow);
+    }
+
+    [Fact]
+    public async Task Replay_restores_exchange_flags()
+    {
+        var db = TryConnectRedis();
+        if (db is null)
+        {
+            return; // Redis unavailable: skip gracefully
+        }
+
+        string vhost = $"/replay-ex-flags-{Guid.NewGuid():N}";
+
+        await using (var engine1 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 1024))
+        {
+            engine1.DeclareExchange(new ExchangeInfo(
+                vhost, "flags-ex", "direct", Durable: true, AutoDelete: true, Internal: true));
+            await Task.Delay(500, TestContext.Current.CancellationToken); // let the drainer mirror the declare
+        }
+
+        await using var engine2 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: true, drainerCapacity: 1024);
+
+        ExchangeInfo restored = engine2.GetExchange(vhost, "flags-ex")!;
+        Assert.True(restored.Durable);
+        Assert.True(restored.AutoDelete);
+        Assert.True(restored.Internal);
+    }
+
+    [Fact]
+    public async Task Replay_restores_queue_flags()
+    {
+        var db = TryConnectRedis();
+        if (db is null)
+        {
+            return; // Redis unavailable: skip gracefully
+        }
+
+        string vhost = $"/replay-q-flags-{Guid.NewGuid():N}";
+
+        await using (var engine1 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 1024))
+        {
+            engine1.DeclareQueue(new QueueInfo(
+                vhost, "q", Durable: true, Exclusive: true, AutoDelete: true));
+            await Task.Delay(500, TestContext.Current.CancellationToken); // let the drainer mirror the declare
+        }
+
+        await using var engine2 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: true, drainerCapacity: 1024);
+
+        QueueInfo restored = engine2.GetQueue(vhost, "q")!;
+        Assert.True(restored.Durable);
+        Assert.True(restored.Exclusive);
+        Assert.True(restored.AutoDelete);
     }
 
     [Fact]

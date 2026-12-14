@@ -158,7 +158,7 @@ because it needs fault injection or engine introspection:
 | `x-overflow=reject-publish` | `RedisMQ.Broker.Tests` (`OverflowRejectPublishTests`) | Full ready buffer refuses the copy; nack with confirms, silent otherwise; fan-out keeps other target copies |
 | AMQP transactions | `RedisMQ.Broker.Tests` (`TransactionTests`) | Mode conflicts, publish/settlement buffering (single, `multiple=true`, reject), commit order, rollback, 10,000 cap, partial completion, ordered mandatory returns |
 | Permissions / PBKDF2 / TLS transport faults | `RedisMQ.Broker.Tests` (`PermissionTests`, `PermissionWireTests`, `TlsTransportTests`, `BrokerListenersTests`) | Default deny, 403 wording, regex timeout, bad handshake survival, mTLS rejection |
-| Redis mirror / replay / dedupe / eviction gate | `RedisMQ.Redis.Tests` | Receipt completion, settle removal, requeue replacement, crash-window dedupe, topology replay |
+| Redis mirror / replay / dedupe / eviction gate | `RedisMQ.Redis.Tests` | Receipt completion, settle removal, requeue replacement, crash-window dedupe, topology replay (queue arguments and exchange flags) |
 
 ## Known limitations to document alongside conformance
 
