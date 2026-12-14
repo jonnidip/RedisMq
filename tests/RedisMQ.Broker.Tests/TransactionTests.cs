@@ -2,6 +2,7 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.IO.Pipelines;
 using System.Linq;
 using System.Text;
@@ -133,6 +134,179 @@ public sealed class TransactionTests
             Assert.Equal("PRECONDITION_FAILED - channel is not transactional", text);
             Assert.Equal((ushort)90, classId);
             Assert.Equal((ushort)30, methodId);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    // ---------- buffered publishes: commit and rollback ----------
+
+    [Fact]
+    public async Task Commit_lands_publishes_in_order_and_rollback_discards_them()
+    {
+        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer();
+        try
+        {
+            await OpenChannelAsync(client);
+            await DeclareQueueAsync(client, 1, "q");
+            await client.SendAsync(MethodFrameOn(1, TxSelectFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 11);
+
+            await PublishAsync(client, 1, "", "q", body: "one");
+            await PublishAsync(client, 1, "", "q", body: "two");
+            Assert.Empty(engine.PeekQueue("q"));
+
+            await client.SendAsync(MethodFrameOn(1, CommitFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 21);
+            Assert.Equal(
+                ["one", "two"],
+                engine.PeekQueue("q").Select(message => Encoding.UTF8.GetString(message.Body)));
+
+            await PublishAsync(client, 1, "", "q", body: "three");
+            await client.SendAsync(MethodFrameOn(1, RollbackFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 31);
+            Assert.Equal(
+                ["one", "two"],
+                engine.PeekQueue("q").Select(message => Encoding.UTF8.GetString(message.Body)));
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Mandatory_unroutable_return_precedes_commit_ok()
+    {
+        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        try
+        {
+            await OpenChannelAsync(client);
+            await client.SendAsync(MethodFrameOn(1, TxSelectFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 11);
+
+            await PublishAsync(client, 1, "", "missing", body: "lost", mandatory: true);
+
+            // Nothing leaves the channel before commit: a sentinel declare-ok must be
+            // the next method frame, proving the basic.return was buffered too.
+            await DeclareQueueAsync(client, 1, "sentinel");
+
+            await client.SendAsync(MethodFrameOn(1, CommitFrame()));
+            AmqpMethod returned = await client.ReadMethodOnChannelAsync(1, 60, 50);
+            Assert.Equal((short)AmqpConstants.NoRoute, (short)returned.Get("reply-code")!);
+            Assert.Equal("missing", returned.Get("routing-key"));
+
+            (ContentHeader header, byte[] body) = await client.ReadContentOnChannelAsync(1);
+            Assert.Equal(4, header.BodySize);
+            Assert.Equal("lost", Encoding.UTF8.GetString(body));
+
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 21);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Publish_cap_is_10000_uncommitted_messages()
+    {
+        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        try
+        {
+            await OpenChannelAsync(client);
+            await DeclareQueueAsync(client, 1, "q");
+            await client.SendAsync(MethodFrameOn(1, TxSelectFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 11);
+
+            // One concatenated buffer: 10,000 complete publish triples, then the
+            // method frame that would be the 10,001st buffered publish.
+            using var batch = new MemoryStream();
+            for (int i = 0; i < 10_000; i++)
+            {
+                AppendPublish(batch, 1, "", "q", "m");
+            }
+
+            AppendFrame(batch, MethodFrameOn(1, PublishFrame(1, "", "q")));
+            await client.SendAsync(batch.ToArray());
+
+            (ushort code, string text, ushort classId, ushort methodId) =
+                await ReadChannelCloseAsync(client, 1);
+            Assert.Equal(AmqpConstants.PreconditionFailed, code);
+            Assert.Equal(
+                "PRECONDITION_FAILED - transaction has reached the maximum of 10000 uncommitted publishes",
+                text);
+            Assert.Equal((ushort)60, classId);
+            Assert.Equal((ushort)40, methodId);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Commit_with_a_rejected_copy_closes_with_partial_tx_completion()
+    {
+        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        try
+        {
+            await OpenChannelAsync(client);
+            await DeclareQueueAsync(client, 1, "q", new FieldTable([
+                new("x-max-length", FieldValue.From(1L)),
+                new("x-overflow", FieldValue.From("reject-publish")),
+            ]));
+
+            await PublishAsync(client, 1, "", "q", body: "seed");
+            await client.SendAsync(MethodFrameOn(1, TxSelectFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 11);
+
+            await PublishAsync(client, 1, "", "q", body: "extra");
+            await client.SendAsync(MethodFrameOn(1, CommitFrame()));
+
+            (ushort code, string text, ushort classId, ushort methodId) =
+                await ReadChannelCloseAsync(client, 1);
+            Assert.Equal(AmqpConstants.PreconditionFailed, code);
+            Assert.Equal("PRECONDITION_FAILED - partial tx completion", text);
+            Assert.Equal((ushort)90, classId);
+            Assert.Equal((ushort)20, methodId);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Rolled_back_publishes_are_not_counted_as_published()
+    {
+        using var diag = new BrokerDiagnostics("tx-diag");
+        using var meter = new MeterCollector();
+        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(diag);
+        try
+        {
+            await OpenChannelAsync(client);
+            await DeclareQueueAsync(client, 1, "q");
+            await client.SendAsync(MethodFrameOn(1, TxSelectFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 11);
+
+            await PublishAsync(client, 1, "", "q", body: "gone");
+            await client.SendAsync(MethodFrameOn(1, RollbackFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 31);
+
+            await PublishAsync(client, 1, "", "q", body: "kept");
+            await client.SendAsync(MethodFrameOn(1, CommitFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 21);
+
+            MeasurementRecord published = Assert.Single(
+                meter.For("redismq.publishes"),
+                record => record.Tags["broker.instance"] is "tx-diag");
+            Assert.Equal("routed", published.Tags["outcome"]);
+            Assert.Single(
+                meter.For("redismq.publish.size"),
+                record => record.Tags["broker.instance"] is "tx-diag");
         }
         finally
         {
@@ -317,6 +491,19 @@ public sealed class TransactionTests
             properties: new ContentProperties(ContentType: "text/plain")));
         await client.SendAsync(BodyFrameOn(channel, Encoding.UTF8.GetBytes(body)));
     }
+
+    private static void AppendPublish(
+        MemoryStream batch, ushort channel, string exchange, string routingKey, string body)
+    {
+        AppendFrame(batch, MethodFrameOn(channel, PublishFrame(channel, exchange, routingKey)));
+        AppendFrame(batch, ContentHeaderFrameOn(
+            channel,
+            bodySize: Encoding.UTF8.GetByteCount(body),
+            properties: new ContentProperties(ContentType: "text/plain")));
+        AppendFrame(batch, BodyFrameOn(channel, Encoding.UTF8.GetBytes(body)));
+    }
+
+    private static void AppendFrame(MemoryStream batch, byte[] frame) => batch.Write(frame, 0, frame.Length);
 
     /// <summary>Reads the server's channel.close on the given channel (soft error
     /// close: class 20 method 40), returning all four fields.</summary>

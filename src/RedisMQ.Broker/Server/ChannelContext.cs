@@ -419,6 +419,14 @@ public sealed class ChannelContext
     /// the channel in the header phase — the method itself is still "in flight").</summary>
     private ChannelOutcome OnBasicPublish(AmqpMethod method)
     {
+        if (_tx is not null && _tx.Publishes.Count >= MaxTxMessages)
+        {
+            return Soft(
+                method,
+                AmqpConstants.PreconditionFailed,
+                $"PRECONDITION_FAILED - transaction has reached the maximum of {MaxTxMessages} uncommitted publishes");
+        }
+
         _pendingPublish = method;
         _pendingContentPhase = ContentPhase.ExpectHeader;
         if (_confirmMode)
@@ -530,15 +538,21 @@ public sealed class ChannelContext
 
         Activity? activity = _diagnostics.StartPublishActivity(
             _vhost, exchangeName, routingKey, body.Length);
-        _diagnostics.Measure(
-            _diagnostics.PublishSize,
-            body.Length,
-            new TagList { { "vhost", _vhost } });
+        // A transactional publish counts its size at commit, when it is delivered;
+        // a rolled-back batch must not leave a size measurement behind.
+        if (_tx is null)
+        {
+            _diagnostics.Measure(
+                _diagnostics.PublishSize,
+                body.Length,
+                new TagList { { "vhost", _vhost } });
+        }
 
         string outcome = "error";
         ExchangeInfo? resolvedExchange = null;
         bool recorded = false;
         bool handedOff = false;
+        bool buffered = false;
 
         // One count (and one span tag) per dispatch, whatever path it takes.
         void RecordOutcome()
@@ -603,6 +617,24 @@ public sealed class ChannelContext
             IReadOnlyList<string> targets = exchangeName.Length == 0
                 ? (_engine.GetQueue(_vhost, routingKey) is null ? [] : [routingKey])
                 : _engine.RouteTo(exchange, header.Properties, routingKey);
+
+            // Transactional channel: the routing decision is frozen now, the copies land
+            // only when tx.commit arrives. The span and the outcome measurement stay with
+            // the buffered publish so a rollback leaves no trace.
+            if (_tx is not null)
+            {
+                _tx.Publishes.Add(new TxPublish(
+                    header,
+                    body,
+                    targets,
+                    exchangeName,
+                    exchange.Type,
+                    routingKey,
+                    Mandatory: method.Get("mandatory") is true,
+                    Activity: activity));
+                buffered = true;
+                return new ChannelOutcomeSilent();
+            }
 
             ChannelOutcomeBasicReturn? returnFirst = null;
             List<EnqueueReceipt> receipts = [];
@@ -688,8 +720,12 @@ public sealed class ChannelContext
         }
         finally
         {
-            RecordOutcome();
-            if (!handedOff)
+            if (!buffered)
+            {
+                RecordOutcome();
+            }
+
+            if (!handedOff && !buffered)
             {
                 BrokerDiagnostics.StopActivity(
                     activity, outcome, error: outcome is "refused" or "error");
@@ -1793,15 +1829,123 @@ public sealed class ChannelContext
         return RollbackTransaction();
     }
 
+    /// <summary>Applies a committed transaction: every buffered publish is delivered in
+    /// call order (a copy that fails makes the whole commit a partial-completion 406),
+    /// then the buffered settlements are applied. Mandatory-unroutable returns are
+    /// scheduled before tx.commit-ok so the client sees them first.</summary>
     private ChannelOutcome CommitTransaction(AmqpMethod method)
     {
+        TransactionState tx = _tx!;
         _tx = new TransactionState();
+        bool complete = true;
+        List<ChannelOutcomeBasicReturn> returns = [];
+        foreach (TxPublish publish in tx.Publishes)
+        {
+            complete &= DeliverTxPublish(publish, returns);
+        }
+
+        ApplyTxSettlements(tx);
+        if (!complete)
+        {
+            return Soft(
+                method,
+                AmqpConstants.PreconditionFailed,
+                "PRECONDITION_FAILED - partial tx completion");
+        }
+
+        foreach (ChannelOutcomeBasicReturn returned in returns)
+        {
+            ScheduleWriterJob(() => _host.WriteReturnToWireAsync(_channel, returned, default));
+        }
+
         return ChainReply("tx.commit-ok");
+    }
+
+    /// <summary>Delivers one buffered transactional publish: the non-transactional
+    /// post-routing work replayed at commit time, with the publish outcome and span
+    /// owned by this commit (never by the buffer time). Returns false when a copy
+    /// could not land, which turns the commit into a 406.</summary>
+    private bool DeliverTxPublish(TxPublish publish, List<ChannelOutcomeBasicReturn> returns)
+    {
+        string outcome;
+        bool complete = true;
+        if (publish.Targets.Count == 0)
+        {
+            if (publish.Mandatory)
+            {
+                outcome = "mandatory_return";
+                returns.Add(new ChannelOutcomeBasicReturn(
+                    NewMethod("basic.return", basicReturn =>
+                    {
+                        basicReturn.Set("reply-code", (short)AmqpConstants.NoRoute); // NO_ROUTE
+                        basicReturn.Set("reply-text", "NO_ROUTE");
+                        basicReturn.Set("exchange", publish.ExchangeName);
+                        basicReturn.Set("routing-key", publish.RoutingKey);
+                    }),
+                    publish.Header.Properties,
+                    publish.Body));
+            }
+            else
+            {
+                outcome = "unroutable";
+            }
+        }
+        else
+        {
+            bool rejected = false;
+            bool refused = false;
+            foreach (string queue in publish.Targets)
+            {
+                if (_engine.GetQueue(_vhost, queue) is null)
+                {
+                    refused = true;
+                    continue;
+                }
+
+                EnqueueReceipt receipt = _engine.Enqueue(
+                    _vhost, queue, publish.Header.Properties, publish.Body,
+                    publish.ExchangeName, publish.RoutingKey);
+                rejected |= receipt.Rejected;
+                refused |= receipt.EnvelopeId == 0;
+            }
+
+            outcome = rejected ? "rejected" : refused ? "refused" : "routed";
+            complete = !rejected && !refused;
+        }
+
+        TagList tags = new() { { "vhost", _vhost }, { "outcome", outcome } };
+        if (publish.ExchangeName.Length > 0)
+        {
+            tags.Add("exchange", publish.ExchangeName);
+        }
+
+        tags.Add("exchange_type", publish.ExchangeType);
+        _diagnostics.Count(_diagnostics.Publishes, tags);
+        _diagnostics.Measure(
+            _diagnostics.PublishSize,
+            publish.Body.Length,
+            new TagList { { "vhost", _vhost } });
+        publish.Activity?.SetTag("redismq.publish.outcome", outcome);
+        BrokerDiagnostics.StopActivity(
+            publish.Activity, outcome, error: outcome is "refused" or "rejected" or "error");
+        return complete;
+    }
+
+    /// <summary>Task 3 fills this in; a transaction with no settlements is the common
+    /// case.</summary>
+    private void ApplyTxSettlements(TransactionState tx)
+    {
     }
 
     private ChannelOutcome RollbackTransaction()
     {
+        TransactionState tx = _tx!;
         _tx = new TransactionState();
+        foreach (TxPublish publish in tx.Publishes)
+        {
+            BrokerDiagnostics.StopActivity(publish.Activity, "abandoned");
+        }
+
         return ChainReply("tx.rollback-ok");
     }
 
@@ -1837,6 +1981,7 @@ public sealed class ChannelContext
 
         List<(string Queue, string Tag)> consumers;
         List<Unacked> plan;
+        TransactionState? tx;
         lock (_deliveryLock)
         {
             // Double-check under the lock: a concurrent teardown may have won the race
@@ -1853,6 +1998,18 @@ public sealed class ChannelContext
             // decrement the gauge a second time.
             _unacked.Clear();
             _outstandingBytes = 0;
+            // The uncommitted transaction dies with the channel; its publish spans are
+            // stopped below, once the lock is released.
+            tx = _tx;
+            _tx = null;
+        }
+
+        if (tx is not null)
+        {
+            foreach (TxPublish publish in tx.Publishes)
+            {
+                BrokerDiagnostics.StopActivity(publish.Activity, "abandoned");
+            }
         }
 
         foreach (Unacked entry in plan)
@@ -2052,6 +2209,7 @@ public sealed class ChannelContext
         byte[] Body,
         IReadOnlyList<string> Targets,
         string ExchangeName,
+        string ExchangeType,
         string RoutingKey,
         bool Mandatory,
         Activity? Activity);
