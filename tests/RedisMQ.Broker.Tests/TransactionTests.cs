@@ -40,17 +40,25 @@ public sealed class TransactionTests
     [Fact]
     public async Task Select_replies_and_is_idempotent()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer();
         try
         {
             await OpenChannelAsync(client);
+            await DeclareQueueAsync(client, 1, "q");
 
             await client.SendAsync(MethodFrameOn(1, TxSelectFrame()));
             _ = await client.ReadMethodOnChannelAsync(1, 90, 11);
 
-            // RabbitMQ's second tx.select clause answers select-ok with the buffer intact.
+            // A second tx.select keeps the transaction (and anything buffered in it).
+            await PublishAsync(client, 1, "", "q", body: "one");
             await client.SendAsync(MethodFrameOn(1, TxSelectFrame()));
             _ = await client.ReadMethodOnChannelAsync(1, 90, 11);
+
+            await client.SendAsync(MethodFrameOn(1, CommitFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 21);
+            Assert.Equal(
+                ["one"],
+                engine.PeekQueue("q").Select(message => Encoding.UTF8.GetString(message.Body)));
         }
         finally
         {
@@ -162,9 +170,7 @@ public sealed class TransactionTests
             _ = await client.ReadMethodOnChannelAsync(1, 90, 21);
             Assert.Equal(
                 ["one", "two"],
-                engine.PeekQueue("q").Select(message => Encoding.UTF8.GetString(message.Body)));
-
-            await PublishAsync(client, 1, "", "q", body: "three");
+                engine.PeekQueue("q").Select(message => Encoding.UTF8.GetString(message.Body)));            await PublishAsync(client, 1, "", "q", body: "three");
             await client.SendAsync(MethodFrameOn(1, RollbackFrame()));
             _ = await client.ReadMethodOnChannelAsync(1, 90, 31);
             Assert.Equal(
@@ -280,6 +286,53 @@ public sealed class TransactionTests
     }
 
     [Fact]
+    public async Task Partial_commit_keeps_copies_before_and_after_the_failure()
+    {
+        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer();
+        try
+        {
+            await OpenChannelAsync(client);
+            await DeclareExchangeAsync(client, 1, "fan", "fanout");
+            await DeclareQueueAsync(client, 1, "q-before");
+            await DeclareQueueAsync(client, 1, "q-full", new FieldTable([
+                new("x-max-length", FieldValue.From(1L)),
+                new("x-overflow", FieldValue.From("reject-publish")),
+            ]));
+            await DeclareQueueAsync(client, 1, "q-after");
+            await BindQueueAsync(client, 1, "q-before", "fan");
+            await BindQueueAsync(client, 1, "q-full", "fan");
+            await BindQueueAsync(client, 1, "q-after", "fan");
+
+            // Fill the middle queue so only its copy is refused at commit.
+            await PublishAsync(client, 1, "", "q-full", body: "seed");
+            await client.SendAsync(MethodFrameOn(1, TxSelectFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 11);
+
+            await PublishAsync(client, 1, "fan", "", body: "m");
+            await client.SendAsync(MethodFrameOn(1, CommitFrame()));
+            (ushort code, string text, _, _) = await ReadChannelCloseAsync(client, 1);
+            Assert.Equal(AmqpConstants.PreconditionFailed, code);
+            Assert.Equal("PRECONDITION_FAILED - partial tx completion", text);
+
+            // A failing copy must not stop the rest of the batch: the target before it
+            // and the target after it both landed.
+            Assert.Equal(
+                ["m"],
+                engine.PeekQueue("q-before").Select(message => Encoding.UTF8.GetString(message.Body)));
+            Assert.Equal(
+                ["m"],
+                engine.PeekQueue("q-after").Select(message => Encoding.UTF8.GetString(message.Body)));
+            Assert.Equal(
+                ["seed"],
+                engine.PeekQueue("q-full").Select(message => Encoding.UTF8.GetString(message.Body)));
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
     public async Task Rolled_back_publishes_are_not_counted_as_published()
     {
         using var diag = new BrokerDiagnostics("tx-diag");
@@ -351,6 +404,14 @@ public sealed class TransactionTests
                 record => record.Tags["broker.instance"] is "tx-settle");
 
             await AssertGetEmptyAsync(client, 1, "q");
+
+            // The commit removed the ledger entry: closing the channel must not
+            // resurrect the settled message.
+            await client.SendAsync(MethodFrameOn(1, ChannelCloseFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 20, 41);
+            await client.SendAsync(MethodFrameOn(2, ChannelOpenFrame()));
+            _ = await client.ReadMethodOnChannelAsync(2, 20, 11);
+            await AssertGetEmptyAsync(client, 2, "q");
         }
         finally
         {
@@ -361,7 +422,9 @@ public sealed class TransactionTests
     [Fact]
     public async Task Rollback_restores_the_delivery_to_the_unacked_set()
     {
-        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer();
+        using var diag = new BrokerDiagnostics("tx-rollback");
+        using var meter = new MeterCollector();
+        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(diag);
         try
         {
             await OpenChannelAsync(client);
@@ -376,14 +439,21 @@ public sealed class TransactionTests
             await client.SendAsync(MethodFrameOn(1, RollbackFrame()));
             _ = await client.ReadMethodOnChannelAsync(1, 90, 31);
 
-            // The buffered ack never touched the ledger, so recover can requeue it.
-            await client.SendAsync(MethodFrameOn(1, RecoverFrame()));
-            _ = await client.ReadMethodOnChannelAsync(1, 60, 111);
-            await WaitUntilAsync(() => engine.PeekQueue("q").Count == 1, "the rolled-back ack was not requeued");
+            // Rollback released the claim: the same tag is settleable again, and the
+            // re-ack is buffered into the fresh transaction (no close, no metric yet).
+            await client.SendAsync(MethodFrameOn(1, AckFrame(1)));
+            await DeclareQueueAsync(client, 1, "sentinel");
+            Assert.DoesNotContain(
+                meter.For("redismq.settlements"),
+                record => record.Tags["broker.instance"] is "tx-rollback");
 
-            (AmqpMethod getOk, _, byte[] body) = await BasicGetAsync(client, 1, "q");
-            Assert.Equal(true, getOk.Get("redelivered"));
-            Assert.Equal("m", Encoding.UTF8.GetString(body));
+            await client.SendAsync(MethodFrameOn(1, CommitFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 21);
+            Assert.Single(
+                meter.For("redismq.settlements"),
+                record => record.Tags["broker.instance"] is "tx-rollback");
+
+            await AssertGetEmptyAsync(client, 1, "q");
         }
         finally
         {
@@ -489,7 +559,9 @@ public sealed class TransactionTests
     [Fact]
     public async Task Recover_in_tx_mode_clears_the_ack_buffer()
     {
-        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer();
+        using var diag = new BrokerDiagnostics("tx-recover");
+        using var meter = new MeterCollector();
+        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer(diag);
         try
         {
             await OpenChannelAsync(client);
@@ -509,6 +581,12 @@ public sealed class TransactionTests
 
             await client.SendAsync(MethodFrameOn(1, CommitFrame()));
             _ = await client.ReadMethodOnChannelAsync(1, 90, 21);
+
+            // A stale ack applied at commit would count a second settlement (and, on
+            // the Redis mirror, settle the requeued envelope id).
+            Assert.DoesNotContain(
+                meter.For("redismq.settlements"),
+                record => record.Tags["broker.instance"] is "tx-recover");
 
             (AmqpMethod getOk, _, byte[] body) = await BasicGetAsync(client, 1, "q");
             Assert.Equal(true, getOk.Get("redelivered"));
@@ -629,6 +707,33 @@ public sealed class TransactionTests
         return method;
     }
 
+    private static AmqpMethod ExchangeDeclareFrame(string exchange, string type)
+    {
+        AmqpMethod method = NewMethod("exchange.declare");
+        method.Set("ticket", (short)0);
+        method.Set("exchange", exchange);
+        method.Set("type", type);
+        method.Set("passive", false);
+        method.Set("durable", false);
+        method.Set("auto-delete", false);
+        method.Set("internal", false);
+        method.Set("nowait", false);
+        method.Set("arguments", new FieldTable());
+        return method;
+    }
+
+    private static AmqpMethod QueueBindFrame(string queue, string exchange, string routingKey)
+    {
+        AmqpMethod method = NewMethod("queue.bind");
+        method.Set("ticket", (short)0);
+        method.Set("queue", queue);
+        method.Set("exchange", exchange);
+        method.Set("routing-key", routingKey);
+        method.Set("nowait", false);
+        method.Set("arguments", new FieldTable());
+        return method;
+    }
+
     private static AmqpMethod PublishFrame(
         ushort channel,
         string exchange,
@@ -724,6 +829,18 @@ public sealed class TransactionTests
     {
         await client.SendAsync(MethodFrameOn(channel, QueueDeclareFrame(channel, queue, arguments: arguments)));
         _ = await client.ReadMethodOnChannelAsync(channel, 50, 11);
+    }
+
+    private static async Task DeclareExchangeAsync(WireClient client, ushort channel, string exchange, string type)
+    {
+        await client.SendAsync(MethodFrameOn(channel, ExchangeDeclareFrame(exchange, type)));
+        _ = await client.ReadMethodOnChannelAsync(channel, 40, 11);
+    }
+
+    private static async Task BindQueueAsync(WireClient client, ushort channel, string queue, string exchange)
+    {
+        await client.SendAsync(MethodFrameOn(channel, QueueBindFrame(queue, exchange, routingKey: string.Empty)));
+        _ = await client.ReadMethodOnChannelAsync(channel, 50, 21);
     }
 
     private static async Task PublishAsync(

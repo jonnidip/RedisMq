@@ -320,7 +320,9 @@ earlier copies have landed. Buffered acks never leave the unacked ledger, so rol
 Diagnostics follow the commit, not the buffer: `redismq.publishes`,
 `redismq.publish.size` and the `amqp.publish` span belong to the commit (a rolled-back
 batch produces no publish metric and its spans end `abandoned`), and
-`redismq.settlements` is counted only when a settlement is applied. See
+`redismq.settlements` is counted only when a settlement is applied. A transactional
+publish refused before it can be buffered (`immediate=true`, write permission, unknown
+exchange) is counted at publish time, like any other immediate refusal. See
 [PROTOCOL.md](PROTOCOL.md#transactions) for the wire-level rules and deviations.
 
 ### `IChannelDeliveryHost`

@@ -168,20 +168,26 @@ While transactional:
 - `basic.ack`, `basic.reject` and `basic.nack` claim their delivery tags but do not
   settle them: the ledger entry stays, no engine call, gauge change, nudge or
   settlement metric happens. A second settlement of the same tag inside one
-  transaction is the usual soft 406 `unknown delivery tag N`. The tag becomes
-  settleable again after `tx.rollback` or after `basic.recover`.
+  transaction is the usual soft 406 `unknown delivery tag N`. `tx.rollback` releases
+  the claims so the tag can be settled again; `basic.recover` instead retires the
+  ledger and requeues the delivery, so its old tag is gone (the redelivered message
+  gets a new one).
 - `tx.rollback` discards the buffered publishes (their spans end `abandoned`) and
   releases the claimed tags, then answers `tx.rollback-ok`. The channel stays
   transactional with a fresh buffer.
 - `tx.commit` delivers the buffered publishes in publish order, then applies the
   buffered settlements in call order, then answers `tx.commit-ok`. A
   mandatory-unroutable publish's `basic.return` is written before `tx.commit-ok`.
-  Publish outcomes, body-size measurements and settlement metrics are counted at
-  commit, not at buffer time. The channel stays transactional with a fresh buffer.
+  Buffered work is measured when it is applied: publish outcomes, body-size
+  measurements and settlement metrics are counted at commit, and a rolled-back batch
+  leaves none behind. (A transactional publish that is refused before it can be
+  buffered — `immediate=true`, write permission, unknown exchange — is counted at
+  publish time instead.) The channel stays transactional with a fresh buffer.
 
 If any copy of a commit fails (engine refusal, `x-overflow=reject-publish`, or a target
 queue that disappeared), the commit is a soft 406 `partial tx completion` (class 90,
 method 20); copies delivered before the failure stay delivered, exactly like RabbitMQ.
+The remaining copies in the batch are still attempted.
 Closing the channel with buffered publishes discards them; its unacked ledger — including
 any delivery whose ack was buffered — is requeued as usual, so an uncommitted ack can
 never lose a message.
