@@ -1646,11 +1646,6 @@ public sealed class ChannelContext
                         settled.Add(value);
                     }
                 }
-
-                foreach (Unacked entry in settled)
-                {
-                    _unacked.Remove(entry.Tag);
-                }
             }
             else
             {
@@ -1662,8 +1657,43 @@ public sealed class ChannelContext
                         $"PRECONDITION_FAILED - unknown delivery tag {tag}");
                 }
 
-                _unacked.Remove(tag);
                 settled.Add(entry);
+            }
+
+            // A transactional channel claims the tags now and settles them only at
+            // commit: the ledger entries stay put (so teardown still requeues them and
+            // rollback can release the claim), and no engine call, gauge change, nudge
+            // or settlement metric happens here.
+            if (_tx is not null)
+            {
+                List<Unacked> claimed = [];
+                foreach (Unacked entry in settled)
+                {
+                    if (_tx.ClaimedTags.Add(entry.Tag))
+                    {
+                        claimed.Add(entry);
+                    }
+                }
+
+                if (!multiple && claimed.Count == 0)
+                {
+                    return Soft(
+                        method,
+                        AmqpConstants.PreconditionFailed,
+                        $"PRECONDITION_FAILED - unknown delivery tag {tag}");
+                }
+
+                if (claimed.Count > 0)
+                {
+                    _tx.SettleBatches.Add([.. claimed.Select(entry => new TxSettle(entry, action, wireMethod))]);
+                }
+
+                return new ChannelOutcomeSilent();
+            }
+
+            foreach (Unacked entry in settled)
+            {
+                _unacked.Remove(entry.Tag);
             }
 
             foreach (Unacked entry in settled)
@@ -1672,6 +1702,16 @@ public sealed class ChannelContext
             }
         }
 
+        ApplySettles(settled, action, wireMethod);
+        return new ChannelOutcomeSilent();
+    }
+
+    /// <summary>The committed settlement work: sort by tag, run the engine verb, wake
+    /// this channel's queues, then count the settlement and drop the unacked gauge once
+    /// per entry. Callers have already removed the entries from the ledger.</summary>
+    private void ApplySettles(IReadOnlyList<Unacked> entries, SettleAction action, string wireMethod)
+    {
+        List<Unacked> settled = [.. entries];
         // Requeues land tail-first in tag order. Every branch also tells the engine
         // so the durable mirror can settle the matching stream entries.
         settled.Sort((left, right) => left.Tag.CompareTo(right.Tag));
@@ -1720,8 +1760,6 @@ public sealed class ChannelContext
                 });
             _runtime.DeliverySettled(_vhost, entry.Queue);
         }
-
-        return new ChannelOutcomeSilent();
     }
 
     /// <summary>recover(requeue=true) requeues THIS channel's whole unacked set,
@@ -1747,6 +1785,11 @@ public sealed class ChannelContext
             plan.Sort(static (left, right) => left.Tag.CompareTo(right.Tag));
             _unacked.Clear();
             _outstandingBytes = 0;
+            // recover settles the whole ledger itself: any ack/nack buffered by an
+            // open transaction refers to tags that no longer exist and must not be
+            // applied (and settle the same message twice) at commit.
+            _tx?.SettleBatches.Clear();
+            _tx?.ClaimedTags.Clear();
         }
 
         // recover settles this channel's whole ledger without one of the three settle
@@ -1931,10 +1974,30 @@ public sealed class ChannelContext
         return complete;
     }
 
-    /// <summary>Task 3 fills this in; a transaction with no settlements is the common
-    /// case.</summary>
+    /// <summary>Applies the committed settlement batches in call order. Their ledger
+    /// entries were never removed while buffered, so removal, the unacked-byte total,
+    /// the engine call and the settlement metric all happen now.</summary>
     private void ApplyTxSettlements(TransactionState tx)
     {
+        foreach (List<TxSettle> batch in tx.SettleBatches)
+        {
+            if (batch.Count == 0)
+            {
+                continue;
+            }
+
+            List<Unacked> entries = [.. batch.Select(item => item.Entry)];
+            lock (_deliveryLock)
+            {
+                foreach (Unacked entry in entries)
+                {
+                    _unacked.Remove(entry.Tag);
+                    _outstandingBytes -= entry.Message.Body.LongLength;
+                }
+            }
+
+            ApplySettles(entries, batch[0].Action, batch[0].WireMethod);
+        }
     }
 
     private ChannelOutcome RollbackTransaction()

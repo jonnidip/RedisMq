@@ -314,6 +314,213 @@ public sealed class TransactionTests
         }
     }
 
+    // ---------- buffered settlements: commit, rollback, recover ----------
+
+    [Fact]
+    public async Task Ack_is_buffered_until_commit()
+    {
+        using var diag = new BrokerDiagnostics("tx-settle");
+        using var meter = new MeterCollector();
+        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(diag);
+        try
+        {
+            await OpenChannelAsync(client);
+            await DeclareQueueAsync(client, 1, "q");
+            await PublishAsync(client, 1, "", "q", body: "m");
+
+            (AmqpMethod getOk, _, byte[] body) = await BasicGetAsync(client, 1, "q");
+            Assert.Equal(1L, getOk.Get("delivery-tag"));
+            Assert.Equal("m", Encoding.UTF8.GetString(body));
+
+            await client.SendAsync(MethodFrameOn(1, TxSelectFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 11);
+
+            await client.SendAsync(MethodFrameOn(1, AckFrame(1)));
+
+            // The ack leaves nothing on the wire and, crucially, no settlement metric.
+            _ = await Assert.ThrowsAsync<TimeoutException>(
+                () => client.ReadMethodOnChannelAsync(1, timeoutMs: 200));
+            Assert.DoesNotContain(
+                meter.For("redismq.settlements"),
+                record => record.Tags["broker.instance"] is "tx-settle");
+
+            await client.SendAsync(MethodFrameOn(1, CommitFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 21);
+            Assert.Single(
+                meter.For("redismq.settlements"),
+                record => record.Tags["broker.instance"] is "tx-settle");
+
+            await AssertGetEmptyAsync(client, 1, "q");
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Rollback_restores_the_delivery_to_the_unacked_set()
+    {
+        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer();
+        try
+        {
+            await OpenChannelAsync(client);
+            await DeclareQueueAsync(client, 1, "q");
+            await PublishAsync(client, 1, "", "q", body: "m");
+            _ = await BasicGetAsync(client, 1, "q");
+
+            await client.SendAsync(MethodFrameOn(1, TxSelectFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 11);
+            await client.SendAsync(MethodFrameOn(1, AckFrame(1)));
+
+            await client.SendAsync(MethodFrameOn(1, RollbackFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 31);
+
+            // The buffered ack never touched the ledger, so recover can requeue it.
+            await client.SendAsync(MethodFrameOn(1, RecoverFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 60, 111);
+            await WaitUntilAsync(() => engine.PeekQueue("q").Count == 1, "the rolled-back ack was not requeued");
+
+            (AmqpMethod getOk, _, byte[] body) = await BasicGetAsync(client, 1, "q");
+            Assert.Equal(true, getOk.Get("redelivered"));
+            Assert.Equal("m", Encoding.UTF8.GetString(body));
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Ack_of_the_same_tag_twice_in_one_transaction_is_refused()
+    {
+        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        try
+        {
+            await OpenChannelAsync(client);
+            await DeclareQueueAsync(client, 1, "q");
+            await PublishAsync(client, 1, "", "q", body: "m");
+            _ = await BasicGetAsync(client, 1, "q");
+
+            await client.SendAsync(MethodFrameOn(1, TxSelectFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 11);
+            await client.SendAsync(MethodFrameOn(1, AckFrame(1)));
+            await client.SendAsync(MethodFrameOn(1, AckFrame(1)));
+
+            (ushort code, string text, ushort classId, ushort methodId) =
+                await ReadChannelCloseAsync(client, 1);
+            Assert.Equal(AmqpConstants.PreconditionFailed, code);
+            Assert.Equal("PRECONDITION_FAILED - unknown delivery tag 1", text);
+            Assert.Equal((ushort)60, classId);
+            Assert.Equal((ushort)80, methodId);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Nack_requeues_only_at_commit()
+    {
+        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        try
+        {
+            await OpenChannelAsync(client);
+            await DeclareQueueAsync(client, 1, "q");
+            await PublishAsync(client, 1, "", "q", body: "m");
+            _ = await BasicGetAsync(client, 1, "q");
+
+            await client.SendAsync(MethodFrameOn(1, TxSelectFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 11);
+            await client.SendAsync(MethodFrameOn(1, NackFrame(1, requeue: true)));
+
+            // The message is still held: requeue waits for the commit.
+            await AssertGetEmptyAsync(client, 1, "q");
+
+            await client.SendAsync(MethodFrameOn(1, CommitFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 21);
+
+            (AmqpMethod getOk, _, byte[] body) = await BasicGetAsync(client, 1, "q");
+            Assert.Equal(true, getOk.Get("redelivered"));
+            Assert.Equal("m", Encoding.UTF8.GetString(body));
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Channel_close_requeues_an_uncommitted_ack()
+    {
+        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer();
+        try
+        {
+            await OpenChannelAsync(client);
+            await DeclareQueueAsync(client, 1, "q");
+            await PublishAsync(client, 1, "", "q", body: "m");
+            _ = await BasicGetAsync(client, 1, "q");
+
+            await client.SendAsync(MethodFrameOn(1, TxSelectFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 11);
+            await client.SendAsync(MethodFrameOn(1, AckFrame(1)));
+
+            // The uncommitted ack never removed the ledger entry, so teardown
+            // requeues it like any other unacked delivery.
+            await client.SendAsync(MethodFrameOn(1, ChannelCloseFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 20, 41);
+            await WaitUntilAsync(() => engine.PeekQueue("q").Count == 1, "channel teardown did not requeue the unacked delivery");
+
+            await client.SendAsync(MethodFrameOn(2, ChannelOpenFrame()));
+            _ = await client.ReadMethodOnChannelAsync(2, 20, 11);
+
+            (AmqpMethod getOk, _, byte[] body) = await BasicGetAsync(client, 2, "q");
+            Assert.Equal(true, getOk.Get("redelivered"));
+            Assert.Equal("m", Encoding.UTF8.GetString(body));
+            Assert.Empty(engine.PeekQueue("q"));
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Recover_in_tx_mode_clears_the_ack_buffer()
+    {
+        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer();
+        try
+        {
+            await OpenChannelAsync(client);
+            await DeclareQueueAsync(client, 1, "q");
+            await PublishAsync(client, 1, "", "q", body: "m");
+            _ = await BasicGetAsync(client, 1, "q");
+
+            await client.SendAsync(MethodFrameOn(1, TxSelectFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 11);
+            await client.SendAsync(MethodFrameOn(1, AckFrame(1)));
+
+            // recover settles the ledger itself; the buffered ack must not survive
+            // and settle the same message a second time at commit.
+            await client.SendAsync(MethodFrameOn(1, RecoverFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 60, 111);
+            await WaitUntilAsync(() => engine.PeekQueue("q").Count == 1, "recover did not requeue the delivery");
+
+            await client.SendAsync(MethodFrameOn(1, CommitFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 21);
+
+            (AmqpMethod getOk, _, byte[] body) = await BasicGetAsync(client, 1, "q");
+            Assert.Equal(true, getOk.Get("redelivered"));
+            Assert.Equal("m", Encoding.UTF8.GetString(body));
+            Assert.Empty(engine.PeekQueue("q"));
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
     // ---------- harness (the per-file M0 pattern mirrors PublishTests) ----------
 
     private static BrokerServerOptions NewOptions() => new()
@@ -438,6 +645,49 @@ public sealed class TransactionTests
         return method;
     }
 
+    private static AmqpMethod GetFrame(ushort channel, string queue, bool noAck = false)
+    {
+        AmqpMethod method = NewMethod("basic.get");
+        method.Set("ticket", (short)0);
+        method.Set("queue", queue);
+        method.Set("no-ack", noAck);
+        return method;
+    }
+
+    private static AmqpMethod AckFrame(long deliveryTag, bool multiple = false)
+    {
+        AmqpMethod method = NewMethod("basic.ack");
+        method.Set("delivery-tag", deliveryTag);
+        method.Set("multiple", multiple);
+        return method;
+    }
+
+    private static AmqpMethod NackFrame(long deliveryTag, bool requeue)
+    {
+        AmqpMethod method = NewMethod("basic.nack");
+        method.Set("delivery-tag", deliveryTag);
+        method.Set("multiple", false);
+        method.Set("requeue", requeue);
+        return method;
+    }
+
+    private static AmqpMethod RecoverFrame()
+    {
+        AmqpMethod method = NewMethod("basic.recover");
+        method.Set("requeue", true);
+        return method;
+    }
+
+    private static AmqpMethod ChannelCloseFrame()
+    {
+        AmqpMethod method = NewMethod("channel.close");
+        method.Set("reply-code", (short)200);
+        method.Set("reply-text", "");
+        method.Set("class-id", (short)0);
+        method.Set("method-id", (short)0);
+        return method;
+    }
+
     private static AmqpMethod NewMethod(string name) => MethodRegistry.TryGetByName(name, out var schema)
         ? new AmqpMethod(schema!)
         : throw new InvalidOperationException($"Registry is missing {name} (Task 3 guarantee)");
@@ -504,6 +754,39 @@ public sealed class TransactionTests
     }
 
     private static void AppendFrame(MemoryStream batch, byte[] frame) => batch.Write(frame, 0, frame.Length);
+
+    private static async Task<(AmqpMethod GetOk, ContentHeader Header, byte[] Body)> BasicGetAsync(
+        WireClient client, ushort channel, string queue)
+    {
+        await client.SendAsync(MethodFrameOn(channel, GetFrame(channel, queue)));
+        AmqpMethod getOk = await client.ReadMethodOnChannelAsync(channel, 60, 71);
+        (ContentHeader header, byte[] body) = await client.ReadContentOnChannelAsync(channel);
+        return (getOk, header, body);
+    }
+
+    private static async Task AssertGetEmptyAsync(WireClient client, ushort channel, string queue)
+    {
+        await client.SendAsync(MethodFrameOn(channel, GetFrame(channel, queue)));
+        AmqpMethod empty = await client.ReadMethodOnChannelAsync(channel, 60, 72);
+        Assert.Equal(string.Empty, empty.Get("cluster-id"));
+    }
+
+    /// <summary>Polls a background condition the writer chain may complete just after
+    /// the frame the test already read (teardown requeue, recover requeue).</summary>
+    private static async Task WaitUntilAsync(Func<bool> condition, string message)
+    {
+        for (int attempt = 0; attempt < 200; attempt++)
+        {
+            if (condition())
+            {
+                return;
+            }
+
+            await Task.Delay(5);
+        }
+
+        throw new TimeoutException(message);
+    }
 
     /// <summary>Reads the server's channel.close on the given channel (soft error
     /// close: class 20 method 40), returning all four fields.</summary>
