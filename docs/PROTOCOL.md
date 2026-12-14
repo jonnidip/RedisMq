@@ -115,6 +115,12 @@ Only these class/method pairs are implemented. Everything else on a channel → 
 | 60 | basic.nack | (60,120) | C→S / S→C | No | Client: settle. Server: publisher confirm nack |
 | 85 | confirm.select | (85,10) | C→S | No | Enables publisher confirms; confirm.select-ok |
 | 85 | confirm.select-ok | (85,11) | S→C | No | Reply |
+| 90 | tx.select | (90,10) | C→S | No | Enter transactional mode; select-ok (idempotent) |
+| 90 | tx.select-ok | (90,11) | S→C | No | Reply |
+| 90 | tx.commit | (90,20) | C→S | No | Deliver buffered publishes and settlements; commit-ok |
+| 90 | tx.commit-ok | (90,21) | S→C | No | Reply |
+| 90 | tx.rollback | (90,30) | C→S | No | Discard buffered work; rollback-ok |
+| 90 | tx.rollback-ok | (90,31) | S→C | No | Reply |
 
 Connection-class methods implemented: start-ok (10,11), tune-ok (10,31), open (10,40),
 close (10,50), close-ok (10,51), blocked (10,60 — no-op), unblocked (10,61 — no-op).
@@ -138,6 +144,53 @@ The confirm sequence is per channel and monotonic. Confirms are never batched wi
 `multiple=true`. A full `ConfirmQueueCapacity` blocks the publishing connection until a
 slot drains; it never drops a publish or invents an answer. A confirm for a channel
 number that has since been closed and reused is discarded.
+
+## Transactions
+
+`tx.select` switches the channel to transactional mode and answers `tx.select-ok`.
+Selecting twice is idempotent (`select-ok`, buffer preserved). A channel is either
+transactional or in confirm mode, never both:
+
+- `tx.select` on a confirm-mode channel → soft 406
+  `cannot switch from confirm to tx mode` (class 90, method 10).
+- `confirm.select` on a transactional channel → soft 406
+  `cannot switch from tx to confirm mode` (class 85, method 10).
+- `tx.commit`/`tx.rollback` on a channel that never selected tx mode → soft 406
+  `channel is not transactional` (class 90, method 20/30).
+
+While transactional:
+
+- A completed `basic.publish` is routed immediately but its copies are buffered; no
+  queue receives them until commit. At most 10,000 publishes may be buffered — the
+  10,001st `basic.publish` is a soft 406
+  `transaction has reached the maximum of 10000 uncommitted publishes` (class 60,
+  method 40).
+- `basic.ack`, `basic.reject` and `basic.nack` claim their delivery tags but do not
+  settle them: the ledger entry stays, no engine call, gauge change, nudge or
+  settlement metric happens. A second settlement of the same tag inside one
+  transaction is the usual soft 406 `unknown delivery tag N`. `tx.rollback` releases
+  the claims so the tag can be settled again; `basic.recover` instead retires the
+  ledger and requeues the delivery, so its old tag is gone (the redelivered message
+  gets a new one).
+- `tx.rollback` discards the buffered publishes (their spans end `abandoned`) and
+  releases the claimed tags, then answers `tx.rollback-ok`. The channel stays
+  transactional with a fresh buffer.
+- `tx.commit` delivers the buffered publishes in publish order, then applies the
+  buffered settlements in call order, then answers `tx.commit-ok`. A
+  mandatory-unroutable publish's `basic.return` is written before `tx.commit-ok`.
+  Buffered work is measured when it is applied: publish outcomes, body-size
+  measurements and settlement metrics are counted at commit, and a rolled-back batch
+  leaves none behind. (A transactional publish that is refused before it can be
+  buffered — `immediate=true`, write permission, unknown exchange — is counted at
+  publish time instead.) The channel stays transactional with a fresh buffer.
+
+If any copy of a commit fails (engine refusal, `x-overflow=reject-publish`, or a target
+queue that disappeared), the commit is a soft 406 `partial tx completion` (class 90,
+method 20); copies delivered before the failure stay delivered, exactly like RabbitMQ.
+The remaining copies in the batch are still attempted.
+Closing the channel with buffered publishes discards them; its unacked ledger — including
+any delivery whose ack was buffered — is requeued as usual, so an uncommitted ack can
+never lose a message.
 
 ## Queue arguments
 
@@ -301,3 +354,6 @@ A dead-letter copy is produced when a message is rejected without requeue, excee
 | Requeue placement | queue tail with redelivered=true | RabbitMQ distinguishes placements | Documented simplification |
 | x-death on same (queue, reason) | dropped (loop guard) | increments `count` | Documented limitation |
 | Unacked replay after crash | ready with `Redelivered=false` | consumer-group dependent | Documented limitation |
+| tx.commit durability | commit-ok after engine acceptance; Redis mirror durability not awaited | same-class behavior as non-confirm publishes | Documented deviation |
+| Partial tx completion returns | mandatory returns in a partially failing batch are not written (channel is closing) | some returns may already be on the wire | Documented deviation |
+| Recover inside a transaction | clears the buffered ack/nack set | leaves the tx buffer intact | Documented deviation (prevents double-settle) |

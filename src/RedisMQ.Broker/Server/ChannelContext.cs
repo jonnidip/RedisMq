@@ -197,6 +197,11 @@ public sealed class ChannelContext
     private bool _confirmMode; // publisher confirms enabled via confirm.select
     private long _confirmSequence; // monotonic confirm sequence, ascends 1, 2, 3 per channel
     private long? _pendingConfirmSequence; // sequence assigned to the in-flight publish
+    private TransactionState? _tx; // non-null = tx.select active on this channel
+
+    /// <summary>RabbitMQ caps one transaction at 10000 buffered publishes; the 10001st
+    /// basic.publish is refused with the pinned 406.</summary>
+    private const int MaxTxMessages = 10_000;
     private bool _flowActive = true; // channel.flow active state; false pauses delivery
 
     // Task 7 — the per-channel serialized writer chain: consumer-path replies and
@@ -387,6 +392,9 @@ public sealed class ChannelContext
             (60, 120) => OnBasicNack(method), // (60,100) is recover-async: outside the M0 set
             (60, 110) => OnBasicRecover(method),
             (85, 10) => OnConfirmSelect(method), // confirm.select: enable publisher confirms
+            (90, 10) => OnTxSelect(method), // tx.select: transactional channel mode
+            (90, 20) => OnTxCommit(method),
+            (90, 30) => OnTxRollback(method),
             _ => new ChannelOutcomeHardError(
                 AmqpConstants.NotImplemented,
                 $"NOT_IMPLEMENTED - {method.Schema.Name} ({classId},{methodId}) is not part of the M0 channel method set",
@@ -411,6 +419,14 @@ public sealed class ChannelContext
     /// the channel in the header phase — the method itself is still "in flight").</summary>
     private ChannelOutcome OnBasicPublish(AmqpMethod method)
     {
+        if (_tx is not null && _tx.Publishes.Count >= MaxTxMessages)
+        {
+            return Soft(
+                method,
+                AmqpConstants.PreconditionFailed,
+                $"PRECONDITION_FAILED - transaction has reached the maximum of {MaxTxMessages} uncommitted publishes");
+        }
+
         _pendingPublish = method;
         _pendingContentPhase = ContentPhase.ExpectHeader;
         if (_confirmMode)
@@ -522,15 +538,21 @@ public sealed class ChannelContext
 
         Activity? activity = _diagnostics.StartPublishActivity(
             _vhost, exchangeName, routingKey, body.Length);
-        _diagnostics.Measure(
-            _diagnostics.PublishSize,
-            body.Length,
-            new TagList { { "vhost", _vhost } });
+        // A transactional publish counts its size at commit, when it is delivered;
+        // a rolled-back batch must not leave a size measurement behind.
+        if (_tx is null)
+        {
+            _diagnostics.Measure(
+                _diagnostics.PublishSize,
+                body.Length,
+                new TagList { { "vhost", _vhost } });
+        }
 
         string outcome = "error";
         ExchangeInfo? resolvedExchange = null;
         bool recorded = false;
         bool handedOff = false;
+        bool buffered = false;
 
         // One count (and one span tag) per dispatch, whatever path it takes.
         void RecordOutcome()
@@ -595,6 +617,24 @@ public sealed class ChannelContext
             IReadOnlyList<string> targets = exchangeName.Length == 0
                 ? (_engine.GetQueue(_vhost, routingKey) is null ? [] : [routingKey])
                 : _engine.RouteTo(exchange, header.Properties, routingKey);
+
+            // Transactional channel: the routing decision is frozen now, the copies land
+            // only when tx.commit arrives. The span and the outcome measurement stay with
+            // the buffered publish so a rollback leaves no trace.
+            if (_tx is not null)
+            {
+                _tx.Publishes.Add(new TxPublish(
+                    header,
+                    body,
+                    targets,
+                    exchangeName,
+                    exchange.Type,
+                    routingKey,
+                    Mandatory: method.Get("mandatory") is true,
+                    Activity: activity));
+                buffered = true;
+                return new ChannelOutcomeSilent();
+            }
 
             ChannelOutcomeBasicReturn? returnFirst = null;
             List<EnqueueReceipt> receipts = [];
@@ -680,8 +720,12 @@ public sealed class ChannelContext
         }
         finally
         {
-            RecordOutcome();
-            if (!handedOff)
+            if (!buffered)
+            {
+                RecordOutcome();
+            }
+
+            if (!handedOff && !buffered)
             {
                 BrokerDiagnostics.StopActivity(
                     activity, outcome, error: outcome is "refused" or "error");
@@ -1602,11 +1646,6 @@ public sealed class ChannelContext
                         settled.Add(value);
                     }
                 }
-
-                foreach (Unacked entry in settled)
-                {
-                    _unacked.Remove(entry.Tag);
-                }
             }
             else
             {
@@ -1618,8 +1657,43 @@ public sealed class ChannelContext
                         $"PRECONDITION_FAILED - unknown delivery tag {tag}");
                 }
 
-                _unacked.Remove(tag);
                 settled.Add(entry);
+            }
+
+            // A transactional channel claims the tags now and settles them only at
+            // commit: the ledger entries stay put (so teardown still requeues them and
+            // rollback can release the claim), and no engine call, gauge change, nudge
+            // or settlement metric happens here.
+            if (_tx is not null)
+            {
+                List<Unacked> claimed = [];
+                foreach (Unacked entry in settled)
+                {
+                    if (_tx.ClaimedTags.Add(entry.Tag))
+                    {
+                        claimed.Add(entry);
+                    }
+                }
+
+                if (!multiple && claimed.Count == 0)
+                {
+                    return Soft(
+                        method,
+                        AmqpConstants.PreconditionFailed,
+                        $"PRECONDITION_FAILED - unknown delivery tag {tag}");
+                }
+
+                if (claimed.Count > 0)
+                {
+                    _tx.SettleBatches.Add([.. claimed.Select(entry => new TxSettle(entry, action, wireMethod))]);
+                }
+
+                return new ChannelOutcomeSilent();
+            }
+
+            foreach (Unacked entry in settled)
+            {
+                _unacked.Remove(entry.Tag);
             }
 
             foreach (Unacked entry in settled)
@@ -1628,6 +1702,16 @@ public sealed class ChannelContext
             }
         }
 
+        ApplySettles(settled, action, wireMethod);
+        return new ChannelOutcomeSilent();
+    }
+
+    /// <summary>The committed settlement work: sort by tag, run the engine verb, wake
+    /// this channel's queues, then count the settlement and drop the unacked gauge once
+    /// per entry. Callers have already removed the entries from the ledger.</summary>
+    private void ApplySettles(IReadOnlyList<Unacked> entries, SettleAction action, string wireMethod)
+    {
+        List<Unacked> settled = [.. entries];
         // Requeues land tail-first in tag order. Every branch also tells the engine
         // so the durable mirror can settle the matching stream entries.
         settled.Sort((left, right) => left.Tag.CompareTo(right.Tag));
@@ -1676,8 +1760,6 @@ public sealed class ChannelContext
                 });
             _runtime.DeliverySettled(_vhost, entry.Queue);
         }
-
-        return new ChannelOutcomeSilent();
     }
 
     /// <summary>recover(requeue=true) requeues THIS channel's whole unacked set,
@@ -1703,6 +1785,11 @@ public sealed class ChannelContext
             plan.Sort(static (left, right) => left.Tag.CompareTo(right.Tag));
             _unacked.Clear();
             _outstandingBytes = 0;
+            // recover settles the whole ledger itself: any ack/nack buffered by an
+            // open transaction refers to tags that no longer exist and must not be
+            // applied (and settle the same message twice) at commit.
+            _tx?.SettleBatches.Clear();
+            _tx?.ClaimedTags.Clear();
         }
 
         // recover settles this channel's whole ledger without one of the three settle
@@ -1728,11 +1815,217 @@ public sealed class ChannelContext
         return ChannelOutcomeChain.Instance;
     }
 
+    /// <summary>tx.select: switch this channel to transactional mode. RabbitMQ's
+    /// clauses, in order: a confirm-mode channel refuses with
+    /// "cannot switch from confirm to tx mode"; an already-transactional channel
+    /// answers select-ok with the buffer preserved; otherwise a fresh buffer is
+    /// installed.</summary>
+    private ChannelOutcome OnTxSelect(AmqpMethod method)
+    {
+        if (_tx is not null)
+        {
+            return ChainReply("tx.select-ok");
+        }
+
+        if (_confirmMode)
+        {
+            return Soft(
+                method,
+                AmqpConstants.PreconditionFailed,
+                "PRECONDITION_FAILED - cannot switch from confirm to tx mode");
+        }
+
+        _tx = new TransactionState();
+        return ChainReply("tx.select-ok");
+    }
+
+    /// <summary>tx.commit: deliver the buffered publishes and settlements, then answer
+    /// tx.commit-ok (RabbitMQ's tx.commit clauses, including the 406 for a channel
+    /// that never selected transactional mode). The buffer becomes a fresh
+    /// transaction — the channel stays transactional.</summary>
+    private ChannelOutcome OnTxCommit(AmqpMethod method)
+    {
+        if (_tx is null)
+        {
+            return Soft(
+                method,
+                AmqpConstants.PreconditionFailed,
+                "PRECONDITION_FAILED - channel is not transactional");
+        }
+
+        return CommitTransaction(method);
+    }
+
+    /// <summary>tx.rollback: discard the buffered publishes and settlements without
+    /// applying them, then answer tx.rollback-ok. Buffered settlement targets were
+    /// never removed from the unacked ledger, so they become settleable again.</summary>
+    private ChannelOutcome OnTxRollback(AmqpMethod method)
+    {
+        if (_tx is null)
+        {
+            return Soft(
+                method,
+                AmqpConstants.PreconditionFailed,
+                "PRECONDITION_FAILED - channel is not transactional");
+        }
+
+        return RollbackTransaction();
+    }
+
+    /// <summary>Applies a committed transaction: every buffered publish is delivered in
+    /// call order (a copy that fails makes the whole commit a partial-completion 406),
+    /// then the buffered settlements are applied. Mandatory-unroutable returns are
+    /// scheduled before tx.commit-ok so the client sees them first.</summary>
+    private ChannelOutcome CommitTransaction(AmqpMethod method)
+    {
+        TransactionState tx = _tx!;
+        _tx = new TransactionState();
+        bool complete = true;
+        List<ChannelOutcomeBasicReturn> returns = [];
+        foreach (TxPublish publish in tx.Publishes)
+        {
+            complete &= DeliverTxPublish(publish, returns);
+        }
+
+        ApplyTxSettlements(tx);
+        if (!complete)
+        {
+            return Soft(
+                method,
+                AmqpConstants.PreconditionFailed,
+                "PRECONDITION_FAILED - partial tx completion");
+        }
+
+        foreach (ChannelOutcomeBasicReturn returned in returns)
+        {
+            ScheduleWriterJob(() => _host.WriteReturnToWireAsync(_channel, returned, default));
+        }
+
+        return ChainReply("tx.commit-ok");
+    }
+
+    /// <summary>Delivers one buffered transactional publish: the non-transactional
+    /// post-routing work replayed at commit time, with the publish outcome and span
+    /// owned by this commit (never by the buffer time). Returns false when a copy
+    /// could not land, which turns the commit into a 406.</summary>
+    private bool DeliverTxPublish(TxPublish publish, List<ChannelOutcomeBasicReturn> returns)
+    {
+        string outcome;
+        bool complete = true;
+        if (publish.Targets.Count == 0)
+        {
+            if (publish.Mandatory)
+            {
+                outcome = "mandatory_return";
+                returns.Add(new ChannelOutcomeBasicReturn(
+                    NewMethod("basic.return", basicReturn =>
+                    {
+                        basicReturn.Set("reply-code", (short)AmqpConstants.NoRoute); // NO_ROUTE
+                        basicReturn.Set("reply-text", "NO_ROUTE");
+                        basicReturn.Set("exchange", publish.ExchangeName);
+                        basicReturn.Set("routing-key", publish.RoutingKey);
+                    }),
+                    publish.Header.Properties,
+                    publish.Body));
+            }
+            else
+            {
+                outcome = "unroutable";
+            }
+        }
+        else
+        {
+            bool rejected = false;
+            bool refused = false;
+            foreach (string queue in publish.Targets)
+            {
+                if (_engine.GetQueue(_vhost, queue) is null)
+                {
+                    refused = true;
+                    continue;
+                }
+
+                EnqueueReceipt receipt = _engine.Enqueue(
+                    _vhost, queue, publish.Header.Properties, publish.Body,
+                    publish.ExchangeName, publish.RoutingKey);
+                rejected |= receipt.Rejected;
+                refused |= receipt.EnvelopeId == 0;
+            }
+
+            outcome = rejected ? "rejected" : refused ? "refused" : "routed";
+            complete = !rejected && !refused;
+        }
+
+        TagList tags = new() { { "vhost", _vhost }, { "outcome", outcome } };
+        if (publish.ExchangeName.Length > 0)
+        {
+            tags.Add("exchange", publish.ExchangeName);
+        }
+
+        tags.Add("exchange_type", publish.ExchangeType);
+        _diagnostics.Count(_diagnostics.Publishes, tags);
+        _diagnostics.Measure(
+            _diagnostics.PublishSize,
+            publish.Body.Length,
+            new TagList { { "vhost", _vhost } });
+        publish.Activity?.SetTag("redismq.publish.outcome", outcome);
+        BrokerDiagnostics.StopActivity(
+            publish.Activity, outcome, error: outcome is "refused" or "rejected" or "error");
+        return complete;
+    }
+
+    /// <summary>Applies the committed settlement batches in call order. Their ledger
+    /// entries were never removed while buffered, so removal, the unacked-byte total,
+    /// the engine call and the settlement metric all happen now.</summary>
+    private void ApplyTxSettlements(TransactionState tx)
+    {
+        foreach (List<TxSettle> batch in tx.SettleBatches)
+        {
+            if (batch.Count == 0)
+            {
+                continue;
+            }
+
+            List<Unacked> entries = [.. batch.Select(item => item.Entry)];
+            lock (_deliveryLock)
+            {
+                foreach (Unacked entry in entries)
+                {
+                    _unacked.Remove(entry.Tag);
+                    _outstandingBytes -= entry.Message.Body.LongLength;
+                }
+            }
+
+            ApplySettles(entries, batch[0].Action, batch[0].WireMethod);
+        }
+    }
+
+    private ChannelOutcome RollbackTransaction()
+    {
+        TransactionState tx = _tx!;
+        _tx = new TransactionState();
+        foreach (TxPublish publish in tx.Publishes)
+        {
+            BrokerDiagnostics.StopActivity(publish.Activity, "abandoned");
+        }
+
+        return ChainReply("tx.rollback-ok");
+    }
+
     /// <summary>confirm.select: enable publisher confirms on this channel. Replies
     /// confirm.select-ok; subsequent publishes are confirmed with basic.ack (or
-    /// basic.nack on failure) once the message has been handled.</summary>
+    /// basic.nack on failure) once the message has been handled. A transactional
+    /// channel refuses the switch with RabbitMQ's pinned 406.</summary>
     private ChannelOutcome OnConfirmSelect(AmqpMethod method)
     {
+        if (_tx is not null)
+        {
+            return Soft(
+                method,
+                AmqpConstants.PreconditionFailed,
+                "PRECONDITION_FAILED - cannot switch from tx to confirm mode");
+        }
+
         _confirmMode = true;
         return ChainReply("confirm.select-ok");
     }
@@ -1751,6 +2044,7 @@ public sealed class ChannelContext
 
         List<(string Queue, string Tag)> consumers;
         List<Unacked> plan;
+        TransactionState? tx;
         lock (_deliveryLock)
         {
             // Double-check under the lock: a concurrent teardown may have won the race
@@ -1767,6 +2061,18 @@ public sealed class ChannelContext
             // decrement the gauge a second time.
             _unacked.Clear();
             _outstandingBytes = 0;
+            // The uncommitted transaction dies with the channel; its publish spans are
+            // stopped below, once the lock is released.
+            tx = _tx;
+            _tx = null;
+        }
+
+        if (tx is not null)
+        {
+            foreach (TxPublish publish in tx.Publishes)
+            {
+                BrokerDiagnostics.StopActivity(publish.Activity, "abandoned");
+            }
         }
 
         foreach (Unacked entry in plan)
@@ -1944,6 +2250,36 @@ public sealed class ChannelContext
 
     /// <summary>The unacked-ledger entry: what a delivery-tag settles back to.</summary>
     private readonly record struct Unacked(long Tag, string Queue, InMemoryMessage Message);
+
+    /// <summary>One transactional channel's uncommitted work. Publishes are fully
+    /// routed at publish time but land in their queues only at commit; settlement
+    /// batches keep their original wire verb so the commit diagnostics match the
+    /// client's call order. ClaimedTags is the client-visible removal from the unacked
+    /// set — the entries themselves stay in the ledger until commit (or teardown).</summary>
+    private sealed class TransactionState
+    {
+        public List<TxPublish> Publishes { get; } = [];
+
+        public List<List<TxSettle>> SettleBatches { get; } = [];
+
+        public HashSet<long> ClaimedTags { get; } = [];
+    }
+
+    /// <summary>A publish buffered until tx.commit: the assembled content, the frozen
+    /// routing decision, the mandatory flag and the publish span the commit closes.</summary>
+    private readonly record struct TxPublish(
+        ContentHeader Header,
+        byte[] Body,
+        IReadOnlyList<string> Targets,
+        string ExchangeName,
+        string ExchangeType,
+        string RoutingKey,
+        bool Mandatory,
+        Activity? Activity);
+
+    /// <summary>One settlement collected while transactional: the ledger entry, the
+    /// effective action and the wire verb that asked for it.</summary>
+    private readonly record struct TxSettle(Unacked Entry, SettleAction Action, string WireMethod);
 
     /// <summary>
     /// The channel-side consumer the engine's pump serves: the deliver admission

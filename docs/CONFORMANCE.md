@@ -142,6 +142,11 @@ fields, so the 20 conformance tests above are unchanged and still describe the w
 protocol contract. Metrics, structured logs and the health snapshot are in-process
 library seams only; see [API.md](API.md#diagnostics-and-observability).
 
+AMQP transactions likewise added no client-conformance scenario: the raw-frame broker
+suite covers `tx.select`/`tx.commit`/`tx.rollback` and the buffer semantics directly,
+while the mainstream clients' transactional channels exercise the same methods over the
+wire.
+
 Some M4 behavior is pinned by the broker and Redis suites rather than by a real client,
 because it needs fault injection or engine introspection:
 
@@ -151,6 +156,7 @@ because it needs fault injection or engine introspection:
 | DLX, `x-death`, delivery limit, TTL | `RedisMQ.Broker.Tests` (engine + wire tests) | Reject/expiry dead-letter; loop guard; count reset; relative expiry preserved on requeue |
 | Queue expiry / `LastUsed` | `RedisMQ.Broker.Tests` (`ReaperTests`) + conformance | Idle queue deleted; active consumer keeps it alive |
 | `x-overflow=reject-publish` | `RedisMQ.Broker.Tests` (`OverflowRejectPublishTests`) | Full ready buffer refuses the copy; nack with confirms, silent otherwise; fan-out keeps other target copies |
+| AMQP transactions | `RedisMQ.Broker.Tests` (`TransactionTests`) | Mode conflicts, publish/settlement buffering, commit order, rollback, 10,000 cap, partial completion |
 | Permissions / PBKDF2 / TLS transport faults | `RedisMQ.Broker.Tests` (`PermissionTests`, `PermissionWireTests`, `TlsTransportTests`, `BrokerListenersTests`) | Default deny, 403 wording, regex timeout, bad handshake survival, mTLS rejection |
 | Redis mirror / replay / dedupe / eviction gate | `RedisMQ.Redis.Tests` | Receipt completion, settle removal, requeue replacement, crash-window dedupe, topology replay |
 

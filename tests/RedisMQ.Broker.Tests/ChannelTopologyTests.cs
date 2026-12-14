@@ -600,20 +600,20 @@ public sealed class ChannelTopologyTests
             await client.SendAsync(MethodFrameOn(1, ChannelOpenFrame()));
             _ = await client.ReadMethodOnChannelAsync(1, 20, 11);
 
-            // tx.select (90, 10) is a dialect method, so it resolves and is then
-            // refused as not part of the M0 channel method set. RabbitMQ's own
+            // basic.recover-async (60, 100) is a dialect method, so it resolves and is
+            // then refused as not part of the M0 channel method set. RabbitMQ's own
             // method catch-all is command_invalid (503), but M0 keeps the Task-4
             // not-implemented wording convention (reported as a deviation).
-            await client.SendAsync(MethodFrameOn(1, 90, 10, []));
+            await client.SendAsync(MethodFrameOn(1, 60, 100, new byte[] { 0 }));
 
             (ushort code, string text, ushort classId, ushort methodId) close =
                 await ReadConnectionCloseAsync(client);
             Assert.Equal(AmqpConstants.NotImplemented, close.code);
             Assert.Equal(
-                "NOT_IMPLEMENTED - tx.select (90,10) is not part of the M0 channel method set",
+                "NOT_IMPLEMENTED - basic.recover-async (60,100) is not part of the M0 channel method set",
                 close.text);
-            Assert.Equal((ushort)90, close.classId);
-            Assert.Equal((ushort)10, close.methodId);
+            Assert.Equal((ushort)60, close.classId);
+            Assert.Equal((ushort)100, close.methodId);
         }
         finally
         {
