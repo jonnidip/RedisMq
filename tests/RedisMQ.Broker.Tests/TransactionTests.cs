@@ -1,0 +1,599 @@
+using System;
+using System.Buffers;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO.Pipelines;
+using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
+using RedisMQ.Broker.Codec;
+using RedisMQ.Broker.Diagnostics;
+using RedisMQ.Broker.Memory;
+using RedisMQ.Broker.Protocol;
+using RedisMQ.Broker.Server;
+using RedisMQ.Broker.Transport;
+using Xunit;
+
+namespace RedisMQ.Broker.Tests;
+
+// AMQP transactions (v1.1): tx.select / tx.commit / tx.rollback. The harness is the
+// per-file raw-client copy the M0/M4 tests use (real InMemoryEngine behind an in-proc
+// TransportPair). Every pinned text and field id was read out of RabbitMQ's
+// rabbit_channel.erl (master, 4.x):
+//
+//   tx.select with confirm_enabled=true  -> 406 "cannot switch from confirm to tx mode"
+//   tx.select twice                      -> select-ok, buffer preserved (idempotent)
+//   tx.commit/rollback with tx=none      -> 406 "channel is not transactional"
+//   confirm.select while transactional   -> 406 "cannot switch from tx to confirm mode"
+//   basic.publish past MaxTxMessages     -> 406 "transaction has reached the maximum of
+//                                           10000 uncommitted publishes"
+//   commit delivery failure              -> 406 "partial tx completion"
+//
+// A transactional channel routes a publish at publish time but enqueues it only at
+// commit; acknowledgements stay in the unacked ledger (marked claimed) until commit so
+// channel death requeues them and rollback makes them ackable again.
+public sealed class TransactionTests
+{
+    // ---------- tx.select / mode conflicts ----------
+
+    [Fact]
+    public async Task Select_replies_and_is_idempotent()
+    {
+        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        try
+        {
+            await OpenChannelAsync(client);
+
+            await client.SendAsync(MethodFrameOn(1, TxSelectFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 11);
+
+            // RabbitMQ's second tx.select clause answers select-ok with the buffer intact.
+            await client.SendAsync(MethodFrameOn(1, TxSelectFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 11);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Select_after_confirm_select_is_refused()
+    {
+        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        try
+        {
+            await OpenChannelAsync(client);
+            await client.SendAsync(MethodFrameOn(1, ConfirmSelectFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 85, 11);
+
+            await client.SendAsync(MethodFrameOn(1, TxSelectFrame()));
+
+            (ushort code, string text, ushort classId, ushort methodId) =
+                await ReadChannelCloseAsync(client, 1);
+            Assert.Equal(AmqpConstants.PreconditionFailed, code);
+            Assert.Equal("PRECONDITION_FAILED - cannot switch from confirm to tx mode", text);
+            Assert.Equal((ushort)90, classId);
+            Assert.Equal((ushort)10, methodId);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Confirm_select_after_tx_select_is_refused()
+    {
+        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        try
+        {
+            await OpenChannelAsync(client);
+            await client.SendAsync(MethodFrameOn(1, TxSelectFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 11);
+
+            await client.SendAsync(MethodFrameOn(1, ConfirmSelectFrame()));
+
+            (ushort code, string text, ushort classId, ushort methodId) =
+                await ReadChannelCloseAsync(client, 1);
+            Assert.Equal(AmqpConstants.PreconditionFailed, code);
+            Assert.Equal("PRECONDITION_FAILED - cannot switch from tx to confirm mode", text);
+            Assert.Equal((ushort)85, classId);
+            Assert.Equal((ushort)10, methodId);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Commit_and_rollback_on_a_plain_channel_are_refused()
+    {
+        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        try
+        {
+            await OpenChannelAsync(client);
+
+            await client.SendAsync(MethodFrameOn(1, CommitFrame()));
+            (ushort code, string text, ushort classId, ushort methodId) =
+                await ReadChannelCloseAsync(client, 1);
+            Assert.Equal(AmqpConstants.PreconditionFailed, code);
+            Assert.Equal("PRECONDITION_FAILED - channel is not transactional", text);
+            Assert.Equal((ushort)90, classId);
+            Assert.Equal((ushort)20, methodId);
+
+            // The soft close only retires channel 1; channel 2 starts clean.
+            await client.SendAsync(MethodFrameOn(2, ChannelOpenFrame()));
+            _ = await client.ReadMethodOnChannelAsync(2, 20, 11);
+
+            await client.SendAsync(MethodFrameOn(2, RollbackFrame()));
+            (code, text, classId, methodId) = await ReadChannelCloseAsync(client, 2);
+            Assert.Equal(AmqpConstants.PreconditionFailed, code);
+            Assert.Equal("PRECONDITION_FAILED - channel is not transactional", text);
+            Assert.Equal((ushort)90, classId);
+            Assert.Equal((ushort)30, methodId);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    // ---------- harness (the per-file M0 pattern mirrors PublishTests) ----------
+
+    private static BrokerServerOptions NewOptions() => new()
+    {
+        Users = [BrokerUser.FullAccess("guest", "guest", "/")],
+        Vhosts = ["/"],
+        FrameMax = 131072,
+        Heartbeat = 60,
+    };
+
+    private static async Task OpenChannelAsync(WireClient client)
+    {
+        await HandshakeAsync(client);
+        _ = await client.ReadMethodAsync(10, 41);
+        await client.SendAsync(MethodFrameOn(1, ChannelOpenFrame()));
+        _ = await client.ReadMethodOnChannelAsync(1, 20, 11);
+    }
+
+    /// <summary>The tuned handshake the tests start from; heartbeats are disabled via
+    /// TuneOk so no watchdog ever fires mid-scenario.</summary>
+    private static async Task HandshakeAsync(WireClient client)
+    {
+        await SendHeaderAsync(client);
+        _ = await client.ReadMethodAsync(10, 10); // connection.start
+        await client.SendAsync(StartOkFrame(PlainResponse("guest", "guest")));
+        _ = await client.ReadMethodAsync(10, 30); // connection.tune
+        await client.SendAsync(TuneOkFrame(2047, 131072, 0));
+        await client.SendAsync(OpenFrame("/"));
+    }
+
+    // ---------- evil-client wire helpers ----------
+
+    /// <summary>Bytes of the AMQP 0-9-1 protocol header: "AMQP" + 0x00 0x00 0x09 0x01.</summary>
+    private static byte[] ProtocolHeaderBytes => "AMQP\x00\x00\x09\x01"u8.ToArray();
+
+    private static Task SendHeaderAsync(WireClient client) => client.SendAsync(ProtocolHeaderBytes);
+
+    private static byte[] PlainResponse(string username, string password) =>
+        // PLAIN: authzid NUL authcid NUL password.
+        Encoding.UTF8.GetBytes($"\0{username}\0{password}");
+
+    private static byte[] StartOkFrame(byte[] plainResponse)
+    {
+        AmqpMethod method = NewMethod("connection.start-ok");
+        method.Set("client-properties", new FieldTable([new("product", FieldValue.From("evil-client"))]));
+        method.Set("mechanism", "PLAIN");
+        method.Set("response", plainResponse);
+        method.Set("locale", "en_US");
+        return MethodFrameOn(0, method);
+    }
+
+    private static byte[] TuneOkFrame(ushort channelMax, uint frameMax, ushort heartbeat)
+    {
+        AmqpMethod method = NewMethod("connection.tune-ok");
+        method.Set("channel-max", (short)channelMax);
+        method.Set("frame-max", (int)frameMax);
+        method.Set("heartbeat", (short)heartbeat);
+        return MethodFrameOn(0, method);
+    }
+
+    private static byte[] OpenFrame(string vhost)
+    {
+        AmqpMethod method = NewMethod("connection.open");
+        method.Set("virtual-host", vhost);
+        method.Set("capabilities", "");
+        method.Set("insist", false);
+        return MethodFrameOn(0, method);
+    }
+
+    private static AmqpMethod ChannelOpenFrame()
+    {
+        AmqpMethod method = NewMethod("channel.open");
+        method.Set("out-of-band", "");
+        return method;
+    }
+
+    private static AmqpMethod TxSelectFrame() => NewMethod("tx.select");
+
+    private static AmqpMethod CommitFrame() => NewMethod("tx.commit");
+
+    private static AmqpMethod RollbackFrame() => NewMethod("tx.rollback");
+
+    private static AmqpMethod ConfirmSelectFrame()
+    {
+        AmqpMethod method = NewMethod("confirm.select");
+        method.Set("nowait", false);
+        return method;
+    }
+
+    private static AmqpMethod QueueDeclareFrame(
+        ushort channel,
+        string queue,
+        bool durable = false,
+        bool passive = false,
+        FieldTable? arguments = null)
+    {
+        AmqpMethod method = NewMethod("queue.declare");
+        method.Set("ticket", (short)0);
+        method.Set("queue", queue);
+        method.Set("passive", passive);
+        method.Set("durable", durable);
+        method.Set("exclusive", false);
+        method.Set("auto-delete", false);
+        method.Set("nowait", false);
+        method.Set("arguments", arguments ?? new FieldTable());
+        return method;
+    }
+
+    private static AmqpMethod PublishFrame(
+        ushort channel,
+        string exchange,
+        string routingKey,
+        bool mandatory = false,
+        bool immediate = false)
+    {
+        AmqpMethod method = NewMethod("basic.publish");
+        method.Set("ticket", (short)0);
+        method.Set("exchange", exchange);
+        method.Set("routing-key", routingKey);
+        method.Set("mandatory", mandatory);
+        method.Set("immediate", immediate);
+        return method;
+    }
+
+    private static AmqpMethod NewMethod(string name) => MethodRegistry.TryGetByName(name, out var schema)
+        ? new AmqpMethod(schema!)
+        : throw new InvalidOperationException($"Registry is missing {name} (Task 3 guarantee)");
+
+    /// <summary>Frames a method object on the given channel: the payload is class-id +
+    /// method-id + arguments, sliced from MethodCodec's encoding.</summary>
+    private static byte[] MethodFrameOn(ushort channel, AmqpMethod method)
+    {
+        var payloadWriter = new ByteWriter();
+        MethodCodec.WriteMethod(ref payloadWriter, method);
+        byte[] payload = payloadWriter.ToArray();
+        var frame = new ByteWriter();
+        FrameWriter.WriteMethod(ref frame, channel, method.ClassId, method.MethodId, payload.AsSpan(4));
+        return frame.ToArray();
+    }
+
+    private static byte[] ContentHeaderFrameOn(ushort channel, long bodySize, ContentProperties properties)
+    {
+        var frame = new ByteWriter();
+        FrameWriter.WriteContentHeader(ref frame, channel, classId: 60, bodySize, properties);
+        return frame.ToArray();
+    }
+
+    private static byte[] BodyFrameOn(ushort channel, byte[] payload)
+    {
+        var frame = new ByteWriter();
+        FrameWriter.WriteBody(ref frame, channel, payload, FrameMax);
+        return frame.ToArray();
+    }
+
+    private const uint FrameMax = 131072;
+
+    private static async Task DeclareQueueAsync(WireClient client, ushort channel, string queue, FieldTable? arguments = null)
+    {
+        await client.SendAsync(MethodFrameOn(channel, QueueDeclareFrame(channel, queue, arguments: arguments)));
+        _ = await client.ReadMethodOnChannelAsync(channel, 50, 11);
+    }
+
+    private static async Task PublishAsync(
+        WireClient client,
+        ushort channel,
+        string exchange,
+        string routingKey,
+        string body = "m",
+        bool mandatory = false)
+    {
+        await client.SendAsync(MethodFrameOn(channel, PublishFrame(channel, exchange, routingKey, mandatory)));
+        await client.SendAsync(ContentHeaderFrameOn(
+            channel,
+            bodySize: Encoding.UTF8.GetByteCount(body),
+            properties: new ContentProperties(ContentType: "text/plain")));
+        await client.SendAsync(BodyFrameOn(channel, Encoding.UTF8.GetBytes(body)));
+    }
+
+    /// <summary>Reads the server's channel.close on the given channel (soft error
+    /// close: class 20 method 40), returning all four fields.</summary>
+    private static async Task<(ushort Code, string Text, ushort ClassId, ushort MethodId)> ReadChannelCloseAsync(
+        WireClient client, ushort channel)
+    {
+        AmqpMethod close = await client.ReadMethodOnChannelAsync(channel, 20, 40);
+        return (
+            (ushort)(short)close.Get("reply-code")!, // wire type is short-int, always positive here
+            (string)close.Get("reply-text")!,
+            (ushort)(short)close.Get("class-id")!,
+            (ushort)(short)close.Get("method-id")!);
+    }
+
+    /// <summary>Stops the server and disposes the client, so a failing scenario never
+    /// dangles past the assertion.</summary>
+    private static async Task ShakeDownAsync(AmqpBrokerServer server, WireClient client)
+    {
+        await client.DisposeAsync();
+        await server.StopAsync();
+    }
+
+    private sealed class TransportPairConnectionListener(params TransportPair[] pairs) : IListenerTransport
+    {
+        private int _index;
+
+        public ValueTask<TransportSide?> AcceptAsync(CancellationToken cancellationToken = default)
+        {
+            if (_index < pairs.Length)
+            {
+                return ValueTask.FromResult<TransportSide?>(pairs[_index++].TransportServer);
+            }
+
+            return ValueTask.FromResult<TransportSide?>(null); // listener closed
+        }
+    }
+
+    private static (AmqpBrokerServer Server, WireClient Client, InMemoryEngine Engine) SpawnServer(
+        BrokerDiagnostics? diagnostics = null)
+    {
+        BrokerServerOptions options = NewOptions();
+        var engine = new InMemoryEngine(options.Vhosts);
+        var pair = TransportPair.Create();
+        var server = new AmqpBrokerServer(
+            options, engine, new TransportPairConnectionListener(pair), diagnostics);
+        server.StartAsync();
+        return (server, new WireClient(pair.TransportClient), engine);
+    }
+
+    /// <summary>
+    /// The client half of a TransportPair: sends raw byte frames and decodes the
+    /// real bytes the broker produces through the FrameDecoder, keeping undecodable
+    /// partials across calls exactly as a real socket client would.
+    /// </summary>
+    private sealed class WireClient(TransportSide side) : IAsyncDisposable
+    {
+        private byte[] _buffer = new byte[4096]; // accumulating received bytes
+        private int _length;
+        private readonly Queue<AmqpFrame> _inbox = new();
+
+        public async Task SendAsync(byte[] bytes)
+        {
+            var writer = side.Writer;
+            var span = writer.GetSpan(bytes.Length);
+            bytes.AsSpan().CopyTo(span);
+            writer.Advance(bytes.Length);
+            await writer.FlushAsync();
+        }
+
+        public ValueTask DisposeAsync() => side.CompleteAsync();
+
+        /// <summary>Reads the next method frame of any (class, method) pair on channel 0.</summary>
+        public Task<AmqpMethod> ReadMethodAsync(int timeoutMs = 5_000) => ReadMethodAsync(0, 0, timeoutMs);
+
+        public async Task<AmqpMethod> ReadMethodAsync(ushort classId, ushort methodId, int timeoutMs = 5_000)
+        {
+            using var cts = new CancellationTokenSource(timeoutMs);
+            while (true)
+            {
+                if (_inbox.Count == 0)
+                {
+                    await PumpAsync(cts.Token);
+                    continue;
+                }
+
+                AmqpFrame frame = _inbox.Dequeue();
+                if (frame.Type != AmqpFrame.FrameMethod)
+                {
+                    continue;
+                }
+
+                var reader = new ByteReader(frame.Payload.Span);
+                ushort actualClass = reader.ReadUShort();
+                ushort actualMethod = reader.ReadUShort();
+                if ((classId != 0 && actualClass != classId)
+                    || (methodId != 0 && actualMethod != methodId))
+                {
+                    throw new InvalidOperationException(
+                        $"Expected a method frame ({classId},{methodId}) but got ({actualClass},{actualMethod})");
+                }
+
+                return Decode(actualClass, actualMethod, ref reader);
+            }
+        }
+
+        /// <summary>Channel-discriminating read: only method frames on the given
+        /// channel count; a matching (or wildcard) reply somewhere else is a
+        /// cross-talk failure, never silently consumed.</summary>
+        public async Task<AmqpMethod> ReadMethodOnChannelAsync(
+            ushort channel, ushort classId = 0, ushort methodId = 0, int timeoutMs = 5_000)
+        {
+            using var cts = new CancellationTokenSource(timeoutMs);
+            while (true)
+            {
+                if (_inbox.Count == 0)
+                {
+                    await PumpAsync(cts.Token);
+                    continue;
+                }
+
+                AmqpFrame frame = _inbox.Dequeue();
+                if (frame.Type != AmqpFrame.FrameMethod)
+                {
+                    continue;
+                }
+
+                var reader = new ByteReader(frame.Payload.Span);
+                ushort actualClass = reader.ReadUShort();
+                ushort actualMethod = reader.ReadUShort();
+                if (frame.Channel != channel)
+                {
+                    throw new InvalidOperationException(
+                        $"Cross-talk: expected ({classId},{methodId}) on channel {channel} " +
+                        $"but the next method frame was ({actualClass},{actualMethod}) on channel {frame.Channel}");
+                }
+
+                if ((classId != 0 && actualClass != classId)
+                    || (methodId != 0 && actualMethod != methodId))
+                {
+                    throw new InvalidOperationException(
+                        $"Expected a method frame ({classId},{methodId}) on channel {channel} " +
+                        $"but got ({actualClass},{actualMethod})");
+                }
+
+                return Decode(actualClass, actualMethod, ref reader);
+            }
+        }
+
+        /// <summary>Reads a complete content sequence on the channel: one header frame
+        /// then body frames until the declared size is reached. A method frame in
+        /// between is a failure, not a skip.</summary>
+        public async Task<(ContentHeader Header, byte[] Body)> ReadContentOnChannelAsync(
+            ushort channel, int timeoutMs = 5_000)
+        {
+            using var cts = new CancellationTokenSource(timeoutMs);
+            ContentHeader? header = null;
+            var body = new List<byte>();
+            while (true)
+            {
+                if (_inbox.Count == 0)
+                {
+                    await PumpAsync(cts.Token);
+                    continue;
+                }
+
+                AmqpFrame frame = _inbox.Dequeue();
+                if (frame.Type == AmqpFrame.FrameMethod)
+                {
+                    throw new InvalidOperationException(
+                        $"A method frame arrived on channel {frame.Channel} where content was expected");
+                }
+
+                if (frame.Channel != channel)
+                {
+                    throw new InvalidOperationException(
+                        $"Cross-talk: content was expected on channel {channel} but arrived on channel {frame.Channel}");
+                }
+
+                if (frame.Type == AmqpFrame.FrameHeader)
+                {
+                    if (header is not null)
+                    {
+                        throw new InvalidOperationException("A second content header frame arrived in one sequence");
+                    }
+
+                    var reader = new ByteReader(frame.Payload.Span);
+                    header = ContentHeaderCodec.Read(ref reader);
+                }
+                else
+                {
+                    body.AddRange(frame.Payload.ToArray());
+                }
+
+                if (header is not null && body.Count >= header.BodySize)
+                {
+                    return (header, body.ToArray());
+                }
+            }
+        }
+
+        private async Task PumpAsync(CancellationToken ct)
+        {
+            ReadResult read;
+            try
+            {
+                read = await side.Reader.ReadAsync(ct);
+            }
+            catch (OperationCanceledException)
+            {
+                throw new TimeoutException("No frame arrived from the broker in time");
+            }
+
+            if (read.Buffer.IsEmpty)
+            {
+                side.Reader.AdvanceTo(read.Buffer.Start, read.Buffer.End);
+                if (read.IsCompleted)
+                {
+                    throw new InvalidOperationException("The broker closed the transport before answering");
+                }
+
+                return;
+            }
+
+            // Copy the bytes out BEFORE consuming them: advancing the reader first
+            // would invalidate the sequence positions we are about to read from.
+            CopyIn(read.Buffer);
+            side.Reader.AdvanceTo(read.Buffer.End);
+            DecodeAvailable();
+        }
+
+        private void CopyIn(ReadOnlySequence<byte> bytes)
+        {
+            if (bytes.IsEmpty)
+            {
+                return;
+            }
+
+            long needed = _length + bytes.Length;
+            if (needed > _buffer.Length)
+            {
+                int grown = (int)Math.Max(needed, _buffer.Length * 2L);
+                Array.Resize(ref _buffer, grown);
+            }
+
+            bytes.CopyTo(_buffer.AsSpan(_length, (int)bytes.Length));
+            _length += (int)bytes.Length;
+        }
+
+        private void DecodeAvailable()
+        {
+            if (_length == 0)
+            {
+                return;
+            }
+
+            var buffer = new ReadOnlySequence<byte>(_buffer, 0, _length);
+            var frames = new List<AmqpFrame>();
+            _ = FrameDecoder.ReadFrames(ref buffer, frames, uint.MaxValue); // throws on hard wire errors
+            int remaining = (int)buffer.Length;
+            if (remaining > 0)
+            {
+                _buffer.AsSpan(_length - remaining, remaining).CopyTo(_buffer.AsSpan(0, remaining));
+            }
+
+            Array.Clear(_buffer, remaining, _length - remaining);
+            _length = remaining;
+            foreach (var frame in frames)
+            {
+                _inbox.Enqueue(frame);
+            }
+        }
+
+        private static AmqpMethod Decode(ushort classId, ushort methodId, ref ByteReader reader)
+        {
+            MethodSchema? schema = MethodRegistry.Schema(classId, methodId)
+                ?? throw new InvalidOperationException($"Method ({classId},{methodId}) is not in the registry");
+            return MethodCodec.ReadMethod(ref reader, schema);
+        }
+    }
+}

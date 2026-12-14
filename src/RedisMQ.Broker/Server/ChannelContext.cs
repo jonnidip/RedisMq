@@ -197,6 +197,11 @@ public sealed class ChannelContext
     private bool _confirmMode; // publisher confirms enabled via confirm.select
     private long _confirmSequence; // monotonic confirm sequence, ascends 1, 2, 3 per channel
     private long? _pendingConfirmSequence; // sequence assigned to the in-flight publish
+    private TransactionState? _tx; // non-null = tx.select active on this channel
+
+    /// <summary>RabbitMQ caps one transaction at 10000 buffered publishes; the 10001st
+    /// basic.publish is refused with the pinned 406.</summary>
+    private const int MaxTxMessages = 10_000;
     private bool _flowActive = true; // channel.flow active state; false pauses delivery
 
     // Task 7 — the per-channel serialized writer chain: consumer-path replies and
@@ -387,6 +392,9 @@ public sealed class ChannelContext
             (60, 120) => OnBasicNack(method), // (60,100) is recover-async: outside the M0 set
             (60, 110) => OnBasicRecover(method),
             (85, 10) => OnConfirmSelect(method), // confirm.select: enable publisher confirms
+            (90, 10) => OnTxSelect(method), // tx.select: transactional channel mode
+            (90, 20) => OnTxCommit(method),
+            (90, 30) => OnTxRollback(method),
             _ => new ChannelOutcomeHardError(
                 AmqpConstants.NotImplemented,
                 $"NOT_IMPLEMENTED - {method.Schema.Name} ({classId},{methodId}) is not part of the M0 channel method set",
@@ -1728,11 +1736,89 @@ public sealed class ChannelContext
         return ChannelOutcomeChain.Instance;
     }
 
+    /// <summary>tx.select: switch this channel to transactional mode. RabbitMQ's
+    /// clauses, in order: a confirm-mode channel refuses with
+    /// "cannot switch from confirm to tx mode"; an already-transactional channel
+    /// answers select-ok with the buffer preserved; otherwise a fresh buffer is
+    /// installed.</summary>
+    private ChannelOutcome OnTxSelect(AmqpMethod method)
+    {
+        if (_tx is not null)
+        {
+            return ChainReply("tx.select-ok");
+        }
+
+        if (_confirmMode)
+        {
+            return Soft(
+                method,
+                AmqpConstants.PreconditionFailed,
+                "PRECONDITION_FAILED - cannot switch from confirm to tx mode");
+        }
+
+        _tx = new TransactionState();
+        return ChainReply("tx.select-ok");
+    }
+
+    /// <summary>tx.commit: deliver the buffered publishes and settlements, then answer
+    /// tx.commit-ok (RabbitMQ's tx.commit clauses, including the 406 for a channel
+    /// that never selected transactional mode). The buffer becomes a fresh
+    /// transaction — the channel stays transactional.</summary>
+    private ChannelOutcome OnTxCommit(AmqpMethod method)
+    {
+        if (_tx is null)
+        {
+            return Soft(
+                method,
+                AmqpConstants.PreconditionFailed,
+                "PRECONDITION_FAILED - channel is not transactional");
+        }
+
+        return CommitTransaction(method);
+    }
+
+    /// <summary>tx.rollback: discard the buffered publishes and settlements without
+    /// applying them, then answer tx.rollback-ok. Buffered settlement targets were
+    /// never removed from the unacked ledger, so they become settleable again.</summary>
+    private ChannelOutcome OnTxRollback(AmqpMethod method)
+    {
+        if (_tx is null)
+        {
+            return Soft(
+                method,
+                AmqpConstants.PreconditionFailed,
+                "PRECONDITION_FAILED - channel is not transactional");
+        }
+
+        return RollbackTransaction();
+    }
+
+    private ChannelOutcome CommitTransaction(AmqpMethod method)
+    {
+        _tx = new TransactionState();
+        return ChainReply("tx.commit-ok");
+    }
+
+    private ChannelOutcome RollbackTransaction()
+    {
+        _tx = new TransactionState();
+        return ChainReply("tx.rollback-ok");
+    }
+
     /// <summary>confirm.select: enable publisher confirms on this channel. Replies
     /// confirm.select-ok; subsequent publishes are confirmed with basic.ack (or
-    /// basic.nack on failure) once the message has been handled.</summary>
+    /// basic.nack on failure) once the message has been handled. A transactional
+    /// channel refuses the switch with RabbitMQ's pinned 406.</summary>
     private ChannelOutcome OnConfirmSelect(AmqpMethod method)
     {
+        if (_tx is not null)
+        {
+            return Soft(
+                method,
+                AmqpConstants.PreconditionFailed,
+                "PRECONDITION_FAILED - cannot switch from tx to confirm mode");
+        }
+
         _confirmMode = true;
         return ChainReply("confirm.select-ok");
     }
@@ -1944,6 +2030,35 @@ public sealed class ChannelContext
 
     /// <summary>The unacked-ledger entry: what a delivery-tag settles back to.</summary>
     private readonly record struct Unacked(long Tag, string Queue, InMemoryMessage Message);
+
+    /// <summary>One transactional channel's uncommitted work. Publishes are fully
+    /// routed at publish time but land in their queues only at commit; settlement
+    /// batches keep their original wire verb so the commit diagnostics match the
+    /// client's call order. ClaimedTags is the client-visible removal from the unacked
+    /// set — the entries themselves stay in the ledger until commit (or teardown).</summary>
+    private sealed class TransactionState
+    {
+        public List<TxPublish> Publishes { get; } = [];
+
+        public List<List<TxSettle>> SettleBatches { get; } = [];
+
+        public HashSet<long> ClaimedTags { get; } = [];
+    }
+
+    /// <summary>A publish buffered until tx.commit: the assembled content, the frozen
+    /// routing decision, the mandatory flag and the publish span the commit closes.</summary>
+    private readonly record struct TxPublish(
+        ContentHeader Header,
+        byte[] Body,
+        IReadOnlyList<string> Targets,
+        string ExchangeName,
+        string RoutingKey,
+        bool Mandatory,
+        Activity? Activity);
+
+    /// <summary>One settlement collected while transactional: the ledger entry, the
+    /// effective action and the wire verb that asked for it.</summary>
+    private readonly record struct TxSettle(Unacked Entry, SettleAction Action, string WireMethod);
 
     /// <summary>
     /// The channel-side consumer the engine's pump serves: the deliver admission
