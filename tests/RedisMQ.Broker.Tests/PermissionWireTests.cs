@@ -311,6 +311,147 @@ public sealed class PermissionWireTests
         }
     }
 
+    // ---------- runtime account management ----------
+
+    [Fact]
+    public async Task User_added_at_runtime_can_authenticate_and_open()
+    {
+        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(Options());
+        try
+        {
+            // The store is the live directory: no restart, no options mutation.
+            server.Accounts.SetUser(BrokerUser.FullAccess("late", "pw", "/"));
+            await OpenChannelAsync(client, "late", "pw");
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task User_removed_at_runtime_is_refused_on_the_next_authentication()
+    {
+        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(
+            Options(BrokerUser.FullAccess("guest", "guest", "/")));
+        try
+        {
+            Assert.True(server.Accounts.RemoveUser("guest"));
+
+            await client.SendAsync("AMQP\x00\x00\x09\x01"u8.ToArray());
+            _ = await client.ReadMethodAsync(10, 10); // connection.start
+            await client.SendAsync(StartOkFrame(PlainResponse("guest", "guest")));
+            (ushort code, string text, _, _) = await ReadConnectionCloseAsync(client);
+            Assert.Equal(AmqpConstants.AccessRefused, code);
+            Assert.StartsWith("ACCESS_REFUSED", text);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Permission_change_applies_to_a_new_connection()
+    {
+        // The account can authenticate but may not open "/other" yet.
+        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(
+            Options(Restricted(new BrokerPermission("/", ".*", ".*", ".*"))));
+        try
+        {
+            await HandshakeOnVhostAsync(client, "restricted", "pw", "/other");
+            (ushort code, string text, _, _) = await ReadConnectionCloseAsync(client);
+            Assert.Equal(AmqpConstants.AccessRefused, code);
+            Assert.Equal(
+                "ACCESS_REFUSED - access to vhost '/other' refused for user 'restricted'",
+                text);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+
+        // Grant the vhost permission through the store; a fresh connection sees it.
+        (server, client, _) = SpawnServer(
+            Options(Restricted(new BrokerPermission("/", ".*", ".*", ".*"))));
+        try
+        {
+            server.Accounts.SetUser(new BrokerUser(
+                "restricted",
+                "pw",
+                Permissions:
+                [
+                    new BrokerPermission("/", ".*", ".*", ".*"),
+                    new BrokerPermission("/other", ".*", ".*", ".*"),
+                ]));
+
+            await HandshakeOnVhostAsync(client, "restricted", "pw", "/other");
+            _ = await client.ReadMethodAsync(10, 41); // connection.open-ok
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Runtime_permission_change_does_not_rewrite_a_live_connection()
+    {
+        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(
+            Options(BrokerUser.FullAccess("guest", "guest", "/")));
+        try
+        {
+            await OpenChannelAsync(client, "guest", "guest");
+
+            // Revoke configure on the live directory. The connection captured its
+            // principal at authentication, so its existing channel keeps working.
+            server.Accounts.SetUser(new BrokerUser(
+                "guest",
+                "guest",
+                Permissions: [new BrokerPermission("/", "^never$", ".*", ".*")]));
+
+            await DeclareAsync(
+                client, 1, ExchangeDeclareFrame(1, "still-allowed", "direct"), (40, 11));
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Vhost_added_at_runtime_is_openable_after_start()
+    {
+        BrokerServerOptions options = Options(BrokerUser.FullAccess("guest", "guest", "/", "/team"));
+        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer(options);
+        try
+        {
+            // Not in the startup vhost list yet: the wire sees invalid-path.
+            await HandshakeOnVhostAsync(client, "guest", "guest", "/team");
+            (ushort code, string text, _, _) = await ReadConnectionCloseAsync(client);
+            Assert.Equal(AmqpConstants.InvalidPath, code);
+            Assert.Equal("INVALID_PATH - invalid virtual host '/team'", text);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+
+        (server, client, engine) = SpawnServer(options);
+        try
+        {
+            Assert.True(server.Accounts.AddVhost("/team"));
+            Assert.NotNull(engine.GetExchange("/team", ""));
+
+            await HandshakeOnVhostAsync(client, "guest", "guest", "/team");
+            _ = await client.ReadMethodAsync(10, 41); // connection.open-ok
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
     // ---------- harness ----------
 
     private static BrokerServerOptions Options(params BrokerUser[] users) => new()
@@ -388,6 +529,17 @@ public sealed class PermissionWireTests
         _ = await client.ReadMethodAsync(10, 30); // connection.tune
         await client.SendAsync(TuneOkFrame(2047, 131072, 0));
         await client.SendAsync(OpenFrame("/"));
+    }
+
+    private static async Task HandshakeOnVhostAsync(
+        WireClient client, string username, string password, string vhost)
+    {
+        await client.SendAsync("AMQP\x00\x00\x09\x01"u8.ToArray());
+        _ = await client.ReadMethodAsync(10, 10); // connection.start
+        await client.SendAsync(StartOkFrame(PlainResponse(username, password)));
+        _ = await client.ReadMethodAsync(10, 30); // connection.tune
+        await client.SendAsync(TuneOkFrame(2047, 131072, 0));
+        await client.SendAsync(OpenFrame(vhost));
     }
 
     private static byte[] PlainResponse(string username, string password) =>

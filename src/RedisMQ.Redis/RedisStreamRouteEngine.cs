@@ -18,10 +18,11 @@ namespace RedisMQ.Redis;
 /// Streams asynchronously by a single background drainer so the protocol path
 /// never blocks on Redis.
 /// </summary>
-public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagnostics, IAsyncDisposable
+public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagnostics, IVhostLifecycle, IAsyncDisposable
 {
     private readonly IDatabase? _redis;
-    private readonly string[] _vhosts;
+    private readonly object _vhostsLock = new();
+    private readonly List<string> _vhosts;
     private readonly InMemoryEngine _memory;
     private readonly BrokerDiagnostics _diagnostics;
     private readonly Channel<WriteCommand>? _channel;
@@ -74,7 +75,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
         _mirrorPolicy = NormalizePolicy(mirrorPolicy ?? new RedisMirrorPolicy());
         _drainerBatchSize = Math.Clamp(drainerBatchSize, 1, Math.Max(1, drainerCapacity));
         _diagnostics = diagnostics ?? new BrokerDiagnostics();
-        _memory = new InMemoryEngine(_vhosts, _diagnostics);
+        _memory = new InMemoryEngine(vhosts, _diagnostics);
 
         if (redis is not null)
         {
@@ -229,6 +230,57 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
     public void Nudge(string vhost, string queue) => _memory.Nudge(vhost, queue);
 
     // ---------- IRouteEngine writes (memory first, then Redis drainer) ----------
+
+    /// <summary>Makes a runtime vhost usable: the memory engine predeclares the
+    /// built-in exchanges and this engine records the vhost for replay/resync before
+    /// mirroring both declarations into the topology log. An already-known vhost is a
+    /// no-op.</summary>
+    public void AddVhost(string vhost)
+    {
+        lock (_vhostsLock)
+        {
+            if (_vhosts.Contains(vhost, StringComparer.Ordinal))
+            {
+                return;
+            }
+
+            _memory.AddVhost(vhost);
+            _vhosts.Add(vhost);
+        }
+
+        DeclareExchange(new ExchangeInfo(vhost, "", "direct", Durable: true));
+        DeclareExchange(new ExchangeInfo(vhost, "amq.direct", "direct", Durable: true));
+    }
+
+    /// <summary>Drops an empty runtime vhost. The memory engine refuses while the vhost
+    /// still holds queues, bindings or user-declared exchanges (and has already left the
+    /// directory untouched when it does). Removing the vhost from the replay set means a
+    /// later process restart no longer replays it; the historical topology stream keeps
+    /// only its built-in exchange declarations, which are equivalent if the vhost is
+    /// ever re-added.</summary>
+    public void RemoveVhost(string vhost)
+    {
+        lock (_vhostsLock)
+        {
+            if (!_vhosts.Contains(vhost, StringComparer.Ordinal))
+            {
+                return;
+            }
+
+            _memory.RemoveVhost(vhost);
+            _vhosts.Remove(vhost);
+        }
+    }
+
+    /// <summary>The current vhost set as a copy, so replay and resync never enumerate a
+    /// list a management call is mutating.</summary>
+    private string[] VhostsSnapshot()
+    {
+        lock (_vhostsLock)
+        {
+            return [.. _vhosts];
+        }
+    }
 
     public ExchangeInfo? DeclareExchange(ExchangeInfo exchange)
     {
@@ -964,7 +1016,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
         // Replay topology: exchanges, queues, bindings from {mq:top:<vhost>}.
         // Call _memory directly (not this.DeclareExchange etc.) so the drainer
         // is not fed a second copy of each entry.
-        foreach (string vhost in _vhosts)
+        foreach (string vhost in VhostsSnapshot())
         {
             var topologyResult = await _redis.ExecuteAsync("XRANGE", RedisKeys.TopologyKey(vhost), "-", "+");
             ReplayTopologyEntries(topologyResult);
@@ -972,7 +1024,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
 
         // Replay ready queues: for each known queue in each vhost, read its stream
         // and rebuild the ready buffer (without touching the drainer).
-        foreach (string vhost in _vhosts)
+        foreach (string vhost in VhostsSnapshot())
         {
             foreach (string queueName in _memory.QueueNamesOfVhost(vhost))
             {

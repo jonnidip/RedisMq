@@ -50,7 +50,8 @@ Client                          Server
   only) or a PBKDF2-SHA256 hash. Verification is fixed-time.
 - `connection.open` is **default-deny**: the account must have a permission entry for
   the named vhost, even one whose patterns deny everything. An unlisted vhost gets a
-  hard 403, not 402. A vhost that is absent from `BrokerServerOptions.Vhosts` still
+  hard 403, not 402. A vhost that is absent from the account store (startup
+  `BrokerServerOptions.Vhosts` plus runtime `Accounts.AddVhost` calls) still
   gets 402.
 - Resource permissions (configure/write/read) are checked per operation and produce a
   soft 403 channel close with RabbitMQ's wording, for example:

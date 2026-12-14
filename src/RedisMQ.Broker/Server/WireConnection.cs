@@ -105,6 +105,7 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
     private readonly string _connectionId;
     private readonly BrokerDiagnostics _diagnostics;
     private readonly BrokerRuntimeState _runtime;
+    private readonly BrokerAccountStore _accounts;
     private readonly string _listenerKind;
     private string _closeReason = "server";
 
@@ -120,20 +121,22 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
             transport,
             diagnostics ?? new BrokerDiagnostics(),
             new BrokerRuntimeState(),
+            new BrokerAccountStore(options.Vhosts, options.Users, routes as IVhostLifecycle),
             "plaintext",
             connectionId)
     {
     }
 
     /// <summary>The server's constructor: it shares the one runtime the health snapshot
-    /// reads and names the listener kind (<c>plaintext</c>/<c>tls</c>) for the opened
-    /// counter.</summary>
+    /// reads, the server's live account directory, and names the listener kind
+    /// (<c>plaintext</c>/<c>tls</c>) for the opened counter.</summary>
     internal WireConnection(
         BrokerServerOptions options,
         IRouteEngine routes,
         TransportSide transport,
         BrokerDiagnostics diagnostics,
         BrokerRuntimeState runtime,
+        BrokerAccountStore accounts,
         string listenerKind,
         string? connectionId = null)
     {
@@ -142,11 +145,13 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
         ArgumentNullException.ThrowIfNull(transport);
         ArgumentNullException.ThrowIfNull(diagnostics);
         ArgumentNullException.ThrowIfNull(runtime);
+        ArgumentNullException.ThrowIfNull(accounts);
 
         _options = options;
         _transport = transport;
         _diagnostics = diagnostics;
         _runtime = runtime;
+        _accounts = accounts;
         _listenerKind = listenerKind;
         _connectionId = connectionId ?? Guid.NewGuid().ToString("N");
         _frameMax = options.FrameMax; // pre-TuneOk bound: the broker's own configured max
@@ -1105,18 +1110,7 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
         return parts.Length != 3 ? null : (parts[1], parts[2]);
     }
 
-    private BrokerUser? FindUserNamed(string username)
-    {
-        foreach (var user in _options.Users)
-        {
-            if (string.Equals(user.Name, username, StringComparison.Ordinal))
-            {
-                return user;
-            }
-        }
-
-        return null;
-    }
+    private BrokerUser? FindUserNamed(string username) => _accounts.FindUser(username);
 
     private async Task<bool> OnTuneOkAsync(AmqpMethod method, MethodSchema schema, CancellationToken ct)
     {
@@ -1182,7 +1176,7 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
     private async Task<bool> OnOpenAsync(AmqpMethod method, CancellationToken ct)
     {
         string vhost = (string)(method.Get("virtual-host") ?? string.Empty);
-        if (!Array.Exists(_options.Vhosts, v => string.Equals(v, vhost, StringComparison.Ordinal)))
+        if (!_accounts.HasVhost(vhost))
         {
             _diagnostics.Count(
                 _diagnostics.VhostRefusals,

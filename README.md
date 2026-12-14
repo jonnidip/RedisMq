@@ -68,9 +68,9 @@ Expected results:
 
 | Suite | Total | Failed | Warnings |
 |-------|-------|--------|----------|
-| `RedisMQ.Broker.Tests` | 420 | 0 | 0 |
-| `RedisMQ.Conformance` | 20 | 0 | 0 |
-| `RedisMQ.Redis.Tests` | 92 | 0 | 0 |
+| `RedisMQ.Broker.Tests` | 436 | 0 | 0 |
+| `RedisMQ.Conformance` | 22 | 0 | 0 |
+| `RedisMQ.Redis.Tests` | 94 | 0 | 0 |
 | `RedisMQ.Hosting.Tests` | 11 | 0 | 0 |
 | `dotnet build RedisMQ.sln` | — | 0 | 0 |
 
@@ -329,6 +329,9 @@ metric catalog, event ids and tracing rules.
   shared reaper; `x-max-length` with `x-overflow` drop-oldest or reject-publish.
 - **Per-vhost permissions** (configure/write/read regexes) that are **default-deny**,
   with plaintext or PBKDF2-SHA256 credentials.
+- **Runtime account management**: a thread-safe `BrokerAccountStore` behind
+  `AmqpBrokerServer.Accounts` adds, replaces and removes users, permissions and empty
+  vhosts while the broker serves.
 - **TLS** (`SslStream`) with PFX/PEM certificates and optional mutual TLS.
 - Zero external runtime dependencies in the core library (`net10.0`).
 
@@ -340,8 +343,9 @@ metric catalog, event ids and tracing rules.
   single channel; they do not add cross-channel or cross-connection atomicity.
 - **No `basic.recover` with `requeue=false`** (hard `not_implemented`), no
   `channel.flow` hard-close behavior (flow pauses a channel in this version).
-- **No vhost CRUD over the wire** and no runtime permission management: users,
-  vhosts and permissions are process configuration.
+- **No HTTP management UI or CRUD over the AMQP wire.** Users, vhosts and
+  permissions are managed in-process through `AmqpBrokerServer.Accounts`; the AMQP
+  wire carries no management methods.
 - **No message persistence for `InMemoryEngine`** — durability requires
   `RedisStreamRouteEngine` and a Redis reachable at publish time.
 - **Certificate paths and passwords are startup configuration.** Certificate file
@@ -484,13 +488,13 @@ the MTP client/server handshake - useful for fast, filtered runs or for isolatin
 runner problem. Build first (`dotnet build RedisMQ.sln`), then:
 
 ```bash
-# Unit tests (420 expected)
+# Unit tests (436 expected)
 dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dll
 
-# Conformance suite (20 expected)
+# Conformance suite (22 expected)
 dotnet exec tests\RedisMQ.Conformance\bin\Debug\net10.0\RedisMQ.Conformance.dll
 
-# Redis mirror/replay tests (92 expected; needs Redis on localhost:6379)
+# Redis mirror/replay tests (94 expected; needs Redis on localhost:6379)
 dotnet exec tests\RedisMQ.Redis.Tests\bin\Debug\net10.0\RedisMQ.Redis.Tests.dll
 
 # Hosting/configuration tests (11 expected)
@@ -609,6 +613,50 @@ public sealed class BrokerPrincipal
 Permissions are **default-deny**: an empty/missing user permission list denies every
 vhost, and a vhost the list does not mention cannot be opened at all. Empty regex
 patterns match only the empty name (effectively deny); `.*` grants everything.
+
+#### Runtime account management
+
+`AmqpBrokerServer.Accounts` exposes the live directory, so users, vhosts and
+permissions can change while the broker serves:
+
+```csharp
+public sealed class BrokerAccountStore
+{
+    public IReadOnlyList<string> Vhosts { get; }
+    public IReadOnlyList<BrokerUser> Users { get; }
+
+    public bool HasVhost(string vhost);
+    public BrokerUser? FindUser(string name);
+
+    public void SetUser(BrokerUser user);      // add or replace by name
+    public bool RemoveUser(string name);
+
+    public bool AddVhost(string vhost);        // false when already openable
+    public bool RemoveVhost(string vhost);     // false when not openable
+}
+
+public sealed class AmqpBrokerServer
+{
+    public BrokerAccountStore Accounts { get; }
+}
+```
+
+- Mutations apply to the **next authentication and `connection.open`**. A connection
+  that already authenticated keeps the principal and vhost captured at login; remove
+  or replace the account and the existing connection is not torn down.
+- Every `SetUser` validates the startup rules (exactly one credential form,
+  well-formed PBKDF2 hash, compilable permission regexes), and every vhost name —
+  configured or added at runtime — must be non-empty, at most 249 UTF-8 bytes, and
+  free of control characters and `{`/`}` (the Redis hash-tag delimiters). Invalid
+  input throws `BrokerConfigurationException` and leaves the prior state untouched.
+- `AddVhost` predeclares the default exchange and `amq.direct`; `RemoveVhost` is
+  **empty-only**. It throws `InvalidOperationException` while the vhost still holds
+  queues, bindings or user-declared exchanges, so a management call cannot silently
+  discard data.
+- `Users`, `Vhosts` and `FindUser` return defensive copies; the store is thread-safe
+  and consulted by every `WireConnection`.
+- This is a programmatic surface. There is no HTTP management UI and no AMQP
+  management extension; an embedder can project the store through its own endpoint.
 
 ### TLS
 
@@ -753,6 +801,11 @@ Documented and pinned by tests rather than hidden:
   mode/CA path or `MinTlsVersion` requires a restart.
 - **No guest-loopback restriction.** RabbitMQ's implicit "guest may only connect
   from localhost" rule is not enforced; configure permissions instead.
+- **Runtime account changes do not affect live connections.** An existing
+  connection keeps the principal and vhost it authenticated with; removing a user or
+  revoking a permission governs the next login, not traffic already in flight.
+- **Vhost removal never cascades.** It is refused while queues, bindings or custom
+  exchanges remain; there is no `if-empty` bypass or forced delete.
 - **Durable/auto-delete flags** are stored and replayed but the engine does not fsync
   queue metadata; Redis persistence settings govern survival.
 
@@ -792,7 +845,8 @@ conformance gate have since landed. AMQP transactions followed as the v1.1 proto
 addition. Remaining for a production v1:
 
 - **Connection/channel profiles** and tuning beyond RabbitMQ defaults.
-- **Operational hardening**: a management surface for users/vhosts/permissions.
+- **HTTP management API**: an optional admin endpoint over the existing
+  `BrokerAccountStore` (the in-process management surface has landed).
 
 ---
 

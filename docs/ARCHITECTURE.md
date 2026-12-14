@@ -103,8 +103,10 @@ The lowest layer. Turns raw bytes into AMQP frames and back.
 | `ChannelContext` | One channel's FSM, content assembly, consume handlers, ack/nack/settle ledger, prefetch credits, confirm state, flow state, permission checks and the serialized writer chain. |
 | `PendingConfirm` | One publish waiting on the confirm loop. |
 | `BrokerServerOptions` | Port, vhosts, users, tune values, confirm limits, reaper interval, TLS. Also `BrokerUser` / `BrokerPermission`. |
+| `BrokerAccountStore` | The live, thread-safe account directory behind `AmqpBrokerServer.Accounts`; runtime add/replace/remove for users and vhosts. |
 | `BrokerPassword` | PBKDF2-SHA256 hashing and fixed-time verification. |
 | `BrokerPrincipal` | Compiled configure/write/read regex triples per vhost. |
+| `IVhostLifecycle` | Engine hook for runtime vhost add (predeclare built-ins) and empty-only remove. |
 | `BrokerTlsOptions` | TLS certificate, mTLS, protocol floor, handshake budget and reload interval. |
 | `BrokerConfigurationException` | Invalid configuration at startup. |
 | `HeartbeatWatchdog` | Silence policing: kill at 2× negotiated heartbeat. |
@@ -531,9 +533,20 @@ the `XADD`, so nothing is mirrored.
 
 ## Permissions
 
-Accounts are configured, not managed over the wire. `BrokerServerOptions.Validate`
-rejects duplicate names, missing/ambiguous credential forms, malformed PBKDF2 hashes
-and invalid regexes at startup.
+Accounts are configured at startup and can be managed at runtime through
+`AmqpBrokerServer.Accounts` (a thread-safe `BrokerAccountStore`). The same validation
+runs in both paths: `BrokerServerOptions.Validate` rejects duplicate names,
+missing/ambiguous credential forms, malformed PBKDF2 hashes and invalid regexes, and
+`BrokerAccountStore.SetUser`/`AddVhost` apply the per-account and vhost-name rules to
+every mutation. The directory is transport-agnostic: the AMQP wire has no management
+methods and the broker ships no HTTP admin endpoint.
+
+A connection captures its account when PLAIN authentication succeeds. Runtime changes
+therefore govern the next authentication and `connection.open`; they do not rewrite a
+live connection's principal. Vhost add/remove is delegated to the engine through
+`IVhostLifecycle`: adding predeclares the built-in exchanges (and mirrors the declares
+in the Redis engine), while removal is refused while the vhost still holds queues,
+bindings or custom exchanges.
 
 After PLAIN authentication, `WireConnection` builds one `BrokerPrincipal` per
 connection:

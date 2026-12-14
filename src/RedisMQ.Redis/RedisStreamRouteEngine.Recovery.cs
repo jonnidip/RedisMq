@@ -230,7 +230,7 @@ public sealed partial class RedisStreamRouteEngine
         ct.ThrowIfCancellationRequested();
         TopologySnapshot snapshot = _memory.SnapshotTopology();
 
-        foreach (string vhost in _vhosts)
+        foreach (string vhost in VhostsSnapshot())
         {
             ct.ThrowIfCancellationRequested();
             string tempKey = RedisKeys.TopologyResyncKey(vhost);

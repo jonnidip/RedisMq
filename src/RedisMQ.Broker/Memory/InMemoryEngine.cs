@@ -27,7 +27,7 @@ internal enum DeadLetterDisposition
 /// Queue deletion exists only through the reaper (x-expires) and the Redis
 /// engine's exclusive/auto-delete reconciliation.
 /// </summary>
-public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IDisposable
+public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLifecycle, IDisposable
 {
     private readonly object _lock = new();
     private readonly Dictionary<(string Vhost, string Name), ExchangeInfo> _exchanges = [];
@@ -71,8 +71,59 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IDisposab
 
         foreach (string vhost in vhosts)
         {
-            DeclareExchange(new ExchangeInfo(vhost, "", "direct", Durable: true));
-            DeclareExchange(new ExchangeInfo(vhost, "amq.direct", "direct", Durable: true));
+            AddVhost(vhost);
+        }
+    }
+
+    /// <summary>Makes a runtime vhost usable: under the engine gate it predeclares the
+    /// same two built-in exchanges the constructor does for startup vhosts. An
+    /// already-known vhost is a no-op, so a repeated management call cannot change a
+    /// declaration.</summary>
+    public void AddVhost(string vhost)
+    {
+        lock (_lock)
+        {
+            if (_exchanges.ContainsKey((vhost, "")))
+            {
+                return;
+            }
+
+            _exchanges[(vhost, "")] =
+                new ExchangeInfo(vhost, "", "direct", Durable: true);
+            _exchanges[(vhost, "amq.direct")] =
+                new ExchangeInfo(vhost, "amq.direct", "direct", Durable: true);
+        }
+    }
+
+    /// <summary>Drops an empty runtime vhost. Refuses (throws) while it still owns a
+    /// queue, a binding or a user-declared exchange: silently discarding those would
+    /// turn a management request into data loss.</summary>
+    public void RemoveVhost(string vhost)
+    {
+        lock (_lock)
+        {
+            if (_queues.Keys.Any(key => key.Vhost == vhost)
+                || _delivery.Keys.Any(key => key.Vhost == vhost))
+            {
+                throw new InvalidOperationException(
+                    $"Cannot remove vhost '{vhost}': it still contains queues");
+            }
+
+            if (_bindings.Any(binding => binding.Vhost == vhost))
+            {
+                throw new InvalidOperationException(
+                    $"Cannot remove vhost '{vhost}': it still contains bindings");
+            }
+
+            if (_exchanges.Keys.Any(key =>
+                key.Vhost == vhost && key.Name is not "" and not "amq.direct"))
+            {
+                throw new InvalidOperationException(
+                    $"Cannot remove vhost '{vhost}': it still contains exchanges");
+            }
+
+            _exchanges.Remove((vhost, ""));
+            _exchanges.Remove((vhost, "amq.direct"));
         }
     }
 

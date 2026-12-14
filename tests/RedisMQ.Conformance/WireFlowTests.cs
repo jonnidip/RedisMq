@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Text;
 using RedisMQ.Broker.Codec;
 using RedisMQ.Broker.Protocol;
+using RedisMQ.Broker.Server;
 using Xunit;
 
 namespace RedisMQ.Conformance;
@@ -16,6 +17,27 @@ namespace RedisMQ.Conformance;
 /// </summary>
 public sealed class WireFlowTests
 {
+    [Fact]
+    public async Task User_added_at_runtime_authenticates_over_a_real_socket()
+    {
+        await using TestBrokerHost host = TestBrokerHost.Start();
+        host.Accounts.SetUser(BrokerUser.FullAccess("late", "pw", "/"));
+
+        await using SocketWireClient client = await ConnectAsync(host);
+        await HandshakeAsAsync(client, "late", "pw", "/");
+    }
+
+    [Fact]
+    public async Task Vhost_added_at_runtime_opens_over_a_real_socket()
+    {
+        await using TestBrokerHost host = TestBrokerHost.Start();
+        host.Accounts.SetUser(BrokerUser.FullAccess("guest", "guest", "/", "/team"));
+        Assert.True(host.Accounts.AddVhost("/team"));
+
+        await using SocketWireClient client = await ConnectAsync(host);
+        await HandshakeAsAsync(client, "guest", "guest", "/team");
+    }
+
     [Fact]
     public async Task Channel_flow_true_answers_flow_ok_and_a_publish_still_delivers()
     {
@@ -88,24 +110,30 @@ public sealed class WireFlowTests
 
     private static async Task HandshakeAsync(SocketWireClient client)
     {
+        await HandshakeAsAsync(client, "guest", "guest", "/");
+    }
+
+    private static async Task HandshakeAsAsync(
+        SocketWireClient client, string username, string password, string vhost)
+    {
         await client.SendAsync("AMQP\x00\x00\x09\x01"u8.ToArray());
         _ = await client.ReadMethodAsync(10, 10); // connection.start
-        await client.SendAsync(StartOkFrame());
+        await client.SendAsync(StartOkFrame(username, password));
         _ = await client.ReadMethodAsync(10, 30); // connection.tune
         await client.SendAsync(TuneOkFrame(2047, 131072, 0)); // heartbeat 0 disables the watchdog
-        await client.SendAsync(OpenFrame("/"));
+        await client.SendAsync(OpenFrame(vhost));
         _ = await client.ReadMethodAsync(10, 41); // connection.open-ok
 
         await client.SendAsync(MethodFrameOn(1, ChannelOpenFrame()));
         _ = await client.ReadMethodOnChannelAsync(1, 20, 11); // channel.open-ok
     }
 
-    private static byte[] StartOkFrame()
+    private static byte[] StartOkFrame(string username = "guest", string password = "guest")
     {
         AmqpMethod method = NewMethod("connection.start-ok");
         method.Set("client-properties", new FieldTable([new("product", FieldValue.From("wire-flow-client"))]));
         method.Set("mechanism", "PLAIN");
-        method.Set("response", Encoding.UTF8.GetBytes("\0guest\0guest"));
+        method.Set("response", Encoding.UTF8.GetBytes($"\0{username}\0{password}"));
         method.Set("locale", "en_US");
         return MethodFrameOn(0, method);
     }

@@ -8,8 +8,8 @@ there).
 
 | Namespace | Contents |
 |-----------|----------|
-| `RedisMQ.Broker.Server` | `AmqpBrokerServer`, `WireConnection`, `ChannelContext`, `PendingConfirm`, `BrokerServerOptions`, `BrokerUser`, `BrokerPermission`, `BrokerPassword`, `BrokerPrincipal`, `BrokerTlsOptions`, `BrokerConfigurationException`, `HeartbeatWatchdog`, `IChannelDeliveryHost`, `ChannelOutcome*` |
-| `RedisMQ.Broker.Memory` | `InMemoryEngine`, `InMemoryQueue`, `InMemoryMessage`, `ExchangeInfo`, `QueueInfo`, `IRouteEngine`, `IQueueConsumer`, `ConsumeRegisterOutcome`, `GetClaimOutcome`, `EnqueueReceipt`, `EngineDelta`, `QueuedMessage`, `QueuedMessageRef` |
+| `RedisMQ.Broker.Server` | `AmqpBrokerServer`, `WireConnection`, `ChannelContext`, `PendingConfirm`, `BrokerServerOptions`, `BrokerAccountStore`, `BrokerUser`, `BrokerPermission`, `BrokerPassword`, `BrokerPrincipal`, `BrokerTlsOptions`, `BrokerConfigurationException`, `HeartbeatWatchdog`, `IChannelDeliveryHost`, `ChannelOutcome*` |
+| `RedisMQ.Broker.Memory` | `InMemoryEngine`, `InMemoryQueue`, `InMemoryMessage`, `ExchangeInfo`, `QueueInfo`, `IRouteEngine`, `IVhostLifecycle`, `IQueueConsumer`, `ConsumeRegisterOutcome`, `GetClaimOutcome`, `EnqueueReceipt`, `EngineDelta`, `QueuedMessage`, `QueuedMessageRef` |
 | `RedisMQ.Broker.Codec` | `ByteReader`, `ByteWriter`, `FieldTable`, `FieldValue`, `AmqpFrame`, `FrameDecoder`, `FrameWriter`, `ContentHeaderCodec`, `ContentProperties`, `ContentHeader`, `MethodCodec`, `AmqpMethod`, `AmqpDecodeException`, `AmqpEncodeException`, `AmqpProtocolException` |
 | `RedisMQ.Broker.Protocol` | `MethodRegistry`, `MethodSchema`, `AmqpField`, `ContentProperty`, `AmqpConstants`, `WireType`, `Direction` |
 | `RedisMQ.Broker.Transport` | `TransportSide`, `TransportPair`, `IListenerTransport`, `SocketListener`, `TlsSocketListener`, `BrokerCertificate`, `BrokerListeners` |
@@ -39,6 +39,7 @@ public sealed class AmqpBrokerServer
                             BrokerDiagnostics? diagnostics = null);
 
     public BrokerDiagnostics Diagnostics { get; }
+    public BrokerAccountStore Accounts { get; }
     public Task StartAsync();
     public Task StopAsync();
     public BrokerHealth GetHealth();
@@ -81,7 +82,7 @@ public sealed class BrokerServerOptions
 | Property | Meaning |
 |----------|---------|
 | `Port` | Plaintext listener port. `0` asks the OS for an ephemeral port; a negative value disables the plaintext listener (TLS-only deployments). |
-| `Vhosts` | Virtual hosts the broker can open. Opening is still permission-gated per user. |
+| `Vhosts` | Virtual hosts the broker can open. Names must be non-empty, at most 249 UTF-8 bytes, and free of control characters and `{`/`}`. Opening is still permission-gated per user; `Accounts.AddVhost` extends the set at runtime. |
 | `Users` | PLAIN accounts. Empty by default: nobody can authenticate until a user is configured. |
 | `FrameMax` / `ChannelMax` / `Heartbeat` | Values offered at `connection.tune`. `ChannelMax` caps simultaneously open channels; 0 means no limit. |
 | `ConfirmQueueCapacity` | Admitted-but-unflushed confirms per connection. A full pipeline blocks the frame pump (backpressure), never drops or invents a confirm. |
@@ -91,7 +92,8 @@ public sealed class BrokerServerOptions
 
 `Validate()` throws `BrokerConfigurationException` for: two users with the same name;
 a user with both or neither of `Password`/`PasswordHash`; a malformed PBKDF2 hash; or
-an invalid permission regex. `StartAsync` calls it automatically.
+an invalid permission regex. `StartAsync` calls it automatically. The runtime
+`BrokerAccountStore` applies the same per-account rules to each mutation.
 
 ### `BrokerUser` / `BrokerPermission`
 
@@ -132,8 +134,8 @@ public static class BrokerPassword
 
 Hash encoding: `pbkdf2-sha256$<iterations>$<base64 salt>$<base64 hash>` with 210,000
 iterations, a 16-byte salt and a 32-byte hash. Verification is fixed-time and refuses
-malformed or unsupported hashes. `IsWellFormed` is internal and used by
-`BrokerServerOptions.Validate`.
+malformed or unsupported hashes. `IsWellFormed` is used by
+`BrokerServerOptions.Validate` and the runtime account store.
 
 ### `BrokerPrincipal`
 
@@ -159,6 +161,52 @@ public sealed class BrokerPrincipal
 - An empty pattern compiles as `\A\z`, so it matches only the empty name
   (effectively deny), not every name.
 - The first matching vhost entry wins.
+
+### `BrokerAccountStore` / `IVhostLifecycle`
+
+The live directory behind `AmqpBrokerServer.Accounts`. Every `WireConnection` reads it
+for authentication and `connection.open`, so changes apply without a restart.
+
+```csharp
+public sealed class BrokerAccountStore
+{
+    public BrokerAccountStore(IReadOnlyList<string> vhosts,
+                              IReadOnlyList<BrokerUser> users,
+                              IVhostLifecycle? lifecycle = null);
+
+    public IReadOnlyList<string> Vhosts { get; }
+    public IReadOnlyList<BrokerUser> Users { get; }
+
+    public bool HasVhost(string vhost);
+    public BrokerUser? FindUser(string name);
+    public void SetUser(BrokerUser user);
+    public bool RemoveUser(string name);
+    public bool AddVhost(string vhost);
+    public bool RemoveVhost(string vhost);
+}
+
+public interface IVhostLifecycle
+{
+    void AddVhost(string vhost);
+    void RemoveVhost(string vhost);
+}
+```
+
+- `SetUser` is add-or-replace by name and applies the `BrokerUser` validation above.
+  `RemoveUser`, `AddVhost` and `RemoveVhost` return whether state changed.
+- `FindUser`, `Users` and `Vhosts` return defensive copies; mutating a snapshot does
+  not affect the directory.
+- `AddVhost` predeclares the default exchange and `amq.direct` through the engine.
+  Names must be non-empty, at most 249 UTF-8 bytes, and free of control characters
+  and `{`/`}` (the Redis hash-tag delimiters). Invalid names throw
+  `BrokerConfigurationException`.
+- `RemoveVhost` is empty-only: the engine throws `InvalidOperationException` while the
+  vhost still holds queues, bindings or user-declared exchanges, and the directory is
+  left unchanged. `InMemoryEngine` and `RedisStreamRouteEngine` implement
+  `IVhostLifecycle`; the Redis engine also mirrors added built-in exchanges into the
+  topology stream.
+- Runtime changes govern new connections. A connection already authenticated keeps
+  the principal it captured.
 
 ### `BrokerTlsOptions`
 
@@ -243,9 +291,10 @@ Key internals (documented for maintainers):
 
 - Connection FSM: `AwaitStartOk` → `AwaitTuneOk` → `AwaitOpen` → `Serving` →
   `ClosingByServer`.
-- PLAIN authentication resolves a `BrokerUser` with `BrokerPassword.Verify`, then
-  builds a `BrokerPrincipal`.
-- `connection.open` checks `BrokerServerOptions.Vhosts` (unknown → 402), then
+- PLAIN authentication resolves a `BrokerUser` from the server's live
+  `BrokerAccountStore` with `BrokerPassword.Verify`, then builds a
+  `BrokerPrincipal`.
+- `connection.open` checks the account store's vhost set (unknown → 402), then
   `BrokerPrincipal.IsKnownVhost`; an unlisted vhost is a **hard 403 access-refused**
   close (default-deny).
 - `_writeGate` (`SemaphoreSlim(1,1)`) serializes every wire write across the frame

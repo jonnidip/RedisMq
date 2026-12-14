@@ -16,9 +16,9 @@
 RedisMQ.sln
 src/RedisMQ.Broker/          # core engine (zero external deps, net10.0)
 src/RedisMQ.Redis/           # Redis Streams write-ahead engine (StackExchange.Redis)
-tests/RedisMQ.Broker.Tests/  # codec/FSM/engine/server/permission/TLS tests (420)
-tests/RedisMQ.Conformance/   # RabbitMQ.Client 7.x conformance over sockets (20)
-tests/RedisMQ.Redis.Tests/   # Redis mirror/replay/dedupe tests (92)
+tests/RedisMQ.Broker.Tests/  # codec/FSM/engine/server/permission/TLS tests (436)
+tests/RedisMQ.Conformance/   # RabbitMQ.Client 7.x conformance over sockets (22)
+tests/RedisMQ.Redis.Tests/   # Redis mirror/replay/dedupe tests (94)
 benchmarks/RedisMQ.Benchmarks/ # real-client performance gate and JSON report
 .github/workflows/ci.yml     # ubuntu-latest, dotnet 10.0.x
 ```
@@ -27,9 +27,9 @@ benchmarks/RedisMQ.Benchmarks/ # real-client performance gate and JSON report
 
 | Suite | Total | Failed | Warnings | Runner |
 |-------|-------|--------|----------|--------|
-| `RedisMQ.Broker.Tests` | 420 | 0 | 0 | `dotnet test` |
-| `RedisMQ.Conformance` | 20 | 0 | 0 | `dotnet test` |
-| `RedisMQ.Redis.Tests` | 92 | 0 | 0 | `dotnet test` (Redis required) |
+| `RedisMQ.Broker.Tests` | 436 | 0 | 0 | `dotnet test` |
+| `RedisMQ.Conformance` | 22 | 0 | 0 | `dotnet test` |
+| `RedisMQ.Redis.Tests` | 94 | 0 | 0 | `dotnet test` (Redis required) |
 | `RedisMQ.Hosting.Tests` | 11 | 0 | 0 | `dotnet test` |
 | `dotnet build RedisMQ.sln` | — | — | 0 | — |
 
@@ -47,6 +47,7 @@ benchmarks/RedisMQ.Benchmarks/ # real-client performance gate and JSON report
 | M3 | Direct/fanout/topic/headers exchanges, flow pause, `x-max-length`, connection reconcile | Complete |
 | M4 | Durable identity/receipts, ack/requeue mirroring, DLX/TTL/queue expiry, permissions + PBKDF2, TLS | **Part 1 complete (v1 functional surface)** |
 | v1.1 | AMQP transactions: buffered publishes and settlements, ordered commit, rollback, 10,000-publish cap | Complete |
+| post-v1.1 | Channel-max negotiation/enforcement; runtime `BrokerAccountStore` for users, vhosts and permissions | Complete |
 
 ### What M4 part 1 delivered
 

@@ -18,6 +18,7 @@ public sealed class AmqpBrokerServer
 {
     private readonly BrokerServerOptions _options;
     private readonly IRouteEngine _engine;
+    private readonly BrokerAccountStore _accounts;
     private readonly IReadOnlyList<IListenerTransport> _listeners;
     private readonly BrokerDiagnostics _diagnostics;
     private readonly BrokerRuntimeState _runtime = new();
@@ -57,7 +58,16 @@ public sealed class AmqpBrokerServer
         _engine = engine ?? throw new ArgumentNullException(nameof(engine));
         _listeners = listeners ?? throw new ArgumentNullException(nameof(listeners));
         _diagnostics = diagnostics ?? new BrokerDiagnostics();
+        _accounts = new BrokerAccountStore(
+            options.Vhosts,
+            options.Users,
+            engine as IVhostLifecycle);
     }
+
+    /// <summary>The live account directory: the runtime management surface for users,
+    /// vhosts and permissions. Reads and mutations are thread-safe; changes govern the
+    /// next authentication and <c>connection.open</c>, not traffic already in flight.</summary>
+    public BrokerAccountStore Accounts => _accounts;
 
     /// <summary>The connection/channel/unacked counters the health snapshot and the
     /// observable gauges read.</summary>
@@ -367,6 +377,7 @@ public sealed class AmqpBrokerServer
                 side,
                 _diagnostics,
                 _runtime,
+                _accounts,
                 listenerKind);
             await connection.RunAsync(ct); // server shutdown cancels this token
         }

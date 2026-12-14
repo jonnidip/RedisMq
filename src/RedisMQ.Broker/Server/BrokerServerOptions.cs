@@ -91,24 +91,7 @@ public sealed class BrokerServerOptions
                 throw new BrokerConfigurationException($"Duplicate broker user '{user.Name}'");
             }
 
-            bool hasPassword = user.Password is not null;
-            bool hasHash = user.PasswordHash is not null;
-            if (hasPassword == hasHash)
-            {
-                throw new BrokerConfigurationException(
-                    $"Broker user '{user.Name}' must set exactly one of Password or PasswordHash");
-            }
-
-            if (hasHash && !BrokerPassword.IsWellFormed(user.PasswordHash!))
-            {
-                throw new BrokerConfigurationException(
-                    $"Broker user '{user.Name}' has a malformed PasswordHash " +
-                    "(expected pbkdf2-sha256$<iterations>$<base64 salt>$<base64 hash>)");
-            }
-
-            // Compiles every permission triple; it throws BrokerConfigurationException
-            // for an invalid pattern, which is exactly the startup contract.
-            _ = new BrokerPrincipal(user.Name, user.Permissions ?? []);
+            ValidateUser(user);
         }
 
         // Zero would cancel every handshake immediately and a negative value makes
@@ -119,5 +102,38 @@ public sealed class BrokerServerOptions
             throw new BrokerConfigurationException(
                 "Broker:Tls:HandshakeTimeout must be greater than zero");
         }
+    }
+
+    /// <summary>The per-account half of <see cref="Validate"/>: exactly one credential
+    /// form, a well-formed PBKDF2 hash when hashed, a non-empty name, and a permission
+    /// list whose every regex compiles. The runtime account directory calls this for
+    /// every add or replace, so a live management call cannot install an account the
+    /// broker would have refused at startup.</summary>
+    internal static void ValidateUser(BrokerUser user)
+    {
+        ArgumentNullException.ThrowIfNull(user);
+        if (string.IsNullOrEmpty(user.Name))
+        {
+            throw new BrokerConfigurationException("Broker user names must not be empty");
+        }
+
+        bool hasPassword = user.Password is not null;
+        bool hasHash = user.PasswordHash is not null;
+        if (hasPassword == hasHash)
+        {
+            throw new BrokerConfigurationException(
+                $"Broker user '{user.Name}' must set exactly one of Password or PasswordHash");
+        }
+
+        if (hasHash && !BrokerPassword.IsWellFormed(user.PasswordHash!))
+        {
+            throw new BrokerConfigurationException(
+                $"Broker user '{user.Name}' has a malformed PasswordHash " +
+                "(expected pbkdf2-sha256$<iterations>$<base64 salt>$<base64 hash>)");
+        }
+
+        // Compiles every permission triple; it throws BrokerConfigurationException
+        // for an invalid pattern, which is exactly the startup contract.
+        _ = new BrokerPrincipal(user.Name, user.Permissions ?? []);
     }
 }

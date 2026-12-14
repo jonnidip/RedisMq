@@ -1457,6 +1457,54 @@ public sealed class RedisStreamRouteEngineTests
         Assert.Equal(8, engine.DrainerBatchSizeForTest);
     }
 
+    [Fact]
+    public async Task Runtime_vhost_add_predeclares_defaults_and_mirrors_them()
+    {
+        var db = TryConnectRedis();
+        if (db is null)
+        {
+            return; // Redis unavailable: skip gracefully
+        }
+
+        string vhost = $"/add-vhost-{Guid.NewGuid():N}";
+
+        await using var engine = new RedisStreamRouteEngine(
+            db, ["/"], replayOnStart: false, drainerCapacity: 1024);
+
+        engine.AddVhost(vhost);
+
+        Assert.NotNull(engine.GetExchange(vhost, ""));
+        Assert.NotNull(engine.GetExchange(vhost, "amq.direct"));
+        await WaitUntilAsync(
+            async () => await db.StreamLengthAsync(RedisKeys.TopologyKey(vhost)) >= 2,
+            "the built-in exchange declares to be mirrored");
+    }
+
+    [Fact]
+    public async Task Runtime_vhost_remove_is_empty_only()
+    {
+        var db = TryConnectRedis();
+        if (db is null)
+        {
+            return; // Redis unavailable: skip gracefully
+        }
+
+        string occupied = $"/remove-occupied-{Guid.NewGuid():N}";
+        string empty = $"/remove-empty-{Guid.NewGuid():N}";
+
+        await using var engine = new RedisStreamRouteEngine(
+            db, ["/"], replayOnStart: false, drainerCapacity: 1024, enforceEvictionGate: false);
+
+        engine.AddVhost(occupied);
+        engine.DeclareQueue(new QueueInfo(occupied, "orders"));
+        Assert.Throws<InvalidOperationException>(() => { engine.RemoveVhost(occupied); });
+        Assert.NotNull(engine.GetQueue(occupied, "orders"));
+
+        engine.AddVhost(empty);
+        engine.RemoveVhost(empty);
+        Assert.Null(engine.GetExchange(empty, ""));
+    }
+
     private static async Task WaitUntilAsync(Func<Task<bool>> condition, string description)
     {
         DateTime deadline = DateTime.UtcNow.AddSeconds(5);

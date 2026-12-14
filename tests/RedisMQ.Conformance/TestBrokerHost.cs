@@ -37,6 +37,10 @@ public sealed class TestBrokerHost : IAsyncDisposable, IDisposable
     /// <summary>The TLS port when a TLS listener is running; null otherwise.</summary>
     public int? TlsPort => _tlsPort;
 
+    /// <summary>The live account directory; a conformance test can add or remove
+    /// accounts and vhosts while the broker serves.</summary>
+    public BrokerAccountStore Accounts => _server.Accounts;
+
     /// <summary>The TLS listener when TLS is enabled; null otherwise. Lets a test or host
     /// trigger a manual certificate reload.</summary>
     public TlsSocketListener? TlsListener =>
