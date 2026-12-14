@@ -337,6 +337,50 @@ is documented at-least-once behavior.
 
 ---
 
+## Transactions
+
+`tx.select` puts a channel into transactional mode (`tx.select-ok`; selecting again
+is idempotent and preserves the buffer). Transactional mode and publisher confirms are
+mutually exclusive; each switch answers RabbitMQ's pinned 406 instead of changing
+modes. `ChannelContext._tx` holds the pending work:
+
+- `TxPublish` entries record the routed targets, properties, body, mandatory flag and
+  the publish span. Routing and permission checks already ran, so the message is
+  destined for those queues but no copy has been enqueued.
+- `SettleBatch` entries hold an ack/reject/nack and the `Unacked` entry it targeted.
+  The delivery tag is claimed in `ClaimedTags`, but the ledger entry stays in
+  `_unacked` and `_outstandingBytes` is untouched, so prefetch and byte credit are not
+  released before commit.
+- At most `MaxTxMessages` (10,000) publishes may be buffered; the next one is a soft
+  406 at `basic.publish`.
+
+`tx.commit` swaps in a fresh transaction and then:
+
+1. Delivers every buffered publish in publish order through `DeliverTxPublish` — the
+   same enqueue path as a normal publish, including deferred publish metrics and span
+   completion. Mandatory-unroutable copies queue their `basic.return`.
+2. Applies the buffered settlements in call order. `ApplyTxSettlements` removes the
+   ledger entries and subtracts `_outstandingBytes` under `_deliveryLock`, releases
+   the lock, then calls the engine — the same lock order as the delivery pump.
+3. Schedules the collected returns, then answers `tx.commit-ok` through the writer
+   chain.
+
+A copy that is refused or rejected does not stop the batch: every remaining copy is
+still attempted, and the channel then closes with a soft 406
+`partial tx completion`. `tx.rollback` drops the publish buffer (ending its spans as
+`abandoned`) and releases the claimed tags without touching the ledger or credits. On
+channel teardown, buffered publishes are discarded and the ledger — including any
+delivery whose settlement was buffered — is requeued as usual. `basic.recover` clears
+the settlement buffer because it has already requeued those deliveries.
+
+All `_tx` mutation happens on the connection's frame-loop task, which also runs
+dispatch, recover and teardown; that serialization is what keeps commit from racing
+ledger cleanup without another lock. Like a non-confirm publish, commit does not await
+the Redis mirror's durability receipt; see the deviations in
+[PROTOCOL.md](PROTOCOL.md#known-deviations-from-rabbitmq).
+
+---
+
 ## Durability Mirroring
 
 `RedisStreamRouteEngine` keeps `InMemoryEngine` as the system of record and mirrors

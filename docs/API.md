@@ -313,9 +313,10 @@ at 10,000 publishes per transaction.
 
 At commit the publishes are delivered in publish order, then settlements are applied in
 call order, then `tx.commit-ok` is written. Mandatory-unroutable returns precede the
-commit-ok. A failing copy makes the commit a soft 406 `partial tx completion` after the
-earlier copies have landed. Buffered acks never leave the unacked ledger, so rollback,
-`basic.recover` and channel teardown all keep their usual semantics.
+commit-ok. A failing copy makes the commit a soft 406 `partial tx completion`; the
+remaining copies are still attempted. A buffered settlement stays in the unacked ledger
+until commit, so rollback, `basic.recover` and channel teardown keep their usual
+semantics (rollback makes the tag settleable again; recover and teardown requeue it).
 
 Diagnostics follow the commit, not the buffer: `redismq.publishes`,
 `redismq.publish.size` and the `amqp.publish` span belong to the commit (a rolled-back

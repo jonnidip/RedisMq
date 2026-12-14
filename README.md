@@ -4,7 +4,8 @@ RedisMQ is an AMQP 0-9-1 (RabbitMQ dialect) wire server whose message store is a
 **Redis Streams write-ahead log** behind a synchronous, in-memory system of record.
 Real RabbitMQ client libraries connect over TCP (optionally TLS), authenticate with
 PLAIN, declare exchanges and queues, publish, consume with prefetch credits, settle
-with ack/nack/reject, and receive **honest publisher confirms** that only acknowledge
+with ack/nack/reject, batch work in **AMQP transactions** (`tx.select`/`tx.commit`/
+`tx.rollback`), and receive **honest publisher confirms** that only acknowledge
 durability once every fan-out `XADD` has been accepted by Redis.
 
 The core library (`RedisMQ.Broker`) has **zero external dependencies**; Redis and
@@ -13,9 +14,10 @@ connection the broker still runs, memory-only, but makes no durability promise.
 
 This is the **M4 part-1 / v1-completeness** milestone: durable message identity,
 honest confirms, ack/requeue mirroring, dead-lettering, TTL and queue expiry,
-per-vhost permissions with PBKDF2 password hashes, and TLS with optional mutual TLS.
-Packaging (`RedisMQ.Hosting`, container image) and the multi-client conformance gate
-have since landed. What remains for a production v1 is listed in
+per-vhost permissions with PBKDF2 password hashes, TLS with optional mutual TLS, and
+AMQP transactions (`tx.select`/`tx.commit`/`tx.rollback`). Packaging
+(`RedisMQ.Hosting`, container image) and the multi-client conformance gate have since
+landed. What remains for a production v1 is listed in
 [What's next](#whats-next).
 
 ---
@@ -239,6 +241,10 @@ RedisMQ is deliberately explicit about what a confirm means.
   confirm.
 - Confirmation mode is off by default. `confirm.select` enables it per channel;
   `confirm.select-ok` is the reply.
+- `tx.commit-ok` means the engine accepted every buffered copy, matching the
+  non-confirm publish contract: the Redis mirror's durability receipt is not awaited.
+  Use publisher confirms when the client needs a durability answer. A channel is
+  transactional or in confirm mode, never both.
 - Acknowledgments, rejects and requeues are mirrored to Redis. The mirror applies
   **enqueue/mutate first, remove second**, so a crash between the two can duplicate
   a message on replay but never lose a live one.
@@ -700,6 +706,10 @@ Full detail lives in [docs/PROTOCOL.md](docs/PROTOCOL.md).
 - Exchange types: `direct`, `fanout`, `topic`, `headers`.
 - `basic.publish` assembles content, routes, enqueues, and — on a confirm-mode
   channel — emits exactly one ordered confirm outcome per publish.
+- `tx.select` buffers publishes and settlements on the channel; `tx.commit` applies
+  them in order and answers `tx.commit-ok`, while `tx.rollback` discards them. The
+  buffer is capped at 10,000 publishes, and a failing commit copy is a soft 406
+  `partial tx completion` after the remaining copies are attempted.
 - A relative `expiration` property is converted to an absolute deadline at publish
   time and preserved across requeue; dead-letter copies clear it.
 - Dead-letter copies reset `DeliveryCount` to 0 and carry `x-death`
@@ -780,7 +790,8 @@ recorded baseline.
 ## What's Next
 
 M4 part 1 completes the functional v1 surface, and packaging plus the multi-client
-conformance gate have since landed. Remaining for a production v1:
+conformance gate have since landed. AMQP transactions followed as the v1.1 protocol
+addition. Remaining for a production v1:
 
 - **Connection/channel profiles** and tuning beyond RabbitMQ defaults.
 - **Operational hardening**: a management surface for users/vhosts/permissions.

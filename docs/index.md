@@ -3,8 +3,8 @@
 | Document | Description |
 |----------|-------------|
 | [`README.md`](../README.md) | Project overview, quick start, durability contract, architecture summary |
-| [`ARCHITECTURE.md`](ARCHITECTURE.md) | Internal architecture, layers, lifecycle, confirms, durability mirroring, DLX/TTL, permissions, TLS |
-| [`PROTOCOL.md`](PROTOCOL.md) | AMQP 0-9-1 wire dialect, method set, queue arguments, confirms, error codes, deviations |
+| [`ARCHITECTURE.md`](ARCHITECTURE.md) | Internal architecture, layers, lifecycle, confirms, transactions, durability mirroring, DLX/TTL, permissions, TLS |
+| [`PROTOCOL.md`](PROTOCOL.md) | AMQP 0-9-1 wire dialect, method set, queue arguments, confirms, transactions, error codes, deviations |
 | [`CONFORMANCE.md`](CONFORMANCE.md) | C# and multi-client (Pika, amqplib, Java, Go) conformance guide and complementary coverage |
 | [`API.md`](API.md) | API reference for `RedisMQ.Broker` and `RedisMQ.Redis` |
 | [`PERFORMANCE.md`](PERFORMANCE.md) | Benchmark scenarios, the v1 envelope gate, JSON report and measured baseline |
@@ -46,6 +46,7 @@ benchmarks/RedisMQ.Benchmarks/ # real-client performance gate and JSON report
 | M2 | Durable topology, publisher confirms, ordered pipeline | Complete |
 | M3 | Direct/fanout/topic/headers exchanges, flow pause, `x-max-length`, connection reconcile | Complete |
 | M4 | Durable identity/receipts, ack/requeue mirroring, DLX/TTL/queue expiry, permissions + PBKDF2, TLS | **Part 1 complete (v1 functional surface)** |
+| v1.1 | AMQP transactions: buffered publishes and settlements, ordered commit, rollback, 10,000-publish cap | Complete |
 
 ### What M4 part 1 delivered
 
