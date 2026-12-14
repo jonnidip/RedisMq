@@ -69,7 +69,8 @@ benchmarks/RedisMQ.Benchmarks/ # real-client performance gate and JSON report
 - Connection/channel profiles and tuning beyond RabbitMQ defaults.
 - Performance: the pipelined Redis mirror and the v1 envelope gate have landed; see
   [`PERFORMANCE.md`](PERFORMANCE.md).
-- Operational hardening: runtime user/vhost/permission management.
+- Optional HTTP management API over the existing `BrokerAccountStore`; in-process
+  runtime user/vhost/permission management has landed.
 
 ## SDD artifacts
 

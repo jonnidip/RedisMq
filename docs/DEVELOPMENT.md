@@ -272,4 +272,5 @@ documented in [PACKAGING.md](PACKAGING.md).
 - Connection/channel profiles and tuning beyond RabbitMQ defaults.
 - Performance: the pipelined mirror and v1 envelope gate have landed; see
   [PERFORMANCE.md](PERFORMANCE.md).
-- Operational hardening: runtime user/vhost/permission management.
+- Optional HTTP management API over the existing `BrokerAccountStore`; in-process
+  runtime user/vhost/permission management has landed.
