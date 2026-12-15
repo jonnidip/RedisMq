@@ -20,9 +20,9 @@ public sealed class BrokerManagementServer : IAsyncDisposable
     /// path with the wrong method is 405 with the allowed set in <c>Allow</c>.</summary>
     private static readonly Dictionary<string, string[]> Routes = new(StringComparer.Ordinal)
     {
-        ["/v1/health"] = ["GET"],
-        ["/v1/vhosts"] = ["GET", "PUT", "DELETE"],
-        ["/v1/users"] = ["GET", "PUT", "DELETE"],
+        ["/v1/health"] = ["GET", "HEAD"],
+        ["/v1/vhosts"] = ["GET", "HEAD", "PUT", "DELETE"],
+        ["/v1/users"] = ["GET", "HEAD", "PUT", "DELETE"],
     };
 
     private readonly AmqpBrokerServer _broker;
@@ -257,7 +257,7 @@ public sealed class BrokerManagementServer : IAsyncDisposable
     /// a vhost containing '/' never has to become a path segment.</summary>
     private async Task HandleVhostsAsync(HttpListenerContext context, string method)
     {
-        if (method == "GET")
+        if (method is "GET" or "HEAD")
         {
             await WriteJsonAsync(
                 context,
@@ -330,7 +330,7 @@ public sealed class BrokerManagementServer : IAsyncDisposable
     /// never leaves the store.</summary>
     private async Task HandleUsersAsync(HttpListenerContext context, string method)
     {
-        if (method == "GET")
+        if (method is "GET" or "HEAD")
         {
             string? name = context.Request.QueryString["name"];
             if (string.IsNullOrEmpty(name))
@@ -375,11 +375,22 @@ public sealed class BrokerManagementServer : IAsyncDisposable
                 return;
             }
 
+            string? permissionError = ValidatePermissions(request.Permissions);
+            if (permissionError is not null)
+            {
+                await WriteErrorAsync(context, 400, "invalid_user", permissionError)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            IReadOnlyList<BrokerPermission>? permissions = request.Permissions?
+                .Select(permission => permission!)
+                .ToArray();
             var user = new BrokerUser(
                 request.Name,
                 request.Password,
                 request.PasswordHash,
-                request.Permissions);
+                permissions);
             bool existed = _broker.Accounts.FindUser(request.Name) is not null;
             try
             {
@@ -457,6 +468,41 @@ public sealed class BrokerManagementServer : IAsyncDisposable
 
     private static UserView Project(BrokerUser user) =>
         new(user.Name, user.Permissions is null ? [] : [.. user.Permissions]);
+
+    /// <summary>Rejects permission objects the JSON deserializer can fill with null
+    /// fields: a null element, a missing/empty vhost, or a missing pattern. Without
+    /// this, a null pattern reaches the regex compiler as an unhandled 500 and a null
+    /// vhost installs an unusable account.</summary>
+    private static string? ValidatePermissions(IReadOnlyList<BrokerPermission?>? permissions)
+    {
+        if (permissions is null)
+        {
+            return null;
+        }
+
+        for (int index = 0; index < permissions.Count; index++)
+        {
+            BrokerPermission? permission = permissions[index];
+            if (permission is null)
+            {
+                return $"Permission {index} must be a JSON object.";
+            }
+
+            if (string.IsNullOrEmpty(permission.Vhost))
+            {
+                return $"Permission {index} requires a non-empty 'vhost'.";
+            }
+
+            if (permission.Configure is null
+                || permission.Write is null
+                || permission.Read is null)
+            {
+                return $"Permission {index} requires 'configure', 'write' and 'read' patterns.";
+            }
+        }
+
+        return null;
+    }
 
     /// <summary>Reads a bounded JSON body and returns its string <c>name</c>. A body
     /// that is missing, malformed or over the configured cap writes its own 400 and
@@ -558,13 +604,17 @@ public sealed class BrokerManagementServer : IAsyncDisposable
         object payload)
     {
         byte[] body = JsonSerializer.SerializeToUtf8Bytes(payload, payload.GetType(), Json);
+        bool headOnly = context.Request.HttpMethod == "HEAD";
         HttpListenerResponse response = context.Response;
         response.StatusCode = status;
         response.ContentType = "application/json; charset=utf-8";
-        response.ContentLength64 = body.Length;
+        response.ContentLength64 = headOnly ? 0 : body.Length;
         try
         {
-            await response.OutputStream.WriteAsync(body).ConfigureAwait(false);
+            if (!headOnly)
+            {
+                await response.OutputStream.WriteAsync(body).ConfigureAwait(false);
+            }
         }
         finally
         {
@@ -619,5 +669,5 @@ public sealed class BrokerManagementServer : IAsyncDisposable
         string? Name,
         string? Password,
         string? PasswordHash,
-        IReadOnlyList<BrokerPermission>? Permissions);
+        IReadOnlyList<BrokerPermission?>? Permissions);
 }

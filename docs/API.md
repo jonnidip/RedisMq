@@ -456,10 +456,14 @@ public sealed class BrokerManagementOptions
 ```
 
 - `Validate()` throws `BrokerConfigurationException` for an API key shorter than 16
-  characters, a prefix that is not an absolute `http://`/`https://` URI, or a body
-  limit outside `1..1_048_576`. It normalizes `Prefix` to a trailing slash.
-- The default prefix binds **loopback only**. The listener does not terminate TLS;
-  terminate TLS upstream before exposing it.
+  characters, a prefix that is not an absolute `http://`/`https://` URI with the root
+  path `/`, or a body limit outside `1..1_048_576`. It normalizes `Prefix` to a
+  trailing slash. A prefix with a non-root path is rejected because routes are matched
+  against `/v1/...` directly; present the API under a subpath only through a proxy that
+  rewrites it.
+- The default prefix binds **loopback only**. The package loads no certificate: an
+  `https://` prefix works only when the OS HTTP stack already has one bound. Prefer
+  terminating TLS upstream before exposing it.
 
 ### `BrokerManagementServer`
 
@@ -475,16 +479,18 @@ public sealed class BrokerManagementServer : IAsyncDisposable
 
 - The constructor validates the options; `StartAsync` binds the `HttpListener`, a
   second start throws `InvalidOperationException`, and `StopAsync` cancels accepting,
-  stops the listener and waits for accepted requests. `DisposeAsync` stops and closes.
+  stops the listener (which aborts accepted requests) and waits for their handlers to
+  unwind. `DisposeAsync` stops and closes.
 - Every request requires `Authorization: Bearer <api-key>`. The key is hashed with
   SHA-256 and compared with `CryptographicOperations.FixedTimeEquals`; a missing or
   wrong key is `401` with `WWW-Authenticate: Bearer` and changes no state.
 - Routing uses the request path with a trailing slash trimmed. Known paths with the
   wrong method return `405` with `Allow`; unknown paths return `404`. Errors are JSON
-  and never contain stack traces.
+  and never contain stack traces. `HEAD` is accepted wherever `GET` is and writes no
+  body.
 - Request bodies are capped by `MaxRequestBodyBytes`: `Content-Length` is checked
-  before reading, and the same limit is enforced during the read; an oversized body is
-  `413` before JSON parsing.
+  before reading, and the same limit is enforced during the read (including a chunked
+  body with no `Content-Length`); an oversized body is `413` before JSON parsing.
 
 | Method | Path | Body / query | Result |
 |--------|------|--------------|--------|
@@ -504,7 +510,8 @@ public sealed class BrokerManagementServer : IAsyncDisposable
 - User `PUT` deserializes `name`, exactly one of `password`/`passwordHash`, and the
   permission triples, then calls `BrokerAccountStore.SetUser`. It reports `201` when
   `FindUser` saw no prior account and `200` when it replaced one. Validation failures
-  (`400`) leave the prior account untouched.
+  (`400`) leave the prior account untouched; a permission element that is null or has a
+  null/empty `vhost` or a missing pattern is also `400`.
 - User responses project a private view containing only `name` and `permissions`, so
   `Password`, `PasswordHash` and the PBKDF2 string never appear in a response body.
 

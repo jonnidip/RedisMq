@@ -111,7 +111,7 @@ The surface requires `Authorization: Bearer <api-key>` on every request:
 
 | Method | Path | Result |
 |--------|------|--------|
-| `GET` | `/v1/health` | `200` health snapshot JSON |
+| `GET`/`HEAD` | `/v1/health` | `200` health snapshot JSON |
 | `GET` | `/v1/vhosts` | `200` `{"vhosts":[...]}` |
 | `PUT` | `/v1/vhosts` `{"name"}` | `201` added, `200` already present |
 | `DELETE` | `/v1/vhosts?name=` | `204`; `404` absent; `409` not empty |
@@ -119,9 +119,10 @@ The surface requires `Authorization: Bearer <api-key>` on every request:
 | `PUT` | `/v1/users` | `201` created, `200` replaced |
 | `DELETE` | `/v1/users?name=` | `204`; `404` unknown |
 
-User responses never contain `Password` or `PasswordHash`. The listener does not
-terminate TLS: put an HTTPS reverse proxy in front of it, and keep the default
-loopback prefix unless network controls protect the endpoint.
+User responses never contain `Password` or `PasswordHash`. `HEAD` is accepted wherever
+`GET` is and writes no body. The listener does not load a certificate: put an HTTPS
+reverse proxy in front of it, and keep the default loopback prefix unless network
+controls protect the endpoint. The prefix path must be `/`.
 
 ## Configuration
 

@@ -54,6 +54,18 @@ public sealed class ManagementOptionsTests
     }
 
     [Fact]
+    public void A_prefix_with_a_path_is_refused()
+    {
+        var options = new BrokerManagementOptions
+        {
+            ApiKey = Key,
+            Prefix = "http://127.0.0.1:15672/admin/",
+        };
+
+        Assert.Throws<BrokerConfigurationException>(options.Validate);
+    }
+
+    [Fact]
     public void A_zero_body_limit_is_refused()
     {
         var options = new BrokerManagementOptions

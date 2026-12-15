@@ -73,7 +73,7 @@ Expected results:
 | `RedisMQ.Conformance` | 22 | 0 | 0 |
 | `RedisMQ.Redis.Tests` | 94 | 0 | 0 |
 | `RedisMQ.Hosting.Tests` | 11 | 0 | 0 |
-| `RedisMQ.Management.Tests` | 25 | 0 | 0 |
+| `RedisMQ.Management.Tests` | 34 | 0 | 0 |
 | `dotnet build RedisMQ.sln` | — | 0 | 0 |
 
 ### Run in Docker
@@ -118,7 +118,7 @@ using RedisMQ.Management;
 var managementOptions = new BrokerManagementOptions
 {
     ApiKey = Environment.GetEnvironmentVariable("REDISMQ_MANAGEMENT_KEY")!,
-    // Prefix = "http://127.0.0.1:15672/",   // absolute http:// or https:// prefix
+    // Prefix = "http://127.0.0.1:15672/",   // root http(s) prefix; path must be /
     // MaxRequestBodyBytes = 65536,          // 1 .. 1_048_576
 };
 var management = new BrokerManagementServer(server, managementOptions);
@@ -160,10 +160,12 @@ curl -H "Authorization: Bearer $KEY" http://127.0.0.1:15672/v1/users
 | `DELETE` | `/v1/users?name=` | `204` removed, `404` unknown |
 
 Missing or wrong credentials get `401` with `WWW-Authenticate: Bearer`; invalid input
-gets `400`, an oversized body `413`, and an unknown route `404`. **Terminate TLS
-upstream** (a reverse proxy or an HTTPS prefix with a certificate) and add network
-controls before exposing the endpoint beyond loopback: the API key is the only
-application-level guard.
+gets `400`, an oversized body `413`, and an unknown route `404`. Every `GET` route also
+answers `HEAD` without a body. **Terminate TLS upstream** (a reverse proxy or an
+`https://` prefix with an OS-bound certificate) and add network controls before
+exposing the endpoint beyond loopback: the API key is the only application-level
+guard. The prefix path must be `/`; a proxy may still present the API under a subpath
+if it rewrites that subpath away.
 
 ### Minimal in-memory host
 
@@ -570,7 +572,7 @@ dotnet exec tests\RedisMQ.Redis.Tests\bin\Debug\net10.0\RedisMQ.Redis.Tests.dll
 # Hosting/configuration tests (11 expected)
 dotnet exec tests\RedisMQ.Hosting.Tests\bin\Debug\net10.0\RedisMQ.Hosting.Tests.dll
 
-# HTTP management tests (25 expected; real loopback HTTP)
+# HTTP management tests (34 expected; real loopback HTTP)
 dotnet exec tests\RedisMQ.Management.Tests\bin\Debug\net10.0\RedisMQ.Management.Tests.dll
 ```
 

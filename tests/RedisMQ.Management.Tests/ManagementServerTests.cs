@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text;
 using System.Text.Json;
 using RedisMQ.Management;
 using Xunit;
@@ -74,7 +75,73 @@ public sealed class ManagementServerTests
             Cancellation);
 
         Assert.Equal(HttpStatusCode.MethodNotAllowed, response.StatusCode);
+        Assert.Contains("GET", response.Content.Headers.Allow);
+        Assert.Contains("HEAD", response.Content.Headers.Allow);
         Assert.Contains("PUT", response.Content.Headers.Allow);
+        Assert.Contains("DELETE", response.Content.Headers.Allow);
+    }
+
+    [Fact]
+    public async Task Head_health_is_served_without_a_body()
+    {
+        await using TestManagementHost host = await TestManagementHost.StartAsync();
+        using HttpClient client = host.CreateClient();
+
+        using HttpResponseMessage response = await client.SendAsync(
+            new HttpRequestMessage(HttpMethod.Head, "v1/health"),
+            Cancellation);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Empty(await response.Content.ReadAsByteArrayAsync(Cancellation));
+    }
+
+    [Fact]
+    public async Task A_wrong_key_mutates_nothing()
+    {
+        await using TestManagementHost host = await TestManagementHost.StartAsync();
+        using HttpClient client = host.CreateClient(apiKey: "wrong-key-0123456789");
+
+        using HttpResponseMessage response = await client.PutAsync(
+            "v1/vhosts",
+            TestManagementHost.Json("""{"name":"team"}"""),
+            Cancellation);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Equal(["/"], host.Broker.Accounts.Vhosts);
+    }
+
+    [Fact]
+    public async Task A_chunked_oversized_body_is_refused()
+    {
+        await using TestManagementHost host = await TestManagementHost.StartAsync(
+            options => options.MaxRequestBodyBytes = 32);
+        using HttpClient client = host.CreateClient();
+
+        string name = new('t', 64);
+        using var request = new HttpRequestMessage(HttpMethod.Put, "v1/vhosts")
+        {
+            Content = new StreamContent(new MemoryStream(
+                Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { name })))),
+        };
+        request.Headers.TransferEncodingChunked = true;
+
+        using HttpResponseMessage response = await client.SendAsync(request, Cancellation);
+
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
+        Assert.Equal(["/"], host.Broker.Accounts.Vhosts);
+    }
+
+    [Fact]
+    public async Task A_stopped_server_can_start_again()
+    {
+        await using TestManagementHost host = await TestManagementHost.StartAsync();
+
+        await host.Management.StopAsync(Cancellation);
+        await host.Management.StartAsync(Cancellation);
+
+        using HttpClient client = host.CreateClient();
+        using HttpResponseMessage response = await client.GetAsync("v1/health", Cancellation);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 
     [Fact]

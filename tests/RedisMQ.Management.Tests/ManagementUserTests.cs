@@ -183,6 +183,22 @@ public sealed class ManagementUserTests
             user => user.GetProperty("name").GetString() == "alice");
     }
 
+    [Theory]
+    [InlineData("""{"name":"bob","password":"pw","permissions":[{"vhost":"/"}]}""")]
+    [InlineData("""{"name":"bob","password":"pw","permissions":[null]}""")]
+    [InlineData("""{"name":"bob","password":"pw","permissions":[{"vhost":null,"configure":".*","write":".*","read":".*"}]}""")]
+    [InlineData("""{"name":"bob","password":"pw","permissions":[{"vhost":"/","configure":null,"write":".*","read":".*"}]}""")]
+    public async Task A_malformed_permission_is_refused(string json)
+    {
+        await using TestManagementHost host = await TestManagementHost.StartAsync();
+        using HttpClient client = host.CreateClient();
+
+        using HttpResponseMessage response = await PutUserAsync(client, json);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Null(host.Broker.Accounts.FindUser("bob"));
+    }
+
     private static Task<HttpResponseMessage> PutUserAsync(HttpClient client, string json) =>
         client.PutAsync("v1/users", TestManagementHost.Json(json), Cancellation);
 

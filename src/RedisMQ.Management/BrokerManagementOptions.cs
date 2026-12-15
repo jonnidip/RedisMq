@@ -17,7 +17,8 @@ public sealed class BrokerManagementOptions
     /// <summary>The largest accepted request body.</summary>
     public const int MaxBodyLimit = 1_048_576;
 
-    /// <summary>An absolute HTTP(S) prefix understood by <c>HttpListener</c>.</summary>
+    /// <summary>An absolute HTTP(S) prefix with a root path, understood by
+    /// <c>HttpListener</c>.</summary>
     public string Prefix { get; set; } = "http://127.0.0.1:15672/";
 
     /// <summary>The bearer token every request must present. Required.</summary>
@@ -40,12 +41,13 @@ public sealed class BrokerManagementOptions
 
         if (!Uri.TryCreate(Prefix, UriKind.Absolute, out Uri? prefix)
             || (prefix.Scheme != Uri.UriSchemeHttp && prefix.Scheme != Uri.UriSchemeHttps)
+            || prefix.AbsolutePath != "/"
             || prefix.UserInfo.Length != 0
             || prefix.Query.Length != 0
             || prefix.Fragment.Length != 0)
         {
             throw new BrokerConfigurationException(
-                "Management:Prefix must be an absolute http:// or https:// prefix");
+                "Management:Prefix must be an absolute http:// or https:// prefix with a root path");
         }
 
         if (MaxRequestBodyBytes < 1 || MaxRequestBodyBytes > MaxBodyLimit)

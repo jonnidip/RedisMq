@@ -79,7 +79,7 @@ those are not analyzer warnings and do not count.)
 | Real-client conformance | `RedisMQ.Conformance` | 22 passed |
 | Redis mirror/replay | `RedisMQ.Redis.Tests` | 94 passed (or skipped without Redis) |
 | Hosting/configuration | `RedisMQ.Hosting.Tests` | 11 passed |
-| HTTP management | `RedisMQ.Management.Tests` | 25 passed (no Redis) |
+| HTTP management | `RedisMQ.Management.Tests` | 34 passed (no Redis) |
 | Multi-client conformance | `tests/clients/run.ps1` | 9/9 per client |
 
 Run the broker and conformance suites twice after touching TLS or confirm timing to
