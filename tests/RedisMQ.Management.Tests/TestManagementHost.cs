@@ -57,8 +57,28 @@ internal sealed class TestManagementHost : IAsyncDisposable
             ApiKey = Key,
         };
         configure?.Invoke(managementOptions);
-        var management = new BrokerManagementServer(broker, managementOptions);
-        await management.StartAsync();
+
+        BrokerManagementServer management;
+        try
+        {
+            management = new BrokerManagementServer(broker, managementOptions);
+        }
+        catch
+        {
+            await broker.StopAsync();
+            throw;
+        }
+
+        try
+        {
+            await management.StartAsync();
+        }
+        catch
+        {
+            await management.DisposeAsync();
+            await broker.StopAsync();
+            throw;
+        }
 
         return new TestManagementHost(broker, management, engine, management.Prefix);
     }

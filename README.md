@@ -73,7 +73,7 @@ Expected results:
 | `RedisMQ.Conformance` | 22 | 0 | 0 |
 | `RedisMQ.Redis.Tests` | 94 | 0 | 0 |
 | `RedisMQ.Hosting.Tests` | 11 | 0 | 0 |
-| `RedisMQ.Management.Tests` | 34 | 0 | 0 |
+| `RedisMQ.Management.Tests` | 37 | 0 | 0 |
 | `dotnet build RedisMQ.sln` | — | 0 | 0 |
 
 ### Run in Docker
@@ -572,7 +572,7 @@ dotnet exec tests\RedisMQ.Redis.Tests\bin\Debug\net10.0\RedisMQ.Redis.Tests.dll
 # Hosting/configuration tests (11 expected)
 dotnet exec tests\RedisMQ.Hosting.Tests\bin\Debug\net10.0\RedisMQ.Hosting.Tests.dll
 
-# HTTP management tests (34 expected; real loopback HTTP)
+# HTTP management tests (37 expected; real loopback HTTP)
 dotnet exec tests\RedisMQ.Management.Tests\bin\Debug\net10.0\RedisMQ.Management.Tests.dll
 ```
 
@@ -782,6 +782,9 @@ public sealed class BrokerManagementServer : IAsyncDisposable
 - User responses contain only `name` and `permissions`; `Password` and `PasswordHash`
   are never serialized. `PUT` uses the same validation as startup, so an invalid
   credential pair or permission regex is `400` and leaves the prior record untouched.
+- `PUT /v1/users` is a full replace and always requires a credential, so changing a
+  user's permissions also sets (and rotates) its password. There is no permissions-only
+  endpoint; `DELETE` then `PUT` is equivalent.
 - Collections and mutations delegate to the thread-safe `BrokerAccountStore`: changes
   govern the next authentication and `connection.open`, not connections already in
   flight.

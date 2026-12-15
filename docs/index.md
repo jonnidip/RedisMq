@@ -22,7 +22,7 @@ tests/RedisMQ.Broker.Tests/  # codec/FSM/engine/server/permission/TLS tests (436
 tests/RedisMQ.Conformance/   # RabbitMQ.Client 7.x conformance over sockets (22)
 tests/RedisMQ.Redis.Tests/   # Redis mirror/replay/dedupe tests (94)
 tests/RedisMQ.Hosting.Tests/ # configuration binding, DI lifecycle (11)
-tests/RedisMQ.Management.Tests/ # options + real loopback HTTP endpoints (34)
+tests/RedisMQ.Management.Tests/ # options + real loopback HTTP endpoints (37)
 benchmarks/RedisMQ.Benchmarks/ # real-client performance gate and JSON report
 .github/workflows/ci.yml     # ubuntu-latest, dotnet 10.0.x
 ```
@@ -35,7 +35,7 @@ benchmarks/RedisMQ.Benchmarks/ # real-client performance gate and JSON report
 | `RedisMQ.Conformance` | 22 | 0 | 0 | `dotnet test` |
 | `RedisMQ.Redis.Tests` | 94 | 0 | 0 | `dotnet test` (Redis required) |
 | `RedisMQ.Hosting.Tests` | 11 | 0 | 0 | `dotnet test` |
-| `RedisMQ.Management.Tests` | 34 | 0 | 0 | `dotnet test` |
+| `RedisMQ.Management.Tests` | 37 | 0 | 0 | `dotnet test` |
 | `dotnet build RedisMQ.sln` | — | — | 0 | — |
 
 > `dotnet test` uses the .NET 10 MTP runner. `Exit code: 5` / `Zero tests ran` means an

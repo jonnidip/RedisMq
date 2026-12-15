@@ -480,7 +480,9 @@ public sealed class BrokerManagementServer : IAsyncDisposable
 - The constructor validates the options; `StartAsync` binds the `HttpListener`, a
   second start throws `InvalidOperationException`, and `StopAsync` cancels accepting,
   stops the listener (which aborts accepted requests) and waits for their handlers to
-  unwind. `DisposeAsync` stops and closes.
+  unwind. Lifecycle transitions are serialized, so a start racing a stop is safe and a
+  concurrent `StopAsync` waits for the in-progress stop. `DisposeAsync` stops and
+  closes.
 - Every request requires `Authorization: Bearer <api-key>`. The key is hashed with
   SHA-256 and compared with `CryptographicOperations.FixedTimeEquals`; a missing or
   wrong key is `401` with `WWW-Authenticate: Bearer` and changes no state.
@@ -512,6 +514,8 @@ public sealed class BrokerManagementServer : IAsyncDisposable
   `FindUser` saw no prior account and `200` when it replaced one. Validation failures
   (`400`) leave the prior account untouched; a permission element that is null or has a
   null/empty `vhost` or a missing pattern is also `400`.
+- `PUT` is a full replace and always carries a credential, so changing permissions also
+  sets the password; there is no permissions-only endpoint.
 - User responses project a private view containing only `name` and `permissions`, so
   `Password`, `PasswordHash` and the PBKDF2 string never appear in a response body.
 

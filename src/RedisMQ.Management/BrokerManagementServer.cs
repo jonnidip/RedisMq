@@ -16,14 +16,11 @@ public sealed class BrokerManagementServer : IAsyncDisposable
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
-    /// <summary>The methods each known path accepts. An unknown path is 404; a known
-    /// path with the wrong method is 405 with the allowed set in <c>Allow</c>.</summary>
-    private static readonly Dictionary<string, string[]> Routes = new(StringComparer.Ordinal)
-    {
-        ["/v1/health"] = ["GET", "HEAD"],
-        ["/v1/vhosts"] = ["GET", "HEAD", "PUT", "DELETE"],
-        ["/v1/users"] = ["GET", "HEAD", "PUT", "DELETE"],
-    };
+    /// <summary>Each known path's methods and handlers. One table drives dispatch and
+    /// the <c>Allow</c> header, so a method cannot be advertised without a handler or
+    /// routed without being advertised. An unknown path is 404; a known path with the
+    /// wrong method is 405.</summary>
+    private readonly Dictionary<string, Endpoint> _routes = new(StringComparer.Ordinal);
 
     private readonly AmqpBrokerServer _broker;
     private readonly HttpListener _listener = new();
@@ -32,10 +29,11 @@ public sealed class BrokerManagementServer : IAsyncDisposable
     private readonly byte[] _keyHash;
     private readonly object _gate = new();
     private readonly HashSet<Task> _inFlight = [];
+    private readonly SemaphoreSlim _lifecycle = new(1, 1);
     private CancellationTokenSource? _stopping;
     private Task _acceptLoop = Task.CompletedTask;
     private bool _started;
-    private bool _disposed;
+    private int _disposed;
 
     /// <summary>Validates the options immediately, so a bad endpoint or key fails where
     /// the host configures the server rather than on the first request.</summary>
@@ -49,83 +47,114 @@ public sealed class BrokerManagementServer : IAsyncDisposable
         _bodyLimit = options.MaxRequestBodyBytes;
         _keyHash = SHA256.HashData(Encoding.UTF8.GetBytes(options.ApiKey));
         _listener.Prefixes.Add(_prefix);
+
+        Map("/v1/health", ("GET", GetHealthAsync), ("HEAD", GetHealthAsync));
+        Map(
+            "/v1/vhosts",
+            ("GET", ListVhostsAsync),
+            ("HEAD", ListVhostsAsync),
+            ("PUT", PutVhostAsync),
+            ("DELETE", DeleteVhostAsync));
+        Map(
+            "/v1/users",
+            ("GET", ListUsersAsync),
+            ("HEAD", ListUsersAsync),
+            ("PUT", PutUserAsync),
+            ("DELETE", DeleteUserAsync));
     }
 
     /// <summary>The normalized prefix the listener binds.</summary>
     public string Prefix => _prefix;
 
     /// <summary>Starts listening. Returns once the accept loop is armed; a second call
-    /// is a programming error, not a no-op.</summary>
-    public Task StartAsync(CancellationToken cancellationToken = default)
+    /// is a programming error, not a no-op. Lifecycle transitions are serialized, so a
+    /// start racing a stop cannot leave a stopped listener marked as running.</summary>
+    public async Task StartAsync(CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        cancellationToken.ThrowIfCancellationRequested();
-        if (_started)
-        {
-            throw new InvalidOperationException("The management server is already started");
-        }
-
-        _listener.Start();
-        _started = true;
-        _stopping = new CancellationTokenSource();
-        _acceptLoop = AcceptLoopAsync(_stopping.Token);
-        return Task.CompletedTask;
-    }
-
-    /// <summary>Cancels accepting, stops the listener and waits for accepted requests.
-    /// Safe to call when not started, and safe to call twice.</summary>
-    public async Task StopAsync(CancellationToken cancellationToken = default)
-    {
-        if (!_started)
-        {
-            return;
-        }
-
-        _started = false;
-        CancellationTokenSource? stopping = _stopping;
-        _stopping = null;
-        stopping?.Cancel();
-
+        await _lifecycle.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            _listener.Stop();
-        }
-        catch (ObjectDisposedException)
-        {
-            // Already closed by a concurrent dispose; the accept loop is ending anyway.
-        }
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            if (_started)
+            {
+                throw new InvalidOperationException(
+                    "The management server is already started");
+            }
 
-        await _acceptLoop.ConfigureAwait(false);
-
-        Task[] inFlight;
-        lock (_gate)
-        {
-            inFlight = [.. _inFlight];
+            _listener.Start();
+            _started = true;
+            _stopping = new CancellationTokenSource();
+            _acceptLoop = AcceptLoopAsync(_stopping.Token);
         }
-
-        if (inFlight.Length > 0)
+        finally
         {
+            _lifecycle.Release();
+        }
+    }
+
+    /// <summary>Cancels accepting, stops the listener (which aborts accepted requests)
+    /// and waits for their handlers to unwind. Safe to call when not started, and safe
+    /// to call twice: a concurrent caller waits for the in-progress stop to finish.</summary>
+    public async Task StopAsync(CancellationToken cancellationToken = default)
+    {
+        CancellationTokenSource? stopping = null;
+        await _lifecycle.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (!_started)
+            {
+                return;
+            }
+
+            _started = false;
+            stopping = _stopping;
+            _stopping = null;
+            stopping?.Cancel();
+
             try
             {
-                await Task.WhenAll(inFlight).WaitAsync(cancellationToken).ConfigureAwait(false);
+                _listener.Stop();
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            catch (ObjectDisposedException)
             {
-                // The caller stopped waiting; the loops already ended.
+                // Already closed by dispose; the accept loop is ending anyway.
+            }
+
+            await _acceptLoop.ConfigureAwait(false);
+
+            Task[] inFlight;
+            lock (_gate)
+            {
+                inFlight = [.. _inFlight];
+            }
+
+            if (inFlight.Length > 0)
+            {
+                try
+                {
+                    await Task.WhenAll(inFlight).WaitAsync(cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    // The caller stopped waiting; the loops already ended.
+                }
             }
         }
-
-        stopping?.Dispose();
+        finally
+        {
+            stopping?.Dispose();
+            _lifecycle.Release();
+        }
     }
 
     public async ValueTask DisposeAsync()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
 
-        _disposed = true;
         await StopAsync().ConfigureAwait(false);
         _listener.Close();
     }
@@ -176,6 +205,23 @@ public sealed class BrokerManagementServer : IAsyncDisposable
         }
     }
 
+    /// <summary>Registers one path's methods and handlers. Dispatch and <c>Allow</c>
+    /// read the same entry, so the two can never drift.</summary>
+    private void Map(
+        string path,
+        params (string Method, Func<HttpListenerContext, Task> Handler)[] handlers)
+    {
+        var byMethod = new Dictionary<string, Func<HttpListenerContext, Task>>(
+            handlers.Length,
+            StringComparer.Ordinal);
+        foreach ((string method, Func<HttpListenerContext, Task> handler) in handlers)
+        {
+            byMethod.Add(method, handler);
+        }
+
+        _routes.Add(path, new Endpoint([.. handlers.Select(entry => entry.Method)], byMethod));
+    }
+
     /// <summary>One request: authenticate before routing, map the path and method,
     /// then answer. Every failure leaves the store untouched and returns JSON, never a
     /// stack trace.</summary>
@@ -197,7 +243,7 @@ public sealed class BrokerManagementServer : IAsyncDisposable
             string path = context.Request.Url?.AbsolutePath.TrimEnd('/') ?? string.Empty;
             string method = context.Request.HttpMethod;
 
-            if (!Routes.TryGetValue(path, out string[]? allowed))
+            if (!_routes.TryGetValue(path, out Endpoint? endpoint))
             {
                 await WriteErrorAsync(
                     context,
@@ -207,9 +253,11 @@ public sealed class BrokerManagementServer : IAsyncDisposable
                 return;
             }
 
-            if (!allowed.Contains(method, StringComparer.Ordinal))
+            if (!endpoint.Handlers.TryGetValue(
+                    method,
+                    out Func<HttpListenerContext, Task>? handler))
             {
-                context.Response.AddHeader("Allow", string.Join(", ", allowed));
+                context.Response.AddHeader("Allow", string.Join(", ", endpoint.Methods));
                 await WriteErrorAsync(
                     context,
                     405,
@@ -218,29 +266,7 @@ public sealed class BrokerManagementServer : IAsyncDisposable
                 return;
             }
 
-            if (path == "/v1/health")
-            {
-                await WriteJsonAsync(context, 200, _broker.GetHealth()).ConfigureAwait(false);
-                return;
-            }
-
-            if (path == "/v1/vhosts")
-            {
-                await HandleVhostsAsync(context, method).ConfigureAwait(false);
-                return;
-            }
-
-            if (path == "/v1/users")
-            {
-                await HandleUsersAsync(context, method).ConfigureAwait(false);
-                return;
-            }
-
-            await WriteErrorAsync(
-                context,
-                404,
-                "not_found",
-                "Unknown management route.").ConfigureAwait(false);
+            await handler(context).ConfigureAwait(false);
         }
         catch (Exception)
         {
@@ -252,46 +278,43 @@ public sealed class BrokerManagementServer : IAsyncDisposable
         }
     }
 
-    /// <summary>Vhost collection: list, add (PUT with a JSON <c>name</c>) and remove
-    /// (DELETE with a <c>name</c> query value). A name travels in the body or query, so
-    /// a vhost containing '/' never has to become a path segment.</summary>
-    private async Task HandleVhostsAsync(HttpListenerContext context, string method)
+    private Task GetHealthAsync(HttpListenerContext context) =>
+        WriteJsonAsync(context, 200, _broker.GetHealth());
+
+    /// <summary>Every openable vhost.</summary>
+    private Task ListVhostsAsync(HttpListenerContext context) =>
+        WriteJsonAsync(context, 200, new VhostList([.. _broker.Accounts.Vhosts]));
+
+    /// <summary>Adds a vhost named in the JSON body. A name travels in the body or
+    /// query, never a path segment, so a vhost containing '/' round-trips.</summary>
+    private async Task PutVhostAsync(HttpListenerContext context)
     {
-        if (method is "GET" or "HEAD")
+        string? name = await ReadNameAsync(context, "PUT /v1/vhosts")
+            .ConfigureAwait(false);
+        if (name is null)
         {
+            return;
+        }
+
+        try
+        {
+            bool added = _broker.Accounts.AddVhost(name);
             await WriteJsonAsync(
                 context,
-                200,
-                new VhostList([.. _broker.Accounts.Vhosts])).ConfigureAwait(false);
-            return;
+                added ? 201 : 200,
+                new VhostMutation(name, added)).ConfigureAwait(false);
         }
-
-        if (method == "PUT")
+        catch (BrokerConfigurationException exception)
         {
-            string? name = await ReadNameAsync(context, "PUT /v1/vhosts")
+            await WriteErrorAsync(context, 400, "invalid_vhost", exception.Message)
                 .ConfigureAwait(false);
-            if (name is null)
-            {
-                return;
-            }
-
-            try
-            {
-                bool added = _broker.Accounts.AddVhost(name);
-                await WriteJsonAsync(
-                    context,
-                    added ? 201 : 200,
-                    new VhostMutation(name, added)).ConfigureAwait(false);
-            }
-            catch (BrokerConfigurationException exception)
-            {
-                await WriteErrorAsync(context, 400, "invalid_vhost", exception.Message)
-                    .ConfigureAwait(false);
-            }
-
-            return;
         }
+    }
 
+    /// <summary>Removes the vhost named in the <c>name</c> query value; a vhost that
+    /// still holds topology is 409 and stays open.</summary>
+    private async Task DeleteVhostAsync(HttpListenerContext context)
+    {
         string? vhost = context.Request.QueryString["name"];
         if (string.IsNullOrEmpty(vhost))
         {
@@ -325,94 +348,94 @@ public sealed class BrokerManagementServer : IAsyncDisposable
         WriteEmpty(context, 204);
     }
 
-    /// <summary>User collection: list, fetch one, create or replace (PUT) and remove
-    /// (DELETE). Responses project only the name and permissions; the credential form
-    /// never leaves the store.</summary>
-    private async Task HandleUsersAsync(HttpListenerContext context, string method)
+    /// <summary>Every user, or one when <c>?name=</c> is present. Responses project only
+    /// the name and permissions; the credential form never leaves the store.</summary>
+    private async Task ListUsersAsync(HttpListenerContext context)
     {
-        if (method is "GET" or "HEAD")
+        string? name = context.Request.QueryString["name"];
+        if (string.IsNullOrEmpty(name))
         {
-            string? name = context.Request.QueryString["name"];
-            if (string.IsNullOrEmpty(name))
-            {
-                await WriteJsonAsync(
-                    context,
-                    200,
-                    new UserList([.. _broker.Accounts.Users.Select(Project)])).ConfigureAwait(false);
-                return;
-            }
-
-            BrokerUser? user = _broker.Accounts.FindUser(name);
-            if (user is null)
-            {
-                await WriteErrorAsync(
-                    context,
-                    404,
-                    "unknown_user",
-                    $"User '{name}' does not exist.").ConfigureAwait(false);
-                return;
-            }
-
-            await WriteJsonAsync(context, 200, Project(user)).ConfigureAwait(false);
-            return;
-        }
-
-        if (method == "PUT")
-        {
-            UserRequest? request = await ReadUserAsync(context).ConfigureAwait(false);
-            if (request is null)
-            {
-                return;
-            }
-
-            if (string.IsNullOrEmpty(request.Name))
-            {
-                await WriteErrorAsync(
-                    context,
-                    400,
-                    "invalid_request",
-                    "PUT /v1/users requires a non-empty 'name'.").ConfigureAwait(false);
-                return;
-            }
-
-            string? permissionError = ValidatePermissions(request.Permissions);
-            if (permissionError is not null)
-            {
-                await WriteErrorAsync(context, 400, "invalid_user", permissionError)
-                    .ConfigureAwait(false);
-                return;
-            }
-
-            IReadOnlyList<BrokerPermission>? permissions = request.Permissions?
-                .Select(permission => permission!)
-                .ToArray();
-            var user = new BrokerUser(
-                request.Name,
-                request.Password,
-                request.PasswordHash,
-                permissions);
-            bool existed = _broker.Accounts.FindUser(request.Name) is not null;
-            try
-            {
-                _broker.Accounts.SetUser(user);
-            }
-            catch (Exception exception)
-                when (exception is BrokerConfigurationException or ArgumentException)
-            {
-                await WriteErrorAsync(context, 400, "invalid_user", exception.Message)
-                    .ConfigureAwait(false);
-                return;
-            }
-
             await WriteJsonAsync(
                 context,
-                existed ? 200 : 201,
-                Project(user)).ConfigureAwait(false);
+                200,
+                new UserList([.. _broker.Accounts.Users.Select(Project)])).ConfigureAwait(false);
             return;
         }
 
-        string? deleteName = context.Request.QueryString["name"];
-        if (string.IsNullOrEmpty(deleteName))
+        BrokerUser? user = _broker.Accounts.FindUser(name);
+        if (user is null)
+        {
+            await WriteErrorAsync(
+                context,
+                404,
+                "unknown_user",
+                $"User '{name}' does not exist.").ConfigureAwait(false);
+            return;
+        }
+
+        await WriteJsonAsync(context, 200, Project(user)).ConfigureAwait(false);
+    }
+
+    /// <summary>Creates or replaces a user. PUT is a full replace and always carries a
+    /// credential, so changing permissions also sets the password.</summary>
+    private async Task PutUserAsync(HttpListenerContext context)
+    {
+        UserRequest? request = await ReadUserAsync(context).ConfigureAwait(false);
+        if (request is null)
+        {
+            return;
+        }
+
+        if (string.IsNullOrEmpty(request.Name))
+        {
+            await WriteErrorAsync(
+                context,
+                400,
+                "invalid_request",
+                "PUT /v1/users requires a non-empty 'name'.").ConfigureAwait(false);
+            return;
+        }
+
+        string? permissionError = ValidatePermissions(request.Permissions);
+        if (permissionError is not null)
+        {
+            await WriteErrorAsync(context, 400, "invalid_user", permissionError)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        IReadOnlyList<BrokerPermission>? permissions = request.Permissions?
+            .Select(permission => permission!)
+            .ToArray();
+        var user = new BrokerUser(
+            request.Name,
+            request.Password,
+            request.PasswordHash,
+            permissions);
+        bool existed = _broker.Accounts.FindUser(request.Name) is not null;
+        try
+        {
+            _broker.Accounts.SetUser(user);
+        }
+        catch (Exception exception)
+            when (exception is BrokerConfigurationException or ArgumentException)
+        {
+            await WriteErrorAsync(context, 400, "invalid_user", exception.Message)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        await WriteJsonAsync(
+            context,
+            existed ? 200 : 201,
+            Project(user)).ConfigureAwait(false);
+    }
+
+    /// <summary>Removes the user named in the <c>name</c> query value.</summary>
+    private async Task DeleteUserAsync(HttpListenerContext context)
+    {
+        string? name = context.Request.QueryString["name"];
+        if (string.IsNullOrEmpty(name))
         {
             await WriteErrorAsync(
                 context,
@@ -422,13 +445,13 @@ public sealed class BrokerManagementServer : IAsyncDisposable
             return;
         }
 
-        if (!_broker.Accounts.RemoveUser(deleteName))
+        if (!_broker.Accounts.RemoveUser(name))
         {
             await WriteErrorAsync(
                 context,
                 404,
                 "unknown_user",
-                $"User '{deleteName}' does not exist.").ConfigureAwait(false);
+                $"User '{name}' does not exist.").ConfigureAwait(false);
             return;
         }
 
@@ -576,6 +599,7 @@ public sealed class BrokerManagementServer : IAsyncDisposable
     private static void WriteEmpty(HttpListenerContext context, int status)
     {
         context.Response.StatusCode = status;
+        context.Response.AddHeader("Cache-Control", "no-store");
         context.Response.Close();
     }
 
@@ -608,6 +632,7 @@ public sealed class BrokerManagementServer : IAsyncDisposable
         HttpListenerResponse response = context.Response;
         response.StatusCode = status;
         response.ContentType = "application/json; charset=utf-8";
+        response.AddHeader("Cache-Control", "no-store");
         response.ContentLength64 = headOnly ? 0 : body.Length;
         try
         {
@@ -654,6 +679,10 @@ public sealed class BrokerManagementServer : IAsyncDisposable
     }
 
     private sealed record ErrorBody(string Error, string Message);
+
+    private sealed record Endpoint(
+        IReadOnlyList<string> Methods,
+        IReadOnlyDictionary<string, Func<HttpListenerContext, Task>> Handlers);
 
     private sealed record VhostList(IReadOnlyList<string> Vhosts);
 

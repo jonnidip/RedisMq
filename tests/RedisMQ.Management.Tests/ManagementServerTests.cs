@@ -132,6 +132,59 @@ public sealed class ManagementServerTests
     }
 
     [Fact]
+    public async Task Authenticated_responses_are_not_cacheable()
+    {
+        await using TestManagementHost host = await TestManagementHost.StartAsync();
+        using HttpClient client = host.CreateClient();
+        using HttpClient anonymous = host.CreateClient(apiKey: null);
+
+        using HttpResponseMessage ok = await client.GetAsync("v1/health", Cancellation);
+        using HttpResponseMessage denied = await anonymous.GetAsync("v1/health", Cancellation);
+
+        Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
+        Assert.Contains(
+            "no-store",
+            ok.Headers.CacheControl?.ToString() ?? string.Empty,
+            StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(
+            "no-store",
+            denied.Headers.CacheControl?.ToString() ?? string.Empty,
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task A_wrong_method_on_the_vhost_route_lists_the_real_methods()
+    {
+        await using TestManagementHost host = await TestManagementHost.StartAsync();
+        using HttpClient client = host.CreateClient();
+
+        using HttpResponseMessage response = await client.SendAsync(
+            new HttpRequestMessage(HttpMethod.Patch, "v1/vhosts"),
+            Cancellation);
+
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, response.StatusCode);
+        Assert.Equal(
+            ["GET", "HEAD", "PUT", "DELETE"],
+            response.Content.Headers.Allow);
+    }
+
+    [Fact]
+    public async Task Concurrent_stop_calls_leave_the_server_restartable()
+    {
+        await using TestManagementHost host = await TestManagementHost.StartAsync();
+
+        await Task.WhenAll(
+            host.Management.StopAsync(Cancellation),
+            host.Management.StopAsync(Cancellation));
+
+        await host.Management.StartAsync(Cancellation);
+        using HttpClient client = host.CreateClient();
+        using HttpResponseMessage response = await client.GetAsync("v1/health", Cancellation);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    [Fact]
     public async Task A_stopped_server_can_start_again()
     {
         await using TestManagementHost host = await TestManagementHost.StartAsync();

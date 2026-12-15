@@ -119,6 +119,9 @@ The surface requires `Authorization: Bearer <api-key>` on every request:
 | `PUT` | `/v1/users` | `201` created, `200` replaced |
 | `DELETE` | `/v1/users?name=` | `204`; `404` unknown |
 
+`PUT /v1/users` is a full replace and always carries a credential, so changing a user's
+permissions also sets its password.
+
 User responses never contain `Password` or `PasswordHash`. `HEAD` is accepted wherever
 `GET` is and writes no body. The listener does not load a certificate: put an HTTPS
 reverse proxy in front of it, and keep the default loopback prefix unless network
