@@ -22,7 +22,7 @@ public sealed class BrokerManagementServer : IAsyncDisposable
     {
         ["/v1/health"] = ["GET"],
         ["/v1/vhosts"] = ["GET", "PUT", "DELETE"],
-        ["/v1/users"] = ["PUT"],
+        ["/v1/users"] = ["GET", "PUT", "DELETE"],
     };
 
     private readonly AmqpBrokerServer _broker;
@@ -230,11 +230,17 @@ public sealed class BrokerManagementServer : IAsyncDisposable
                 return;
             }
 
+            if (path == "/v1/users")
+            {
+                await HandleUsersAsync(context, method).ConfigureAwait(false);
+                return;
+            }
+
             await WriteErrorAsync(
                 context,
-                501,
-                "not_implemented",
-                "This route is not implemented yet.").ConfigureAwait(false);
+                404,
+                "not_found",
+                "Unknown management route.").ConfigureAwait(false);
         }
         catch (Exception)
         {
@@ -318,6 +324,139 @@ public sealed class BrokerManagementServer : IAsyncDisposable
 
         WriteEmpty(context, 204);
     }
+
+    /// <summary>User collection: list, fetch one, create or replace (PUT) and remove
+    /// (DELETE). Responses project only the name and permissions; the credential form
+    /// never leaves the store.</summary>
+    private async Task HandleUsersAsync(HttpListenerContext context, string method)
+    {
+        if (method == "GET")
+        {
+            string? name = context.Request.QueryString["name"];
+            if (string.IsNullOrEmpty(name))
+            {
+                await WriteJsonAsync(
+                    context,
+                    200,
+                    new UserList([.. _broker.Accounts.Users.Select(Project)])).ConfigureAwait(false);
+                return;
+            }
+
+            BrokerUser? user = _broker.Accounts.FindUser(name);
+            if (user is null)
+            {
+                await WriteErrorAsync(
+                    context,
+                    404,
+                    "unknown_user",
+                    $"User '{name}' does not exist.").ConfigureAwait(false);
+                return;
+            }
+
+            await WriteJsonAsync(context, 200, Project(user)).ConfigureAwait(false);
+            return;
+        }
+
+        if (method == "PUT")
+        {
+            UserRequest? request = await ReadUserAsync(context).ConfigureAwait(false);
+            if (request is null)
+            {
+                return;
+            }
+
+            if (string.IsNullOrEmpty(request.Name))
+            {
+                await WriteErrorAsync(
+                    context,
+                    400,
+                    "invalid_request",
+                    "PUT /v1/users requires a non-empty 'name'.").ConfigureAwait(false);
+                return;
+            }
+
+            var user = new BrokerUser(
+                request.Name,
+                request.Password,
+                request.PasswordHash,
+                request.Permissions);
+            bool existed = _broker.Accounts.FindUser(request.Name) is not null;
+            try
+            {
+                _broker.Accounts.SetUser(user);
+            }
+            catch (Exception exception)
+                when (exception is BrokerConfigurationException or ArgumentException)
+            {
+                await WriteErrorAsync(context, 400, "invalid_user", exception.Message)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            await WriteJsonAsync(
+                context,
+                existed ? 200 : 201,
+                Project(user)).ConfigureAwait(false);
+            return;
+        }
+
+        string? deleteName = context.Request.QueryString["name"];
+        if (string.IsNullOrEmpty(deleteName))
+        {
+            await WriteErrorAsync(
+                context,
+                400,
+                "invalid_request",
+                "DELETE /v1/users requires a 'name' query value.").ConfigureAwait(false);
+            return;
+        }
+
+        if (!_broker.Accounts.RemoveUser(deleteName))
+        {
+            await WriteErrorAsync(
+                context,
+                404,
+                "unknown_user",
+                $"User '{deleteName}' does not exist.").ConfigureAwait(false);
+            return;
+        }
+
+        WriteEmpty(context, 204);
+    }
+
+    /// <summary>Reads a bounded JSON user request. A body that is missing, malformed
+    /// or over the configured cap writes its own 400 and returns null.</summary>
+    private async Task<UserRequest?> ReadUserAsync(HttpListenerContext context)
+    {
+        byte[]? body = await ReadBodyAsync(context).ConfigureAwait(false);
+        if (body is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            UserRequest? request = JsonSerializer.Deserialize<UserRequest>(body, Json);
+            if (request is not null)
+            {
+                return request;
+            }
+        }
+        catch (JsonException)
+        {
+            // Falls through to the single 400 response below.
+        }
+
+        await WriteErrorAsync(
+            context,
+            400,
+            "invalid_request",
+            "PUT /v1/users requires a JSON user object.").ConfigureAwait(false);
+        return null;
+    }
+
+    private static UserView Project(BrokerUser user) =>
+        new(user.Name, user.Permissions is null ? [] : [.. user.Permissions]);
 
     /// <summary>Reads a bounded JSON body and returns its string <c>name</c>. A body
     /// that is missing, malformed or over the configured cap writes its own 400 and
@@ -469,4 +608,16 @@ public sealed class BrokerManagementServer : IAsyncDisposable
     private sealed record VhostList(IReadOnlyList<string> Vhosts);
 
     private sealed record VhostMutation(string Name, bool Added);
+
+    private sealed record UserList(IReadOnlyList<UserView> Users);
+
+    private sealed record UserView(string Name, IReadOnlyList<BrokerPermission> Permissions);
+
+    /// <summary>The PUT body: exactly one credential form plus the permission triples.
+    /// Neither credential field is ever echoed back.</summary>
+    private sealed record UserRequest(
+        string? Name,
+        string? Password,
+        string? PasswordHash,
+        IReadOnlyList<BrokerPermission>? Permissions);
 }
