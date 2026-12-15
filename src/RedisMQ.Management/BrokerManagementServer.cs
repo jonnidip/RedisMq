@@ -21,12 +21,14 @@ public sealed class BrokerManagementServer : IAsyncDisposable
     private static readonly Dictionary<string, string[]> Routes = new(StringComparer.Ordinal)
     {
         ["/v1/health"] = ["GET"],
+        ["/v1/vhosts"] = ["GET", "PUT", "DELETE"],
         ["/v1/users"] = ["PUT"],
     };
 
     private readonly AmqpBrokerServer _broker;
     private readonly HttpListener _listener = new();
     private readonly string _prefix;
+    private readonly int _bodyLimit;
     private readonly byte[] _keyHash;
     private readonly object _gate = new();
     private readonly HashSet<Task> _inFlight = [];
@@ -44,6 +46,7 @@ public sealed class BrokerManagementServer : IAsyncDisposable
         options.Validate();
         _broker = broker;
         _prefix = options.NormalizedPrefix;
+        _bodyLimit = options.MaxRequestBodyBytes;
         _keyHash = SHA256.HashData(Encoding.UTF8.GetBytes(options.ApiKey));
         _listener.Prefixes.Add(_prefix);
     }
@@ -221,6 +224,12 @@ public sealed class BrokerManagementServer : IAsyncDisposable
                 return;
             }
 
+            if (path == "/v1/vhosts")
+            {
+                await HandleVhostsAsync(context, method).ConfigureAwait(false);
+                return;
+            }
+
             await WriteErrorAsync(
                 context,
                 501,
@@ -235,6 +244,154 @@ public sealed class BrokerManagementServer : IAsyncDisposable
                 "server_error",
                 "The management request failed.").ConfigureAwait(false);
         }
+    }
+
+    /// <summary>Vhost collection: list, add (PUT with a JSON <c>name</c>) and remove
+    /// (DELETE with a <c>name</c> query value). A name travels in the body or query, so
+    /// a vhost containing '/' never has to become a path segment.</summary>
+    private async Task HandleVhostsAsync(HttpListenerContext context, string method)
+    {
+        if (method == "GET")
+        {
+            await WriteJsonAsync(
+                context,
+                200,
+                new VhostList([.. _broker.Accounts.Vhosts])).ConfigureAwait(false);
+            return;
+        }
+
+        if (method == "PUT")
+        {
+            string? name = await ReadNameAsync(context, "PUT /v1/vhosts")
+                .ConfigureAwait(false);
+            if (name is null)
+            {
+                return;
+            }
+
+            try
+            {
+                bool added = _broker.Accounts.AddVhost(name);
+                await WriteJsonAsync(
+                    context,
+                    added ? 201 : 200,
+                    new VhostMutation(name, added)).ConfigureAwait(false);
+            }
+            catch (BrokerConfigurationException exception)
+            {
+                await WriteErrorAsync(context, 400, "invalid_vhost", exception.Message)
+                    .ConfigureAwait(false);
+            }
+
+            return;
+        }
+
+        string? vhost = context.Request.QueryString["name"];
+        if (string.IsNullOrEmpty(vhost))
+        {
+            await WriteErrorAsync(
+                context,
+                400,
+                "invalid_request",
+                "DELETE /v1/vhosts requires a 'name' query value.").ConfigureAwait(false);
+            return;
+        }
+
+        try
+        {
+            if (!_broker.Accounts.RemoveVhost(vhost))
+            {
+                await WriteErrorAsync(
+                    context,
+                    404,
+                    "unknown_vhost",
+                    $"Vhost '{vhost}' is not openable.").ConfigureAwait(false);
+                return;
+            }
+        }
+        catch (InvalidOperationException exception)
+        {
+            await WriteErrorAsync(context, 409, "vhost_not_empty", exception.Message)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        WriteEmpty(context, 204);
+    }
+
+    /// <summary>Reads a bounded JSON body and returns its string <c>name</c>. A body
+    /// that is missing, malformed or over the configured cap writes its own 400 and
+    /// returns null.</summary>
+    private async Task<string?> ReadNameAsync(HttpListenerContext context, string request)
+    {
+        byte[]? body = await ReadBodyAsync(context).ConfigureAwait(false);
+        if (body is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(body);
+            if (document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty("name", out JsonElement name)
+                && name.ValueKind == JsonValueKind.String)
+            {
+                return name.GetString();
+            }
+        }
+        catch (JsonException)
+        {
+            // Falls through to the single 400 response below.
+        }
+
+        await WriteErrorAsync(
+            context,
+            400,
+            "invalid_request",
+            $"{request} requires a JSON object with a string 'name'.").ConfigureAwait(false);
+        return null;
+    }
+
+    private async Task<byte[]?> ReadBodyAsync(HttpListenerContext context)
+    {
+        if (context.Request.ContentLength64 > _bodyLimit)
+        {
+            await WriteErrorAsync(
+                context,
+                400,
+                "body_too_large",
+                $"Request bodies are limited to {_bodyLimit} bytes.").ConfigureAwait(false);
+            return null;
+        }
+
+        using var buffer = new MemoryStream();
+        byte[] chunk = new byte[8192];
+        int read;
+        while ((read = await context.Request.InputStream
+            .ReadAsync(chunk)
+            .ConfigureAwait(false)) > 0)
+        {
+            if (buffer.Length + read > _bodyLimit)
+            {
+                await WriteErrorAsync(
+                    context,
+                    400,
+                    "body_too_large",
+                    $"Request bodies are limited to {_bodyLimit} bytes.").ConfigureAwait(false);
+                return null;
+            }
+
+            buffer.Write(chunk, 0, read);
+        }
+
+        return buffer.ToArray();
+    }
+
+    private static void WriteEmpty(HttpListenerContext context, int status)
+    {
+        context.Response.StatusCode = status;
+        context.Response.Close();
     }
 
     private bool IsAuthorized(HttpListenerRequest request)
@@ -308,4 +465,8 @@ public sealed class BrokerManagementServer : IAsyncDisposable
     }
 
     private sealed record ErrorBody(string Error, string Message);
+
+    private sealed record VhostList(IReadOnlyList<string> Vhosts);
+
+    private sealed record VhostMutation(string Name, bool Added);
 }
