@@ -6,7 +6,7 @@
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | Internal architecture, layers, lifecycle, confirms, transactions, durability mirroring, DLX/TTL, permissions, TLS |
 | [`PROTOCOL.md`](PROTOCOL.md) | AMQP 0-9-1 wire dialect, method set, queue arguments, confirms, transactions, error codes, deviations |
 | [`CONFORMANCE.md`](CONFORMANCE.md) | C# and multi-client (Pika, amqplib, Java, Go) conformance guide and complementary coverage |
-| [`API.md`](API.md) | API reference for `RedisMQ.Broker` and `RedisMQ.Redis` |
+| [`API.md`](API.md) | API reference for `RedisMQ.Broker`, `RedisMQ.Redis` and `RedisMQ.Management` |
 | [`PERFORMANCE.md`](PERFORMANCE.md) | Benchmark scenarios, the v1 envelope gate, JSON report and measured baseline |
 | [`DEVELOPMENT.md`](DEVELOPMENT.md) | Build/test workflow, Redis reset, SDD task flow, conventions, remaining work |
 
@@ -16,9 +16,13 @@
 RedisMQ.sln
 src/RedisMQ.Broker/          # core engine (zero external deps, net10.0)
 src/RedisMQ.Redis/           # Redis Streams write-ahead engine (StackExchange.Redis)
+src/RedisMQ.Hosting/         # IConfiguration binding, DI and hosted lifecycle
+src/RedisMQ.Management/      # optional API-key-protected HTTP JSON management API
 tests/RedisMQ.Broker.Tests/  # codec/FSM/engine/server/permission/TLS tests (436)
 tests/RedisMQ.Conformance/   # RabbitMQ.Client 7.x conformance over sockets (22)
 tests/RedisMQ.Redis.Tests/   # Redis mirror/replay/dedupe tests (94)
+tests/RedisMQ.Hosting.Tests/ # configuration binding, DI lifecycle (11)
+tests/RedisMQ.Management.Tests/ # options + real loopback HTTP endpoints (25)
 benchmarks/RedisMQ.Benchmarks/ # real-client performance gate and JSON report
 .github/workflows/ci.yml     # ubuntu-latest, dotnet 10.0.x
 ```
@@ -31,6 +35,7 @@ benchmarks/RedisMQ.Benchmarks/ # real-client performance gate and JSON report
 | `RedisMQ.Conformance` | 22 | 0 | 0 | `dotnet test` |
 | `RedisMQ.Redis.Tests` | 94 | 0 | 0 | `dotnet test` (Redis required) |
 | `RedisMQ.Hosting.Tests` | 11 | 0 | 0 | `dotnet test` |
+| `RedisMQ.Management.Tests` | 25 | 0 | 0 | `dotnet test` |
 | `dotnet build RedisMQ.sln` | — | — | 0 | — |
 
 > `dotnet test` uses the .NET 10 MTP runner. `Exit code: 5` / `Zero tests ran` means an
@@ -47,7 +52,7 @@ benchmarks/RedisMQ.Benchmarks/ # real-client performance gate and JSON report
 | M3 | Direct/fanout/topic/headers exchanges, flow pause, `x-max-length`, connection reconcile | Complete |
 | M4 | Durable identity/receipts, ack/requeue mirroring, DLX/TTL/queue expiry, permissions + PBKDF2, TLS | **Part 1 complete (v1 functional surface)** |
 | v1.1 | AMQP transactions: buffered publishes and settlements, ordered commit, rollback, 10,000-publish cap | Complete |
-| post-v1.1 | Channel-max negotiation/enforcement; runtime `BrokerAccountStore` for users, vhosts and permissions | Complete |
+| post-v1.1 | Channel-max negotiation/enforcement; runtime `BrokerAccountStore` for users, vhosts and permissions; optional HTTP management package | Complete |
 
 ### What M4 part 1 delivered
 
@@ -69,8 +74,6 @@ benchmarks/RedisMQ.Benchmarks/ # real-client performance gate and JSON report
 - Connection/channel profiles and tuning beyond RabbitMQ defaults.
 - Performance: the pipelined Redis mirror and the v1 envelope gate have landed; see
   [`PERFORMANCE.md`](PERFORMANCE.md).
-- Optional HTTP management API over the existing `BrokerAccountStore`; in-process
-  runtime user/vhost/permission management has landed.
 
 ## SDD artifacts
 

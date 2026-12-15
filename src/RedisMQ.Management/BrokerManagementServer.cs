@@ -498,7 +498,7 @@ public sealed class BrokerManagementServer : IAsyncDisposable
         {
             await WriteErrorAsync(
                 context,
-                400,
+                413,
                 "body_too_large",
                 $"Request bodies are limited to {_bodyLimit} bytes.").ConfigureAwait(false);
             return null;
@@ -515,7 +515,7 @@ public sealed class BrokerManagementServer : IAsyncDisposable
             {
                 await WriteErrorAsync(
                     context,
-                    400,
+                    413,
                     "body_too_large",
                     $"Request bodies are limited to {_bodyLimit} bytes.").ConfigureAwait(false);
                 return null;

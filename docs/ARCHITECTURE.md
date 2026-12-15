@@ -156,7 +156,9 @@ without adding a wire surface or a package dependency:
   event when the Redis wrapper delegates to memory.
 - The host owns HTTP endpoints, OTLP/Prometheus exporters and log shipping. RedisMQ
   deliberately ships none of them, so a scrape interval, exporter choice and
-  label-cardinality policy stay deployment concerns.
+  label-cardinality policy stay deployment concerns. The optional
+  `RedisMQ.Management` package is a separate admin surface over the account store and
+  health snapshot, not a metrics or probe exporter.
 
 ---
 
@@ -539,7 +541,9 @@ runs in both paths: `BrokerServerOptions.Validate` rejects duplicate names,
 missing/ambiguous credential forms, malformed PBKDF2 hashes and invalid regexes, and
 `BrokerAccountStore.SetUser`/`AddVhost` apply the per-account and vhost-name rules to
 every mutation. The directory is transport-agnostic: the AMQP wire has no management
-methods and the broker ships no HTTP admin endpoint.
+methods. An embedder can project it in-process or through the optional
+`RedisMQ.Management` package, an API-key-protected HTTP JSON surface that the core
+broker does not reference; the broker itself ships no admin endpoint.
 
 A connection captures its account when PLAIN authentication succeeds. Runtime changes
 therefore govern the next authentication and `connection.open`; they do not rewrite a

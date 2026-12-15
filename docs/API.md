@@ -1,8 +1,8 @@
 # RedisMQ API Reference
 
 Reference for the core library `RedisMQ.Broker` (`net10.0`, zero external
-dependencies) and the optional `RedisMQ.Redis` engine (StackExchange.Redis only
-there).
+dependencies), the optional `RedisMQ.Redis` engine (StackExchange.Redis only there),
+and the optional `RedisMQ.Management` HTTP surface (BCL only).
 
 ## Namespaces
 
@@ -15,6 +15,7 @@ there).
 | `RedisMQ.Broker.Transport` | `TransportSide`, `TransportPair`, `IListenerTransport`, `SocketListener`, `TlsSocketListener`, `BrokerCertificate`, `BrokerListeners` |
 | `RedisMQ.Broker.Diagnostics` | `BrokerDiagnostics`, `IBrokerLogSink`, `NullBrokerLogSink`, `BrokerLogLevel`, `BrokerLogEvent`, `BrokerLogEntry`, `BrokerHealth`, `EngineHealth`, `QueueSnapshot`, `IEngineDiagnostics` |
 | `RedisMQ.Redis` | `RedisStreamRouteEngine`, `RedisKeys`, `WriteCommand`, `WriteCommandKind`, `StreamCodec` |
+| `RedisMQ.Management` | `BrokerManagementOptions`, `BrokerManagementServer` |
 
 ---
 
@@ -431,6 +432,81 @@ Abstract record returned by `ChannelContext.OnMethod` / `OnContent`:
 | `ChannelOutcomeChain` | Consumer-path writes scheduled on the channel's writer chain. |
 
 ---
+
+## Management layer
+
+`RedisMQ.Management` is an optional package that exposes the live account directory and
+health snapshot over HTTP JSON. It references `RedisMQ.Broker` and BCL assemblies only;
+the core broker gains no web dependency.
+
+### `BrokerManagementOptions`
+
+```csharp
+public sealed class BrokerManagementOptions
+{
+    public const int MinApiKeyLength = 16;
+    public const int MaxBodyLimit = 1_048_576;
+
+    public string Prefix { get; set; } = "http://127.0.0.1:15672/";
+    public string ApiKey { get; set; } = string.Empty;
+    public int MaxRequestBodyBytes { get; set; } = 65536;
+
+    public void Validate();
+}
+```
+
+- `Validate()` throws `BrokerConfigurationException` for an API key shorter than 16
+  characters, a prefix that is not an absolute `http://`/`https://` URI, or a body
+  limit outside `1..1_048_576`. It normalizes `Prefix` to a trailing slash.
+- The default prefix binds **loopback only**. The listener does not terminate TLS;
+  terminate TLS upstream before exposing it.
+
+### `BrokerManagementServer`
+
+```csharp
+public sealed class BrokerManagementServer : IAsyncDisposable
+{
+    public BrokerManagementServer(AmqpBrokerServer broker, BrokerManagementOptions options);
+    public string Prefix { get; }                     // normalized, trailing slash
+    public Task StartAsync(CancellationToken cancellationToken = default);
+    public Task StopAsync(CancellationToken cancellationToken = default);
+}
+```
+
+- The constructor validates the options; `StartAsync` binds the `HttpListener`, a
+  second start throws `InvalidOperationException`, and `StopAsync` cancels accepting,
+  stops the listener and waits for accepted requests. `DisposeAsync` stops and closes.
+- Every request requires `Authorization: Bearer <api-key>`. The key is hashed with
+  SHA-256 and compared with `CryptographicOperations.FixedTimeEquals`; a missing or
+  wrong key is `401` with `WWW-Authenticate: Bearer` and changes no state.
+- Routing uses the request path with a trailing slash trimmed. Known paths with the
+  wrong method return `405` with `Allow`; unknown paths return `404`. Errors are JSON
+  and never contain stack traces.
+- Request bodies are capped by `MaxRequestBodyBytes`: `Content-Length` is checked
+  before reading, and the same limit is enforced during the read; an oversized body is
+  `413` before JSON parsing.
+
+| Method | Path | Body / query | Result |
+|--------|------|--------------|--------|
+| `GET` | `/v1/health` | — | `200` `BrokerHealth` JSON (camelCase: `live`, `ready`, `detail`, `timestamp`, `activeConnections`, `activeChannels`, `queues`, `engine`) |
+| `GET` | `/v1/vhosts` | — | `200` `{"vhosts":[...]}` |
+| `PUT` | `/v1/vhosts` | `{"name"}` | `201` `{"name","added":true}`; `200` with `added:false` when present |
+| `DELETE` | `/v1/vhosts` | `?name=` | `204`; `404` absent; `409` vhost still holds topology |
+| `GET` | `/v1/users` | optional `?name=` | `200` `{"users":[...]}` or one user; `404` unknown |
+| `PUT` | `/v1/users` | `{"name","password"\|"passwordHash","permissions"}` | `201` created, `200` replaced |
+| `DELETE` | `/v1/users` | `?name=` | `204`; `404` unknown |
+
+- Vhost names travel in the JSON body or the `name` query value, never a path segment,
+  so a name containing `/` round-trips through both.
+- Vhost mutations delegate to `BrokerAccountStore.AddVhost`/`RemoveVhost`;
+  `BrokerConfigurationException` maps to `400` and a non-empty removal
+  `InvalidOperationException` maps to `409`.
+- User `PUT` deserializes `name`, exactly one of `password`/`passwordHash`, and the
+  permission triples, then calls `BrokerAccountStore.SetUser`. It reports `201` when
+  `FindUser` saw no prior account and `200` when it replaced one. Validation failures
+  (`400`) leave the prior account untouched.
+- User responses project a private view containing only `name` and `permissions`, so
+  `Password`, `PasswordHash` and the PBKDF2 string never appear in a response body.
 
 ## Memory layer
 

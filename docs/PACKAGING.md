@@ -11,6 +11,7 @@ run the container image. The runnable reference is
 | `RedisMQ.Broker` | Core broker: codec, protocol, transport, server, in-memory engine, diagnostics. | None. |
 | `RedisMQ.Redis` | `RedisStreamRouteEngine`: the Redis Streams write-ahead log and startup replay. | `RedisMQ.Broker`, StackExchange.Redis. |
 | `RedisMQ.Hosting` | `IConfiguration` binding, DI registration and the hosted-service lifecycle. | `RedisMQ.Broker`, `RedisMQ.Redis`, Microsoft.Extensions.*. |
+| `RedisMQ.Management` | Optional API-key-protected HTTP JSON management API over `AmqpBrokerServer.Accounts` and `GetHealth()`. | `RedisMQ.Broker` (BCL `HttpListener`/`System.Text.Json` only). |
 
 ```bash
 # The packages are built locally; nothing is published to nuget.org yet.
@@ -64,7 +65,8 @@ binds the section, applies the optional delegate, and registers:
 
 Calling it twice is safe: every registration is `TryAdd`/`TryAddEnumerable`, so services
 are not duplicated. The host owns the HTTP surface; RedisMQ ships no `/healthz`,
-`/metrics` or exporter. Map `GetHealth()` yourself, as above.
+`/metrics` or exporter. Map `GetHealth()` yourself, as above. The optional
+`RedisMQ.Management` package is separate and exposes only its own `/v1/*` admin JSON.
 
 ### Lifecycle
 
@@ -75,6 +77,51 @@ synchronously throws because the engine has no synchronous dispose path.
 
 The hosted service is idempotent: a second `StopAsync` (including the stop performed by
 `DisposeAsync`) is harmless, and it also stops cleanly when startup never ran.
+
+## HTTP management API
+
+Add the optional package when the host wants an HTTP JSON surface over the live account
+store instead of writing endpoints itself:
+
+```bash
+dotnet add package RedisMQ.Management --prerelease --source ./artifacts
+```
+
+```csharp
+using RedisMQ.Management;
+
+// The key is required and must be at least 16 characters; the default prefix
+// binds loopback only. Validate() runs in the constructor.
+var managementOptions = new BrokerManagementOptions
+{
+    ApiKey = builder.Configuration["RedisMQ:Management:ApiKey"]!,
+    // Prefix = "http://127.0.0.1:15672/",
+    // MaxRequestBodyBytes = 65536,
+};
+
+var management = new BrokerManagementServer(app.Services.GetRequiredService<AmqpBrokerServer>(), managementOptions);
+await management.StartAsync();
+
+// ... run the host ...
+
+await management.DisposeAsync();
+```
+
+The surface requires `Authorization: Bearer <api-key>` on every request:
+
+| Method | Path | Result |
+|--------|------|--------|
+| `GET` | `/v1/health` | `200` health snapshot JSON |
+| `GET` | `/v1/vhosts` | `200` `{"vhosts":[...]}` |
+| `PUT` | `/v1/vhosts` `{"name"}` | `201` added, `200` already present |
+| `DELETE` | `/v1/vhosts?name=` | `204`; `404` absent; `409` not empty |
+| `GET` | `/v1/users[?name=]` | `200` list or one user; `404` unknown |
+| `PUT` | `/v1/users` | `201` created, `200` replaced |
+| `DELETE` | `/v1/users?name=` | `204`; `404` unknown |
+
+User responses never contain `Password` or `PasswordHash`. The listener does not
+terminate TLS: put an HTTPS reverse proxy in front of it, and keep the default
+loopback prefix unless network controls protect the endpoint.
 
 ## Configuration
 
@@ -251,5 +298,5 @@ docker run --rm -e RedisMQ__Broker__Port=5672 -p 5672:5672 -p 8080:8080 redismq:
 ## Not published
 
 The packages are built locally and by CI; nothing is pushed to nuget.org. `dotnet pack`
-produces `RedisMQ.Broker`, `RedisMQ.Redis` and `RedisMQ.Hosting` `.nupkg` files plus
-`.snupkg` symbol packages under `artifacts/`.
+produces `RedisMQ.Broker`, `RedisMQ.Redis`, `RedisMQ.Hosting` and `RedisMQ.Management`
+`.nupkg` files plus `.snupkg` symbol packages under `artifacts/`.

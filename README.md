@@ -62,6 +62,7 @@ dotnet test RedisMQ.sln
 > dotnet exec tests\RedisMQ.Conformance\bin\Debug\net10.0\RedisMQ.Conformance.dll
 > dotnet exec tests\RedisMQ.Redis.Tests\bin\Debug\net10.0\RedisMQ.Redis.Tests.dll
 > dotnet exec tests\RedisMQ.Hosting.Tests\bin\Debug\net10.0\RedisMQ.Hosting.Tests.dll
+> dotnet exec tests\RedisMQ.Management.Tests\bin\Debug\net10.0\RedisMQ.Management.Tests.dll
 > ```
 
 Expected results:
@@ -72,6 +73,7 @@ Expected results:
 | `RedisMQ.Conformance` | 22 | 0 | 0 |
 | `RedisMQ.Redis.Tests` | 94 | 0 | 0 |
 | `RedisMQ.Hosting.Tests` | 11 | 0 | 0 |
+| `RedisMQ.Management.Tests` | 25 | 0 | 0 |
 | `dotnet build RedisMQ.sln` | — | 0 | 0 |
 
 ### Run in Docker
@@ -90,17 +92,78 @@ details.
 
 ### Packages
 
-RedisMQ ships as three packages:
+RedisMQ ships as four packages:
 
 - `RedisMQ.Broker` — the core broker with zero external dependencies
 - `RedisMQ.Redis` — the Redis Streams write-ahead log
 - `RedisMQ.Hosting` — `IConfiguration` binding, DI and hosted lifecycle
+- `RedisMQ.Management` — the optional, API-key-protected HTTP JSON management API
 
 ```bash
 # The packages are built locally; nothing is published to nuget.org yet.
 dotnet pack RedisMQ.sln -c Release -o artifacts
 dotnet add package RedisMQ.Hosting --prerelease --source ./artifacts
 ```
+
+### HTTP management API
+
+`RedisMQ.Management` puts a small JSON surface in front of the live
+`AmqpBrokerServer.Accounts` directory and `GetHealth()`. It is a separate package,
+so the core broker gains no web dependency. Every request needs a bearer API key of
+at least 16 characters; the default prefix binds loopback only.
+
+```csharp
+using RedisMQ.Management;
+
+var managementOptions = new BrokerManagementOptions
+{
+    ApiKey = Environment.GetEnvironmentVariable("REDISMQ_MANAGEMENT_KEY")!,
+    // Prefix = "http://127.0.0.1:15672/",   // absolute http:// or https:// prefix
+    // MaxRequestBodyBytes = 65536,          // 1 .. 1_048_576
+};
+var management = new BrokerManagementServer(server, managementOptions);
+await management.StartAsync();
+
+// ... serve traffic and manage accounts ...
+
+await management.DisposeAsync();
+```
+
+```bash
+export KEY=0123456789abcdef
+
+# Health snapshot (live, ready, connection/channel counts, queues, engine)
+curl -H "Authorization: Bearer $KEY" http://127.0.0.1:15672/v1/health
+
+# Vhosts: list, add, remove (names travel in the body or query, never a path segment)
+curl -H "Authorization: Bearer $KEY" http://127.0.0.1:15672/v1/vhosts
+curl -X PUT -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+     -d '{"name":"team"}' http://127.0.0.1:15672/v1/vhosts
+curl -X DELETE -H "Authorization: Bearer $KEY" \
+     "http://127.0.0.1:15672/v1/vhosts?name=team"
+
+# Users and permissions (responses never echo a password or hash)
+curl -X PUT -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+     -d '{"name":"alice","password":"s3cret","permissions":[{"vhost":"team","configure":".*","write":".*","read":".*"}]}' \
+     http://127.0.0.1:15672/v1/users
+curl -H "Authorization: Bearer $KEY" http://127.0.0.1:15672/v1/users
+```
+
+| Method | Path | Result |
+|--------|------|--------|
+| `GET` | `/v1/health` | `200` health snapshot |
+| `GET` | `/v1/vhosts` | `200` `{"vhosts":[...]}` |
+| `PUT` | `/v1/vhosts` `{"name"}` | `201` added, `200` already present |
+| `DELETE` | `/v1/vhosts?name=` | `204` removed, `404` absent, `409` not empty |
+| `GET` | `/v1/users[?name=]` | `200` list or one user, `404` unknown |
+| `PUT` | `/v1/users` `{"name","password"\|"passwordHash","permissions"}` | `201` created, `200` replaced |
+| `DELETE` | `/v1/users?name=` | `204` removed, `404` unknown |
+
+Missing or wrong credentials get `401` with `WWW-Authenticate: Bearer`; invalid input
+gets `400`, an oversized body `413`, and an unknown route `404`. **Terminate TLS
+upstream** (a reverse proxy or an HTTPS prefix with a certificate) and add network
+controls before exposing the endpoint beyond loopback: the API key is the only
+application-level guard.
 
 ### Minimal in-memory host
 
@@ -299,8 +362,9 @@ Redis recovery emits `redismq.redis.publish.refused` (`reason=redis_unavailable`
 The host owns `/metrics`, OTLP and log-shipping endpoints: subscribe a `MeterListener`
 or OpenTelemetry exporter to `RedisMQ.Broker`, attach an `IBrokerLogSink`, and map
 `GetHealth()` onto liveness/readiness probes. Prometheus requires dot-to-underscore
-name conversion and careful label-cardinality limits, so RedisMQ ships no exporter and
-no HTTP endpoint. Metric names use the `redismq.` prefix; never add a tag whose value
+name conversion and careful label-cardinality limits, so RedisMQ ships no exporter;
+the only HTTP surface is the optional management package's `/v1/*` JSON, not a metrics
+or probe endpoint. Metric names use the `redismq.` prefix; never add a tag whose value
 is unbounded (message ids, routing keys or error text belong in logs, not metrics).
 
 See the [API reference](docs/API.md#diagnostics-and-observability) and the
@@ -343,9 +407,10 @@ metric catalog, event ids and tracing rules.
   single channel; they do not add cross-channel or cross-connection atomicity.
 - **No `basic.recover` with `requeue=false`** (hard `not_implemented`), no
   `channel.flow` hard-close behavior (flow pauses a channel in this version).
-- **No HTTP management UI or CRUD over the AMQP wire.** Users, vhosts and
-  permissions are managed in-process through `AmqpBrokerServer.Accounts`; the AMQP
-  wire carries no management methods.
+- **No management UI and no management methods on the AMQP wire.** Users, vhosts and
+  permissions are managed in-process through `AmqpBrokerServer.Accounts`, or over the
+  optional `RedisMQ.Management` HTTP JSON package; the AMQP wire carries no management
+  methods.
 - **No message persistence for `InMemoryEngine`** — durability requires
   `RedisStreamRouteEngine` and a Redis reachable at publish time.
 - **Certificate paths and passwords are startup configuration.** Certificate file
@@ -402,6 +467,7 @@ metric catalog, event ids and tracing rules.
 | **Protocol** | `RedisMQ.Broker.Protocol` | Method registry, content properties, wire types, error codes |
 | **Transport** | `RedisMQ.Broker.Transport` | `TransportSide`/`TransportPair`, `SocketListener`, `TlsSocketListener`, `BrokerListeners`, `BrokerCertificate` |
 | **Server** | `RedisMQ.Broker.Server` | `AmqpBrokerServer`, `WireConnection`, `ChannelContext`, `PendingConfirm`, heartbeat, options, permissions, TLS options |
+| **Management** | `RedisMQ.Management` | Optional API-key-protected HTTP JSON over the account store and health snapshot (BCL `HttpListener`, no web dependency) |
 | **Memory** | `RedisMQ.Broker.Memory` | `InMemoryEngine`, queues/messages, `IRouteEngine`, receipts and deltas |
 | **Redis** | `RedisMQ.Redis` | `RedisStreamRouteEngine`, `RedisKeys`, `WriteCommand`, stream codec (StackExchange.Redis) |
 
@@ -445,6 +511,9 @@ RedisMQ.sln
 │   │   ├── RedisMqServiceCollectionExtensions.cs  # AddRedisMQBroker
 │   │   ├── BrokerServerHostedService.cs    # startup validation + stop/dispose
 │   │   └── LoggerBrokerLogSink.cs          # broker logs -> ILogger
+│   ├── RedisMQ.Management/                 # optional HTTP JSON management API
+│   │   ├── BrokerManagementOptions.cs      # prefix, API key, body cap + validation
+│   │   └── BrokerManagementServer.cs       # HttpListener lifecycle, auth, routes
 │   └── RedisMQ.Redis/                      # StackExchange.Redis only here
 │       ├── RedisStreamRouteEngine.cs       # write-ahead mirror + replay
 │       ├── RedisKeys.cs                    # cluster-safe key layout
@@ -456,6 +525,7 @@ RedisMQ.sln
 │   ├── RedisMQ.Broker.Tests/               # codec/FSM/engine/server/permissions/TLS
 │   ├── RedisMQ.Conformance/                # RabbitMQ.Client 7.x over real sockets
 │   ├── RedisMQ.Hosting.Tests/              # binding, DI lifecycle, log sink
+│   ├── RedisMQ.Management.Tests/           # options + real loopback HTTP endpoints
 │   ├── RedisMQ.Redis.Tests/                # Redis mirror, replay, eviction gate
 │   └── clients/                            # Pika/Node/Java/Go suites + run.ps1
 ├── docs/                                   # architecture, protocol, API, packaging
@@ -499,6 +569,9 @@ dotnet exec tests\RedisMQ.Redis.Tests\bin\Debug\net10.0\RedisMQ.Redis.Tests.dll
 
 # Hosting/configuration tests (11 expected)
 dotnet exec tests\RedisMQ.Hosting.Tests\bin\Debug\net10.0\RedisMQ.Hosting.Tests.dll
+
+# HTTP management tests (25 expected; real loopback HTTP)
+dotnet exec tests\RedisMQ.Management.Tests\bin\Debug\net10.0\RedisMQ.Management.Tests.dll
 ```
 
 ### Multi-client conformance
@@ -655,8 +728,61 @@ public sealed class AmqpBrokerServer
   discard data.
 - `Users`, `Vhosts` and `FindUser` return defensive copies; the store is thread-safe
   and consulted by every `WireConnection`.
-- This is a programmatic surface. There is no HTTP management UI and no AMQP
-  management extension; an embedder can project the store through its own endpoint.
+- This is a programmatic surface. There is no management UI and no AMQP management
+  extension; an embedder can project the store through its own endpoint, or use the
+  optional `RedisMQ.Management` package below.
+
+### HTTP management API
+
+`RedisMQ.Management` (optional package, BCL `HttpListener`, no web dependency) fronts
+the account store and `GetHealth()`:
+
+```csharp
+public sealed class BrokerManagementOptions
+{
+    public const int MinApiKeyLength = 16;
+    public const int MaxBodyLimit = 1_048_576;
+
+    public string Prefix { get; set; } = "http://127.0.0.1:15672/";
+    public string ApiKey { get; set; } = string.Empty;
+    public int MaxRequestBodyBytes { get; set; } = 65536;
+    public void Validate();
+}
+
+public sealed class BrokerManagementServer : IAsyncDisposable
+{
+    public BrokerManagementServer(AmqpBrokerServer broker, BrokerManagementOptions options);
+    public string Prefix { get; }                     // normalized, trailing slash
+    public Task StartAsync(CancellationToken cancellationToken = default);
+    public Task StopAsync(CancellationToken cancellationToken = default);
+}
+```
+
+| Method | Path | Body / query | Result |
+|--------|------|--------------|--------|
+| `GET` | `/v1/health` | — | `200` `BrokerHealth` JSON (camelCase) |
+| `GET` | `/v1/vhosts` | — | `200` `{"vhosts":[...]}` |
+| `PUT` | `/v1/vhosts` | `{"name"}` | `201` `{"name","added":true}`, `200` when already present |
+| `DELETE` | `/v1/vhosts` | `?name=` | `204`; `404` absent; `409` vhost not empty |
+| `GET` | `/v1/users` | optional `?name=` | `200` `{"users":[...]}` or one user; `404` unknown |
+| `PUT` | `/v1/users` | `{"name","password"\|"passwordHash","permissions"}` | `201` created, `200` replaced |
+| `DELETE` | `/v1/users` | `?name=` | `204`; `404` unknown |
+
+- Every request requires `Authorization: Bearer <api-key>`; the key must be at least
+  16 characters and is compared as a SHA-256 digest in fixed time. A missing or wrong
+  key is `401` with `WWW-Authenticate: Bearer` and touches no state.
+- The default prefix is loopback-only. The listener does not terminate TLS: put an
+  HTTPS reverse proxy in front of it before exposing it beyond loopback.
+- Vhost names travel in the JSON body or the `name` query value, never a path segment,
+  so a name containing `/` round-trips. Invalid input is `400`, an oversized body is
+  `413` before parsing, and an unknown route is `404`; all errors are JSON without
+  stack traces.
+- User responses contain only `name` and `permissions`; `Password` and `PasswordHash`
+  are never serialized. `PUT` uses the same validation as startup, so an invalid
+  credential pair or permission regex is `400` and leaves the prior record untouched.
+- Collections and mutations delegate to the thread-safe `BrokerAccountStore`: changes
+  govern the next authentication and `connection.open`, not connections already in
+  flight.
 
 ### TLS
 
@@ -845,8 +971,6 @@ conformance gate have since landed. AMQP transactions followed as the v1.1 proto
 addition. Remaining for a production v1:
 
 - **Connection/channel profiles** and tuning beyond RabbitMQ defaults.
-- **HTTP management API**: an optional admin endpoint over the existing
-  `BrokerAccountStore` (the in-process management surface has landed).
 
 ---
 

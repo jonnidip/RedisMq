@@ -44,6 +44,9 @@ dotnet exec tests\RedisMQ.Redis.Tests\bin\Debug\net10.0\RedisMQ.Redis.Tests.dll
 
 # Hosting/configuration suite
 dotnet exec tests\RedisMQ.Hosting.Tests\bin\Debug\net10.0\RedisMQ.Hosting.Tests.dll
+
+# HTTP management suite (real loopback HTTP, no Redis)
+dotnet exec tests\RedisMQ.Management.Tests\bin\Debug\net10.0\RedisMQ.Management.Tests.dll
 ```
 
 CI (`.github/workflows/ci.yml`) uses the same standard `dotnet test` on ubuntu-latest.
@@ -76,6 +79,7 @@ those are not analyzer warnings and do not count.)
 | Real-client conformance | `RedisMQ.Conformance` | 22 passed |
 | Redis mirror/replay | `RedisMQ.Redis.Tests` | 94 passed (or skipped without Redis) |
 | Hosting/configuration | `RedisMQ.Hosting.Tests` | 11 passed |
+| HTTP management | `RedisMQ.Management.Tests` | 25 passed (no Redis) |
 | Multi-client conformance | `tests/clients/run.ps1` | 9/9 per client |
 
 Run the broker and conformance suites twice after touching TLS or confirm timing to
@@ -272,5 +276,3 @@ documented in [PACKAGING.md](PACKAGING.md).
 - Connection/channel profiles and tuning beyond RabbitMQ defaults.
 - Performance: the pipelined mirror and v1 envelope gate have landed; see
   [PERFORMANCE.md](PERFORMANCE.md).
-- Optional HTTP management API over the existing `BrokerAccountStore`; in-process
-  runtime user/vhost/permission management has landed.

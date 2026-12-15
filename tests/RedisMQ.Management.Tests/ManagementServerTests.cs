@@ -85,4 +85,21 @@ public sealed class ManagementServerTests
         await Assert.ThrowsAsync<InvalidOperationException>(
             () => host.Management.StartAsync(Cancellation));
     }
+
+    [Fact]
+    public async Task An_oversized_body_is_refused_before_parsing()
+    {
+        await using TestManagementHost host = await TestManagementHost.StartAsync(
+            options => options.MaxRequestBodyBytes = 32);
+        using HttpClient client = host.CreateClient();
+
+        string name = new('t', 64);
+        using HttpResponseMessage response = await client.PutAsync(
+            "v1/vhosts",
+            TestManagementHost.Json(JsonSerializer.Serialize(new { name })),
+            Cancellation);
+
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
+        Assert.Equal(["/"], host.Broker.Accounts.Vhosts);
+    }
 }
