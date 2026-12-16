@@ -63,8 +63,10 @@ public sealed class DockerfileTests
                     continue;
                 }
 
+                // MSBuild writes Include with backslashes; on Unix those are ordinary
+                // filename characters, so normalize before resolving.
                 string resolved = Path.GetFullPath(
-                    Path.Combine(Path.GetDirectoryName(current)!, include));
+                    Path.Combine(Path.GetDirectoryName(current)!, include.Replace('\\', '/')));
                 result.Add(Path.GetRelativePath(root, resolved).Replace('\\', '/'));
                 pending.Enqueue(resolved);
             }
