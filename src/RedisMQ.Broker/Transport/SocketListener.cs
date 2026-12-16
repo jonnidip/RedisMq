@@ -17,12 +17,23 @@ public sealed class SocketListener : IListenerTransport, IAsyncDisposable
 {
     private Socket? _socket;
     private readonly int _announcedPort;
+    private readonly BrokerSocketOptions? _socketOptions;
 
     /// <summary>Binds and listens. Throws for bind failures the way any socket user
     /// would observe them (in use → SocketException).</summary>
     public SocketListener(int AnnouncedPort) // named for the ctor-facing announced-port argument
+        : this(AnnouncedPort, socketOptions: null)
     {
-        (_socket, _announcedPort) = SocketBinder.Bind(AnnouncedPort);
+    }
+
+    /// <summary>Binds and listens with explicit TCP options; the defaults apply when
+    /// <paramref name="socketOptions"/> is null.</summary>
+    public SocketListener(int AnnouncedPort, BrokerSocketOptions? socketOptions)
+    {
+        _socketOptions = socketOptions;
+        (_socket, _announcedPort) = SocketBinder.Bind(
+            AnnouncedPort,
+            (socketOptions ?? BrokerSocketTuner.Default).Backlog);
     }
 
     /// <summary>The port the bound listener is reachable on (0 requested → OS-assigned).</summary>
@@ -59,6 +70,7 @@ public sealed class SocketListener : IListenerTransport, IAsyncDisposable
         }
 
         var stream = new NetworkStream(accepted, ownsSocket: true);
+        BrokerSocketTuner.Apply(accepted, _socketOptions ?? BrokerSocketTuner.Default);
         return new TransportSide(
             reader: PipeReader.Create(stream),
             writer: PipeWriter.Create(stream));
@@ -91,7 +103,7 @@ public sealed class SocketListener : IListenerTransport, IAsyncDisposable
 /// </summary>
 internal static class SocketBinder
 {
-    internal static (Socket Socket, int Port) Bind(int port)
+    internal static (Socket Socket, int Port) Bind(int port, int backlog = 128)
     {
         // Dual-mode IPv6 covers both ::1 and 127.0.0.1 on the loopback; a fallback
         // to plain IPv4 keeps it usable where v6 is unavailable.
@@ -109,7 +121,7 @@ internal static class SocketBinder
                 socket.Bind(new IPEndPoint(IPAddress.Loopback, port));
             }
 
-            socket.Listen();
+            socket.Listen(backlog);
             return (socket, ((IPEndPoint)socket.LocalEndPoint!).Port);
         }
         catch

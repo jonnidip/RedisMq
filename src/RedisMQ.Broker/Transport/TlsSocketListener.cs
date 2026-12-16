@@ -24,6 +24,7 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
     private Socket? _socket;
     private readonly int _announcedPort;
     private readonly BrokerTlsOptions _options;
+    private readonly BrokerSocketOptions? _socketOptions;
     private readonly BrokerDiagnostics _diagnostics;
     private CertificateState? _state;
     private readonly object _reloadGate = new();
@@ -40,8 +41,11 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
         TimeSpan.FromTicks((uint.MaxValue - 1L) * TimeSpan.TicksPerMillisecond);
 
     /// <summary>Loads the configured certificate and binds the TLS port.</summary>
-    public TlsSocketListener(BrokerTlsOptions options, BrokerDiagnostics? diagnostics = null)
-        : this(options, diagnostics, initial: null)
+    public TlsSocketListener(
+        BrokerTlsOptions options,
+        BrokerDiagnostics? diagnostics = null,
+        BrokerSocketOptions? socketOptions = null)
+        : this(options, diagnostics, initial: null, socketOptions)
     {
     }
 
@@ -51,24 +55,33 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
     internal TlsSocketListener(
         BrokerTlsOptions options,
         BrokerCertificate certificate,
-        BrokerDiagnostics? diagnostics = null)
-        : this(options, diagnostics, certificate ?? throw new ArgumentNullException(nameof(certificate)))
+        BrokerDiagnostics? diagnostics = null,
+        BrokerSocketOptions? socketOptions = null)
+        : this(
+            options,
+            diagnostics,
+            certificate ?? throw new ArgumentNullException(nameof(certificate)),
+            socketOptions)
     {
     }
 
     private TlsSocketListener(
         BrokerTlsOptions options,
         BrokerDiagnostics? diagnostics,
-        BrokerCertificate? initial)
+        BrokerCertificate? initial,
+        BrokerSocketOptions? socketOptions = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         _options = options;
+        _socketOptions = socketOptions;
         _diagnostics = diagnostics ?? new BrokerDiagnostics();
         try
         {
             _stamp = CaptureStamp(options);
             _state = new CertificateState(initial ?? BrokerCertificate.Load(options));
-            (_socket, _announcedPort) = SocketBinder.Bind(options.Port);
+            (_socket, _announcedPort) = SocketBinder.Bind(
+                options.Port,
+                (socketOptions ?? BrokerSocketTuner.Default).Backlog);
             StartPoller();
         }
         catch
@@ -263,6 +276,7 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
 
             // The SslStream owns the NetworkStream, which owns the accepted socket, so
             // disposing the SslStream on failure closes the peer.
+            BrokerSocketTuner.Apply(accepted, _socketOptions ?? BrokerSocketTuner.Default);
             var ssl = new SslStream(new NetworkStream(accepted, ownsSocket: true), leaveInnerStreamOpen: false);
             CertificateState? state = AcquireState();
             if (state is null)

@@ -22,12 +22,12 @@ public static class BrokerListeners
         {
             if (options.Port >= 0)
             {
-                listeners.Add(new SocketListener(options.Port));
+                listeners.Add(new SocketListener(options.Port, options.Socket));
             }
 
             if (options.Tls is { Enabled: true } tls)
             {
-                listeners.Add(new TlsSocketListener(tls, diagnostics));
+                listeners.Add(new TlsSocketListener(tls, diagnostics, options.Socket));
             }
         }
         catch

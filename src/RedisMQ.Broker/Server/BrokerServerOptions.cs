@@ -1,4 +1,5 @@
 using RedisMQ.Broker.Codec;
+using RedisMQ.Broker.Transport;
 
 namespace RedisMQ.Broker.Server;
 
@@ -73,6 +74,10 @@ public sealed class BrokerServerOptions
     /// peer as soon as an existing connection ends.</summary>
     public int MaxConnections { get; set; }
 
+    /// <summary>TCP listener settings: listen backlog and accepted-socket options.
+    /// Never null; the defaults match RabbitMQ's <c>tcp_listen_options</c>.</summary>
+    public BrokerSocketOptions Socket { get; set; } = new();
+
     /// <summary>The number of publisher confirmations that may be outstanding on a
     /// connection before the frame pump blocks (deliberate backpressure, never a
     /// drop or an invented nack).</summary>
@@ -131,6 +136,17 @@ public sealed class BrokerServerOptions
         {
             throw new BrokerConfigurationException(
                 "Broker:MaxConnections must be 0 (unlimited) or greater");
+        }
+
+        if (Socket is null)
+        {
+            throw new BrokerConfigurationException("Broker:Socket must not be null");
+        }
+
+        if (Socket.Backlog < 1)
+        {
+            throw new BrokerConfigurationException(
+                "Broker:Socket:Backlog must be at least 1 pending connection");
         }
 
         // Zero would cancel every handshake immediately and a negative value makes
