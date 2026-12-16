@@ -82,6 +82,12 @@ public sealed class BrokerServerOptions
     /// close.</summary>
     public long MaxMessageSize { get; set; } = ChannelContext.MaxBodySize;
 
+    /// <summary>How long a consumer may hold an unacknowledged delivery before the
+    /// broker closes its channel with 406 precondition-failed (RabbitMQ's
+    /// consumer_timeout): the connection survives, the delivery requeues. Defaults to
+    /// 30 minutes; zero or a negative value disables the check.</summary>
+    public TimeSpan ConsumerTimeout { get; set; } = TimeSpan.FromMinutes(30);
+
     /// <summary>TCP listener settings: listen backlog and accepted-socket options.
     /// Never null; the defaults match RabbitMQ's <c>tcp_listen_options</c>.</summary>
     public BrokerSocketOptions Socket { get; set; } = new();

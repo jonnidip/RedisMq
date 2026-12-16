@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO.Pipelines;
 using System.Text;
@@ -84,13 +85,15 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
     private readonly CancellationTokenSource _stopCts = new();
     private readonly CancellationTokenSource _heartbeatCts = new();
     private ITimer? _timer;
+    private ITimer? _consumerTimeoutTimer;
+    private int _consumerTimeoutTick; // reentrancy guard for the timer callback
     private HeartbeatWatchdog? _watchdog;
     private ConnectionState _state = ConnectionState.AwaitStartOk;
     private uint _frameMax; // the negotiated frame-max; starts at the broker's offer
     private ushort _channelMax; // the negotiated channel-max; starts at the broker's offer
     private string _vhost = string.Empty; // captured at connection.open for channel dispatch
     private BrokerPrincipal? _principal; // the authenticated account's resolved permissions
-    private readonly Dictionary<ushort, ChannelContext> _channels = []; // Running and Mourning channels
+    private readonly ConcurrentDictionary<ushort, ChannelContext> _channels = new(); // Running and Mourning channels
     private bool _disposed;
 
     // The single ordered confirm pipeline (M4 Task 6): one bounded handoff queue plus
@@ -212,6 +215,7 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
 
             if (handshakeCompleted)
             {
+                StartConsumerTimeoutMonitor();
                 await RunFrameLoopAsync(ct);
             }
 
@@ -305,6 +309,7 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
 
         _disposed = true;
         _timer?.Dispose();
+        _consumerTimeoutTimer?.Dispose();
         _stopCts.Cancel();
         _heartbeatCts.Cancel();
 
@@ -766,7 +771,7 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
             case ChannelOutcomeHardError hard:
                 context.TearDownActiveConsumers();
                 context.MarkClosed("server");
-                _channels.Remove(channel);
+                _channels.TryRemove(channel, out _);
                 return await CloseConnectionAsync(hard.Code, hard.Text, hard.ClassId, hard.MethodId, ct);
 
             case ChannelOutcomeBasicReturn returned:
@@ -785,7 +790,7 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
     {
         context.MarkClosed(reason);
         context.TearDownActiveConsumers();
-        _channels.Remove(channel);
+        _channels.TryRemove(channel, out _);
         return Task.CompletedTask;
     }
 
@@ -1396,6 +1401,89 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
         // The loop's exit strategy: cancels a pending ReadAsync without writing
         // anything (a peer stalling for 2x is a socket-level death in RabbitMQ too).
         _heartbeatCts.Cancel();
+    }
+
+    // ---------- consumer acknowledgement timeout ----------
+
+    /// <summary>Arms the acknowledgement-timeout monitor. It runs on its own timer
+    /// rather than the heartbeat's: a client may negotiate the heartbeat away with
+    /// tune-ok 0, and the timeout applies regardless. Zero (or negative) disables it.</summary>
+    private void StartConsumerTimeoutMonitor()
+    {
+        if (_options.ConsumerTimeout <= TimeSpan.Zero)
+        {
+            return;
+        }
+
+        var period = TimeSpan.FromMilliseconds(Math.Clamp(
+            _options.ConsumerTimeout.TotalMilliseconds / 4, 50, 30_000));
+        _consumerTimeoutTimer = new Timer(_ => CheckConsumerTimeouts(), null, period, period);
+    }
+
+    /// <summary>One monitor tick: claim each channel whose oldest unacked delivery has
+    /// aged past the timeout, then mourn it, sweep its consumers (requeueing everything
+    /// unacked) and send RabbitMQ's 406 channel close. The connection keeps serving —
+    /// only the offending channel dies, and the client's close-ok retires it through the
+    /// normal path. Reentrancy-guarded because the close is written off the pump.</summary>
+    private void CheckConsumerTimeouts()
+    {
+        if (_disposed || Interlocked.Exchange(ref _consumerTimeoutTick, 1) == 1)
+        {
+            return;
+        }
+
+        try
+        {
+            foreach (KeyValuePair<ushort, ChannelContext> entry in _channels)
+            {
+                ChannelContext channel = entry.Value;
+                if (!channel.TryClaimConsumerTimeout(_options.ConsumerTimeout, out TimeSpan age))
+                {
+                    continue;
+                }
+
+                channel.Mourn();
+                channel.TearDownActiveConsumers();
+                if (_diagnostics.IsLogEnabled(BrokerLogLevel.Warning))
+                {
+                    _diagnostics.WriteLog(
+                        BrokerLogLevel.Warning,
+                        BrokerLogEvent.ChannelClosed,
+                        "channel closed: delivery acknowledgement timed out",
+                        data:
+                        [
+                            new KeyValuePair<string, object?>("channel", entry.Key),
+                            new KeyValuePair<string, object?>("age_ms", (long)age.TotalMilliseconds),
+                        ]);
+                }
+
+                _ = CloseTimedOutChannelAsync(entry.Key);
+            }
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _consumerTimeoutTick, 0);
+        }
+    }
+
+    private async Task CloseTimedOutChannelAsync(ushort channel)
+    {
+        try
+        {
+            await SendChannelCloseAsync(
+                channel,
+                AmqpConstants.PreconditionFailed,
+                $"PRECONDITION_FAILED - delivery acknowledgement on channel {channel} timed out. "
+                + $"Timeout value used: {(long)_options.ConsumerTimeout.TotalMilliseconds} ms",
+                0,
+                0,
+                _runToken);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or IOException
+            or ObjectDisposedException or InvalidOperationException)
+        {
+            // The connection died while the close was being reported: nothing to say.
+        }
     }
 
     // ---------- helpers ----------

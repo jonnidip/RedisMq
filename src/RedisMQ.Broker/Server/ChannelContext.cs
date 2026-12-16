@@ -180,6 +180,7 @@ public sealed class ChannelContext
     // _deliveryLock (the ladder: it is always INSIDE the engine's gate on the pump
     // claim path, and the handler paths release it before they touch the engine).
     private readonly object _deliveryLock = new();
+    private int _consumerTimeoutClaimed; // 1 = the 406 close was claimed (once per channel)
     private readonly Dictionary<long, Unacked> _unacked = []; // delivery-tag → unsettled entry
     private long _nextDeliveryTag; // 0 = none assigned yet: tags ascend 1, 2, 3 per channel
     private long _outstandingBytes; // Σ unacked body lengths for the bytes gate
@@ -259,6 +260,37 @@ public sealed class ChannelContext
     /// <summary>Enters the mourning state after a soft error's channel.close is (or is
     /// being) sent: traffic is discarded, close re-answered, close-ok retires.</summary>
     internal void Mourn() => _state = ChannelState.Mourning;
+
+    /// <summary>Claims the acknowledgement-timeout close for this channel, at most once.
+    /// True when the oldest unacknowledged delivery has been held longer than
+    /// <paramref name="timeout"/>; <paramref name="age"/> then reports how long. The
+    /// ledger check runs under <c>_deliveryLock</c> so it cannot race a concurrent
+    /// settle (an ack that won the lock keeps the channel open).</summary>
+    internal bool TryClaimConsumerTimeout(TimeSpan timeout, out TimeSpan age)
+    {
+        age = TimeSpan.Zero;
+        lock (_deliveryLock)
+        {
+            if (!IsOpen || _consumersTornDown || _unacked.Count == 0)
+            {
+                return false;
+            }
+
+            long oldest = long.MaxValue;
+            foreach (Unacked entry in _unacked.Values)
+            {
+                oldest = Math.Min(oldest, entry.DeliveredAt);
+            }
+
+            age = Stopwatch.GetElapsedTime(oldest);
+            if (age < timeout)
+            {
+                return false;
+            }
+        }
+
+        return Interlocked.CompareExchange(ref _consumerTimeoutClaimed, 1, 0) == 0;
+    }
 
     /// <summary>Records the channel's end exactly once. Only a channel that actually
     /// opened contributes to the opened/active/closed counters; a lazily created
@@ -1517,7 +1549,7 @@ public sealed class ChannelContext
                 tag = ++_nextDeliveryTag;
                 if (!noAck)
                 {
-                    _unacked[tag] = new Unacked(tag, queue, message!);
+                    _unacked[tag] = new Unacked(tag, queue, message!, Stopwatch.GetTimestamp());
                     _outstandingBytes += message!.Body.LongLength;
                     // Claim the gauge in the same critical section that created the
                     // ledger entry: teardown snapshots and settles under this lock, so
@@ -2272,7 +2304,11 @@ public sealed class ChannelContext
     }
 
     /// <summary>The unacked-ledger entry: what a delivery-tag settles back to.</summary>
-    private readonly record struct Unacked(long Tag, string Queue, InMemoryMessage Message);
+    private readonly record struct Unacked(
+        long Tag,
+        string Queue,
+        InMemoryMessage Message,
+        long DeliveredAt);
 
     /// <summary>One transactional channel's uncommitted work. Publishes are fully
     /// routed at publish time but land in their queues only at commit; settlement
@@ -2374,7 +2410,8 @@ public sealed class ChannelContext
                     }
 
                     deliveryTag = ++owner._nextDeliveryTag;
-                    owner._unacked[deliveryTag] = new Unacked(deliveryTag, queueName, message);
+                    owner._unacked[deliveryTag] = new Unacked(
+                        deliveryTag, queueName, message, Stopwatch.GetTimestamp());
                     owner._outstandingBytes += bytes;
                     // Same critical section as the ledger entry, so teardown's
                     // snapshot+settle can never miss the increment.

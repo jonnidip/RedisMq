@@ -1041,8 +1041,11 @@ public sealed class ConsumeTests
     }
 
     private static (AmqpBrokerServer Server, WireClient Client, InMemoryEngine Engine) SpawnServer()
+        => SpawnServer(NewOptions());
+
+    private static (AmqpBrokerServer Server, WireClient Client, InMemoryEngine Engine) SpawnServer(
+        BrokerServerOptions options)
     {
-        BrokerServerOptions options = NewOptions();
         var engine = new InMemoryEngine(options.Vhosts);
         var pair = TransportPair.Create();
         var server = new AmqpBrokerServer(options, engine, new TransportPairConnectionListener(pair));
@@ -1127,6 +1130,106 @@ public sealed class ConsumeTests
         AmqpMethod method = await client.ReadMethodOnChannelAsync(channel, 60, 60);
         (ContentHeader header, byte[] body) = await client.ReadContentOnChannelAsync(channel);
         return (method, header, body);
+    }
+
+    // ---------- consumer acknowledgement timeout ----------
+
+    [Fact]
+    public async Task An_unacked_delivery_past_the_consumer_timeout_closes_the_channel_with_406()
+    {
+        BrokerServerOptions options = NewOptions();
+        options.ConsumerTimeout = TimeSpan.FromMilliseconds(150);
+        (AmqpBrokerServer server, WireClient client, InMemoryEngine _) = SpawnServer(options);
+        try
+        {
+            await HandshakeAsync(client);
+            _ = await client.ReadMethodAsync(10, 41);
+            await client.SendAsync(MethodFrameOn(1, ChannelOpenFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 20, 11);
+            await LoadAsync(client, 1, "q", "unacked");
+
+            await client.SendAsync(MethodFrameOn(1, ConsumeFrame(1, "q", consumerTag: "")));
+            _ = await client.ReadMethodOnChannelAsync(1, 60, 21);
+            (AmqpMethod _, ContentHeader _, byte[] body) = await ReadDeliverAsync(client, 1);
+            Assert.Equal("unacked", Encoding.UTF8.GetString(body));
+
+            // RabbitMQ's channel-level timeout: 406, class/method 0, and the
+            // connection stays up (the channel is the thing that dies).
+            (ushort code, string text, ushort classId, ushort methodId) =
+                await ReadChannelCloseAsync(client, 1);
+            Assert.Equal(AmqpConstants.PreconditionFailed, code);
+            Assert.Contains(
+                "delivery acknowledgement on channel 1 timed out", text, StringComparison.Ordinal);
+            Assert.Equal((ushort)0, classId);
+            Assert.Equal((ushort)0, methodId);
+            await client.SendAsync(MethodFrameOn(1, ChannelCloseOkFrame()));
+
+            // The timeout teardown requeued the delivery, so a fresh channel can get it.
+            await client.SendAsync(MethodFrameOn(2, ChannelOpenFrame()));
+            _ = await client.ReadMethodOnChannelAsync(2, 20, 11);
+            await client.SendAsync(MethodFrameOn(2, GetFrame(2, "q")));
+            _ = await client.ReadMethodOnChannelAsync(2, 60, 71); // basic.get-ok
+            (ContentHeader _, byte[] requeued) = await client.ReadContentOnChannelAsync(2);
+            Assert.Equal("unacked", Encoding.UTF8.GetString(requeued));
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Acking_before_the_timeout_keeps_the_channel_open()
+    {
+        BrokerServerOptions options = NewOptions();
+        options.ConsumerTimeout = TimeSpan.FromMilliseconds(300);
+        (AmqpBrokerServer server, WireClient client, InMemoryEngine _) = SpawnServer(options);
+        try
+        {
+            await HandshakeAsync(client);
+            _ = await client.ReadMethodAsync(10, 41);
+            await client.SendAsync(MethodFrameOn(1, ChannelOpenFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 20, 11);
+            await LoadAsync(client, 1, "q", "acked");
+
+            await client.SendAsync(MethodFrameOn(1, ConsumeFrame(1, "q", consumerTag: "")));
+            _ = await client.ReadMethodOnChannelAsync(1, 60, 21);
+            (AmqpMethod deliver, ContentHeader _, byte[] _) = await ReadDeliverAsync(client, 1);
+            await client.SendAsync(MethodFrameOn(1, AckFrame(deliver.Get("delivery-tag") as long? ?? 0)));
+
+            // Well past the timeout: the ledger is empty, so no close may arrive.
+            Assert.Null(await TryReadMethodAsync(client, 1, timeoutMs: 700));
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Consumer_timeout_zero_disables_the_check()
+    {
+        BrokerServerOptions options = NewOptions();
+        options.ConsumerTimeout = TimeSpan.Zero;
+        (AmqpBrokerServer server, WireClient client, InMemoryEngine _) = SpawnServer(options);
+        try
+        {
+            await HandshakeAsync(client);
+            _ = await client.ReadMethodAsync(10, 41);
+            await client.SendAsync(MethodFrameOn(1, ChannelOpenFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 20, 11);
+            await LoadAsync(client, 1, "q", "held");
+
+            await client.SendAsync(MethodFrameOn(1, ConsumeFrame(1, "q", consumerTag: "")));
+            _ = await client.ReadMethodOnChannelAsync(1, 60, 21);
+            _ = await ReadDeliverAsync(client, 1);
+
+            Assert.Null(await TryReadMethodAsync(client, 1, timeoutMs: 700));
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
     }
 
     // ---------- evil-client wire helpers ----------
