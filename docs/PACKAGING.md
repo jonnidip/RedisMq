@@ -309,6 +309,8 @@ docker compose up --build
 The image is a multi-stage build (`sdk:10.0` → `aspnet:10.0`) running as the non-root
 `APP_UID`. It exposes AMQP 5672 (plaintext), 5671 (TLS, when enabled) and HTTP 8080.
 `docker run` uses the sample configuration: in-memory engine, `guest`/`guest` on `/`.
+The build restores before it copies the tree, so each project file needs its own `COPY`
+line; `RedisMQ.Hosting.Tests` asserts that list matches the sample host's references.
 
 `docker-compose.yml` adds Redis 7 with AOF and a named `redis-data` volume, waits for its
 health check, and points the broker at `redis:6379`. That stack reports

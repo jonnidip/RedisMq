@@ -21,7 +21,7 @@ src/RedisMQ.Management/      # optional API-key-protected HTTP JSON management A
 tests/RedisMQ.Broker.Tests/  # codec/FSM/engine/server/permission/TLS tests (436)
 tests/RedisMQ.Conformance/   # RabbitMQ.Client 7.x conformance over sockets (22)
 tests/RedisMQ.Redis.Tests/   # Redis mirror/replay/dedupe tests (94)
-tests/RedisMQ.Hosting.Tests/ # configuration binding, DI lifecycle (14)
+tests/RedisMQ.Hosting.Tests/ # configuration binding, DI lifecycle, Dockerfile sync (15)
 tests/RedisMQ.Management.Tests/ # options + real loopback HTTP endpoints (39)
 benchmarks/RedisMQ.Benchmarks/ # real-client performance gate and JSON report
 .github/workflows/ci.yml     # ubuntu-latest, dotnet 10.0.x
@@ -34,7 +34,7 @@ benchmarks/RedisMQ.Benchmarks/ # real-client performance gate and JSON report
 | `RedisMQ.Broker.Tests` | 436 | 0 | 0 | `dotnet test` |
 | `RedisMQ.Conformance` | 22 | 0 | 0 | `dotnet test` |
 | `RedisMQ.Redis.Tests` | 94 | 0 | 0 | `dotnet test` (Redis required) |
-| `RedisMQ.Hosting.Tests` | 14 | 0 | 0 | `dotnet test` |
+| `RedisMQ.Hosting.Tests` | 15 | 0 | 0 | `dotnet test` |
 | `RedisMQ.Management.Tests` | 39 | 0 | 0 | `dotnet test` |
 | `dotnet build RedisMQ.sln` | — | — | 0 | — |
 

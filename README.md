@@ -72,7 +72,7 @@ Expected results:
 | `RedisMQ.Broker.Tests` | 436 | 0 | 0 |
 | `RedisMQ.Conformance` | 22 | 0 | 0 |
 | `RedisMQ.Redis.Tests` | 94 | 0 | 0 |
-| `RedisMQ.Hosting.Tests` | 14 | 0 | 0 |
+| `RedisMQ.Hosting.Tests` | 15 | 0 | 0 |
 | `RedisMQ.Management.Tests` | 39 | 0 | 0 |
 | `dotnet build RedisMQ.sln` | — | 0 | 0 |
 
@@ -547,7 +547,7 @@ RedisMQ.sln
 ├── tests/
 │   ├── RedisMQ.Broker.Tests/               # codec/FSM/engine/server/permissions/TLS
 │   ├── RedisMQ.Conformance/                # RabbitMQ.Client 7.x over real sockets
-│   ├── RedisMQ.Hosting.Tests/              # binding, DI lifecycle, log sink
+│   ├── RedisMQ.Hosting.Tests/              # binding, DI lifecycle, log sink, Dockerfile
 │   ├── RedisMQ.Management.Tests/           # options + real loopback HTTP endpoints
 │   ├── RedisMQ.Redis.Tests/                # Redis mirror, replay, eviction gate
 │   └── clients/                            # Pika/Node/Java/Go suites + run.ps1
@@ -590,7 +590,7 @@ dotnet exec tests\RedisMQ.Conformance\bin\Debug\net10.0\RedisMQ.Conformance.dll
 # Redis mirror/replay tests (94 expected; needs Redis on localhost:6379)
 dotnet exec tests\RedisMQ.Redis.Tests\bin\Debug\net10.0\RedisMQ.Redis.Tests.dll
 
-# Hosting/configuration tests (14 expected)
+# Hosting/configuration tests (15 expected)
 dotnet exec tests\RedisMQ.Hosting.Tests\bin\Debug\net10.0\RedisMQ.Hosting.Tests.dll
 
 # HTTP management tests (39 expected; real loopback HTTP)
