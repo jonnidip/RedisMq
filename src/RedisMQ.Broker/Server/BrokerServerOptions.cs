@@ -1,3 +1,5 @@
+using RedisMQ.Broker.Codec;
+
 namespace RedisMQ.Broker.Server;
 
 /// <summary>One per-vhost permission triple: regexes matching the configure, write
@@ -92,6 +94,24 @@ public sealed class BrokerServerOptions
             }
 
             ValidateUser(user);
+        }
+
+        // The tune offer is only as good as these values: frame-max is a u32 on the
+        // wire and below frame_min_size the offer is protocol-invalid; channel-max is
+        // carried as a signed short, so anything above 32767 would go out negative and
+        // a client could never open a channel within the advertised limit.
+        if (FrameMax < AmqpFrame.FrameMinSize || FrameMax > int.MaxValue)
+        {
+            throw new BrokerConfigurationException(
+                $"Broker:FrameMax must be {AmqpFrame.FrameMinSize}..{int.MaxValue} "
+                + "(the offer is a u32 on the wire, below the protocol minimum it is invalid)");
+        }
+
+        if (ChannelMax > short.MaxValue)
+        {
+            throw new BrokerConfigurationException(
+                "Broker:ChannelMax must be 0..32767 "
+                + "(the tune codec carries channel-max as a signed short)");
         }
 
         // Zero would cancel every handshake immediately and a negative value makes
