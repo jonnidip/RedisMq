@@ -51,6 +51,18 @@ public sealed class BrokerOptionsValidationTests
         Assert.Contains("MaxConnections", failure.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(0L)]
+    [InlineData(536_870_913L)]
+    public void MaxMessageSize_outside_the_supported_range_is_rejected(long maxMessageSize)
+    {
+        var options = new BrokerServerOptions { MaxMessageSize = maxMessageSize };
+
+        BrokerConfigurationException failure = Assert.Throws<BrokerConfigurationException>(
+            () => options.Validate());
+        Assert.Contains("MaxMessageSize", failure.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Valid_tune_values_pass()
     {

@@ -802,7 +802,8 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
         // The connection is the channel's delivery host: every consumer-path write
         // (obligated by the queue pumps) funnels through this instance's gated writers.
         var fresh = new ChannelContext(
-            channel, _vhost, Routes, this, _connectionId, _principal, _diagnostics, _runtime);
+            channel, _vhost, Routes, this, _connectionId, _principal, _diagnostics, _runtime,
+            _options.MaxMessageSize);
         _channels[channel] = fresh;
         return fresh;
     }

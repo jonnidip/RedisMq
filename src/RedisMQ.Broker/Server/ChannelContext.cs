@@ -220,6 +220,7 @@ public sealed class ChannelContext
     private readonly BrokerPrincipal? _principal; // null = internal test channel, full access
     private readonly BrokerDiagnostics _diagnostics;
     private readonly BrokerRuntimeState _runtime;
+    private readonly long _maxMessageSize;
     private bool _openedCounted;
     private bool _closed;
 
@@ -231,7 +232,8 @@ public sealed class ChannelContext
         string? connectionId = null,
         BrokerPrincipal? principal = null,
         BrokerDiagnostics? diagnostics = null,
-        BrokerRuntimeState? runtime = null)
+        BrokerRuntimeState? runtime = null,
+        long maxMessageSize = MaxBodySize)
     {
         _channel = channel;
         _vhost = vhost;
@@ -241,6 +243,7 @@ public sealed class ChannelContext
         _principal = principal;
         _diagnostics = diagnostics ?? new BrokerDiagnostics();
         _runtime = runtime ?? new BrokerRuntimeState();
+        _maxMessageSize = maxMessageSize;
     }
 
     public bool IsMourning => _state == ChannelState.Mourning;
@@ -462,15 +465,16 @@ public sealed class ChannelContext
         ContentHeader header = ContentHeaderCodec.Read(ref reader);
 
         // The declared-size cap rides at header arrival — the assembler checks the
-        if (header.BodySize > MaxBodySize)
+        if (header.BodySize > _maxMessageSize)
         {
             // RabbitMQ 4.4 splits this into a soft 406 at its configured max plus a
             // hard 501 above the 512MiB ceiling; the M0 brief pins the single hard
-            // content-too-large connection close instead (report deviation D2).
+            // content-too-large connection close instead (report deviation D2). The
+            // limit is configurable, the close shape is not.
             return new ChannelOutcomeHardError(
                 AmqpConstants.ContentTooLarge,
                 $"CONTENT_TOO_LARGE - content body size {header.BodySize} " +
-                $"exceeds maximum allowed size {MaxBodySize}",
+                $"exceeds maximum allowed size {_maxMessageSize}",
                 _pendingPublish!.ClassId, _pendingPublish.MethodId);
         }
 

@@ -453,6 +453,68 @@ public sealed class PublishTests
         }
     }
 
+    // ---------- the configured content cap ----------
+
+    [Fact]
+    public async Task Declared_body_over_the_configured_max_message_size_closes_with_content_too_large()
+    {
+        BrokerServerOptions options = NewOptions();
+        options.MaxMessageSize = 16;
+        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(options);
+        try
+        {
+            await HandshakeAsync(client);
+            _ = await client.ReadMethodAsync(10, 41);
+            await client.SendAsync(MethodFrameOn(1, ChannelOpenFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 20, 11);
+
+            await client.SendAsync(MethodFrameOn(1, PublishFrame(1, "", "q")));
+            await client.SendAsync(
+                ContentHeaderFrameOn(1, bodySize: 17, new ContentProperties()));
+
+            (ushort code, string text, _, _) = await ReadConnectionCloseAsync(client);
+            Assert.Equal(AmqpConstants.ContentTooLarge, code);
+            Assert.Equal(
+                "CONTENT_TOO_LARGE - content body size 17 exceeds maximum allowed size 16",
+                text);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Declared_body_at_the_configured_max_message_size_is_accepted()
+    {
+        BrokerServerOptions options = NewOptions();
+        options.MaxMessageSize = 16;
+        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer(options);
+        try
+        {
+            await HandshakeAsync(client);
+            _ = await client.ReadMethodAsync(10, 41);
+            await client.SendAsync(MethodFrameOn(1, ChannelOpenFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 20, 11);
+            await client.SendAsync(MethodFrameOn(2, ChannelOpenFrame()));
+            _ = await client.ReadMethodOnChannelAsync(2, 20, 11);
+            await DeclareQueueAsync(client, 1, "small");
+
+            await client.SendAsync(MethodFrameOn(1, PublishFrame(1, "", "small")));
+            await client.SendAsync(
+                ContentHeaderFrameOn(1, bodySize: 16, new ContentProperties()));
+            await client.SendAsync(BodyFrameOn(1, new byte[16]));
+
+            // Fence on channel 2: the pump moved past channel 1 with no close.
+            await DeclareQueueAsync(client, 2, "fence");
+            Assert.Single(engine.PeekQueue("small"));
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
     // ---------- exchange resolution timing ----------
 
     [Fact]
@@ -820,8 +882,11 @@ public sealed class PublishTests
     }
 
     private static (AmqpBrokerServer Server, WireClient Client, InMemoryEngine Engine) SpawnServer()
+        => SpawnServer(NewOptions());
+
+    private static (AmqpBrokerServer Server, WireClient Client, InMemoryEngine Engine) SpawnServer(
+        BrokerServerOptions options)
     {
-        BrokerServerOptions options = NewOptions();
         var engine = new InMemoryEngine(options.Vhosts);
         var pair = TransportPair.Create();
         var server = new AmqpBrokerServer(options, engine, new TransportPairConnectionListener(pair));

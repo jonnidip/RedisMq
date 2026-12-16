@@ -74,6 +74,14 @@ public sealed class BrokerServerOptions
     /// peer as soon as an existing connection ends.</summary>
     public int MaxConnections { get; set; }
 
+    /// <summary>The largest content body (bytes) a publish, return or delivery may
+    /// carry. Defaults to <see cref="ChannelContext.MaxBodySize"/> (128 MiB, RabbitMQ's
+    /// max_message_size default). A declared body above it closes the connection with
+    /// 501 content-too-large; the AMQP 4.4-style soft channel close at the configured
+    /// limit is a documented deviation, kept because the wire contract pins the hard
+    /// close.</summary>
+    public long MaxMessageSize { get; set; } = ChannelContext.MaxBodySize;
+
     /// <summary>TCP listener settings: listen backlog and accepted-socket options.
     /// Never null; the defaults match RabbitMQ's <c>tcp_listen_options</c>.</summary>
     public BrokerSocketOptions Socket { get; set; } = new();
@@ -147,6 +155,14 @@ public sealed class BrokerServerOptions
         {
             throw new BrokerConfigurationException(
                 "Broker:Socket:Backlog must be at least 1 pending connection");
+        }
+
+        // 512 MiB is RabbitMQ's absolute content ceiling; above it no client can have a
+        // legitimate message, and the assembler's MemoryStream must stay bounded.
+        if (MaxMessageSize < 1 || MaxMessageSize > 536_870_912)
+        {
+            throw new BrokerConfigurationException(
+                "Broker:MaxMessageSize must be 1..536870912 bytes (512 MiB ceiling)");
         }
 
         // Zero would cancel every handshake immediately and a negative value makes
