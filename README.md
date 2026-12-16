@@ -69,7 +69,7 @@ Expected results:
 
 | Suite | Total | Failed | Warnings |
 |-------|-------|--------|----------|
-| `RedisMQ.Broker.Tests` | 436 | 0 | 0 |
+| `RedisMQ.Broker.Tests` | 458 | 0 | 0 |
 | `RedisMQ.Conformance` | 22 | 0 | 0 |
 | `RedisMQ.Redis.Tests` | 94 | 0 | 0 |
 | `RedisMQ.Hosting.Tests` | 15 | 0 | 0 |
@@ -419,6 +419,10 @@ metric catalog, event ids and tracing rules.
   `AmqpBrokerServer.Accounts` adds, replaces and removes users, permissions and empty
   vhosts while the broker serves.
 - **TLS** (`SslStream`) with PFX/PEM certificates and optional mutual TLS.
+- **Operational limits and tuning**: validated `frame-max`/`channel-max` offers, a
+  pre-AMQP handshake deadline, a connection cap with logged refusals, listen backlog
+  and TCP `NoDelay`/`KeepAlive`, a configurable `MaxMessageSize`, and a
+  `ConsumerTimeout` that closes a stalled consumer's channel with RabbitMQ's 406.
 - Zero external runtime dependencies in the core library (`net10.0`).
 
 ### Isn't
@@ -581,7 +585,7 @@ the MTP client/server handshake - useful for fast, filtered runs or for isolatin
 runner problem. Build first (`dotnet build RedisMQ.sln`), then:
 
 ```bash
-# Unit tests (436 expected)
+# Unit tests (458 expected)
 dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dll
 
 # Conformance suite (22 expected)
@@ -666,9 +670,14 @@ public sealed class BrokerServerOptions
     public int Port { get; set; }                       // 0 = ephemeral, -1 = no plaintext
     public string[] Vhosts { get; set; } = ["/"];
     public IReadOnlyList<BrokerUser> Users { get; set; } = [];
-    public uint FrameMax { get; set; } = 131072;
-    public ushort ChannelMax { get; set; } = 2047; // 0 = no limit
+    public uint FrameMax { get; set; } = 131072;   // 4096..int.MaxValue
+    public ushort ChannelMax { get; set; } = 2047; // 0 = no limit, <= 32767
     public ushort Heartbeat { get; set; } = 60;
+    public TimeSpan HandshakeTimeout { get; set; } = TimeSpan.FromSeconds(10); // <= 0 disables
+    public int MaxConnections { get; set; }        // 0 = unlimited
+    public long MaxMessageSize { get; set; } = 134_217_728; // 1..512 MiB
+    public TimeSpan ConsumerTimeout { get; set; } = TimeSpan.FromMinutes(30); // <= 0 disables
+    public BrokerSocketOptions Socket { get; set; } = new();  // backlog, nodelay, keepalive
     public int ConfirmQueueCapacity { get; set; } = 4096;
     public TimeSpan ConfirmTimeout { get; set; } = TimeSpan.FromSeconds(5);
     public TimeSpan ReaperInterval { get; set; } = TimeSpan.FromSeconds(5); // <= 0 disables
@@ -994,9 +1003,13 @@ recorded baseline.
 
 M4 part 1 completes the functional v1 surface, and packaging plus the multi-client
 conformance gate have since landed. AMQP transactions followed as the v1.1 protocol
-addition. Remaining for a production v1:
+addition, and the connection/channel tuning set (handshake timeout, connection cap,
+socket options, message-size and consumer-timeout limits) closes the last operational
+gap. The v1 surface is complete.
 
-- **Connection/channel profiles** and tuning beyond RabbitMQ defaults.
+The remaining work is product direction rather than protocol coverage: spec §5.5
+capability profiles for the Redis engine (per-vhost stream limits and capability
+advertisement) need their own design before implementation.
 
 ---
 

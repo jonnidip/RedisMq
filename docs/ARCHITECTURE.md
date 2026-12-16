@@ -98,7 +98,8 @@ The lowest layer. Turns raw bytes into AMQP frames and back.
 
 | File | Responsibility |
 |------|----------------|
-| `AmqpBrokerServer` | Lifecycle: one accept loop per listener, one shared reaper, connection tracking. |
+| `AmqpBrokerServer` | Lifecycle: one accept loop per listener, one shared reaper, connection tracking, and the `MaxConnections` cap (an over-cap socket is closed before the handshake and logged as `ConnectionRefused`). |
+| `BrokerSocketOptions` / `BrokerSocketTuner` | `tcp_listen_options` equivalents: listen backlog, `NoDelay` and `KeepAlive` on accepted sockets. |
 | `WireConnection` | One connection's lifecycle: protocol header → handshake → frame loop → close-wait. Owns the connection-wide write gate, the heartbeat watchdog, PLAIN authentication, vhost-open permission check, and the single ordered confirm loop. |
 | `ChannelContext` | One channel's FSM, content assembly, consume handlers, ack/nack/settle ledger, prefetch credits, confirm state, flow state, permission checks and the serialized writer chain. |
 | `PendingConfirm` | One publish waiting on the confirm loop. |
@@ -171,7 +172,9 @@ without adding a wire surface or a package dependency:
    verify the credential; send `connection.tune`; expect `connection.tune-ok`; expect
    `connection.open`; check the vhost against the user's permissions; send
    `connection.open-ok`. State: `AwaitStartOk` → `AwaitTuneOk` → `AwaitOpen` →
-   `Serving`.
+   `Serving`. The whole sequence is bounded by `BrokerServerOptions.HandshakeTimeout`
+   (default 10 s): a peer that stalls before `connection.open-ok` is dropped like a
+   heartbeat-silent one, with no AMQP close frame.
 2. **Frame loop** — `ReadAsync` → `FrameDecoder.ReadFrames` → dispatch each frame →
    reset watchdog on every frame → repeat until transport completes, watchdog kills,
    or the FSM stops.
@@ -225,6 +228,13 @@ States: `Starting` → `Running` → `Mourning`.
 - **Mourning**: traffic discarded; `channel.close` re-answered with
   `channel.close-ok`; `channel.close-ok` retires the number.
 
+A consumer that holds an unacknowledged delivery past
+`BrokerServerOptions.ConsumerTimeout` (default 30 minutes) is closed by a per-connection
+monitor: the channel is mourned, its consumers sweep (releasing the delivery back to its
+queue with `redelivered=true`), and a 406 `precondition-failed` `channel.close` is
+written — class-id and method-id 0, the connection untouched. The client's `close-ok`
+retires the number through the normal path. `0` disables the check.
+
 `channel.flow(active=false)` sets the channel's flow state to paused and replies
 `channel.flow-ok(active=false)`. No new deliveries are admitted while paused; the
 connection, other channels, and the paused channel's own method handling stay alive.
@@ -234,8 +244,8 @@ connection, other channels, and the paused channel's own method handling stay al
 
 `basic.publish` parks the channel in `ExpectHeader`:
 
-1. Header frame → validate class 60, check body-size cap (134,217,728), enter
-   `ExpectBody`.
+1. Header frame → validate class 60, check body-size cap (the configured
+   `MaxMessageSize`, 128 MiB by default), enter `ExpectBody`.
 2. Body frames → accumulate until declared size; empty fragment while owed or
    overshooting fragment → hard `frame-error` (501).
 3. Complete → `FinishPublish()`: check `immediate=true` (hard 540), apply permission

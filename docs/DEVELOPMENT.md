@@ -75,7 +75,7 @@ those are not analyzer warnings and do not count.)
 
 | Suite | Project | Expected |
 |-------|---------|----------|
-| Codec/FSM/engine/server unit tests | `RedisMQ.Broker.Tests` | 436 passed |
+| Codec/FSM/engine/server unit tests | `RedisMQ.Broker.Tests` | 458 passed |
 | Real-client conformance | `RedisMQ.Conformance` | 22 passed |
 | Redis mirror/replay | `RedisMQ.Redis.Tests` | 94 passed (or skipped without Redis) |
 | Hosting/configuration | `RedisMQ.Hosting.Tests` | 15 passed |
@@ -273,6 +273,8 @@ documented in [PACKAGING.md](PACKAGING.md).
 
 ## Remaining work toward production v1
 
-- Connection/channel profiles and tuning beyond RabbitMQ defaults.
+- Connection/channel tuning has landed: `HandshakeTimeout`, `MaxConnections`,
+  `MaxMessageSize`, `ConsumerTimeout` and the `BrokerSocketOptions` set (backlog,
+  NoDelay, keepalive), all validated at startup.
 - Performance: the pipelined mirror and v1 envelope gate have landed; see
   [PERFORMANCE.md](PERFORMANCE.md).

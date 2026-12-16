@@ -69,9 +69,14 @@ public sealed class BrokerServerOptions
     public int Port { get; set; }                        // 0 = OS-assigned; -1 = no plaintext
     public string[] Vhosts { get; set; } = ["/"];
     public IReadOnlyList<BrokerUser> Users { get; set; } = [];
-    public uint FrameMax { get; set; } = 131072;
-    public ushort ChannelMax { get; set; } = 2047;
+    public uint FrameMax { get; set; } = 131072;         // 4096..int.MaxValue
+    public ushort ChannelMax { get; set; } = 2047;       // 0 = no limit, <= 32767
     public ushort Heartbeat { get; set; } = 60;
+    public TimeSpan HandshakeTimeout { get; set; } = TimeSpan.FromSeconds(10);
+    public int MaxConnections { get; set; }              // 0 = unlimited
+    public long MaxMessageSize { get; set; } = 134_217_728;
+    public TimeSpan ConsumerTimeout { get; set; } = TimeSpan.FromMinutes(30);
+    public BrokerSocketOptions Socket { get; set; } = new();
     public int ConfirmQueueCapacity { get; set; } = 4096;
     public TimeSpan ConfirmTimeout { get; set; } = TimeSpan.FromSeconds(5);
     public TimeSpan ReaperInterval { get; set; } = TimeSpan.FromSeconds(5);
@@ -86,15 +91,23 @@ public sealed class BrokerServerOptions
 | `Port` | Plaintext listener port. `0` asks the OS for an ephemeral port; a negative value disables the plaintext listener (TLS-only deployments). |
 | `Vhosts` | Virtual hosts the broker can open. Names must be non-empty, at most 249 UTF-8 bytes, and free of control characters and `{`/`}`. Opening is still permission-gated per user; `Accounts.AddVhost` extends the set at runtime. |
 | `Users` | PLAIN accounts. Empty by default: nobody can authenticate until a user is configured. |
-| `FrameMax` / `ChannelMax` / `Heartbeat` | Values offered at `connection.tune`. `ChannelMax` caps simultaneously open channels; 0 means no limit. |
+| `FrameMax` / `ChannelMax` / `Heartbeat` | Values offered at `connection.tune`. `ChannelMax` caps simultaneously open channels; 0 means no limit. `FrameMax` must stay in `4096..int.MaxValue` and `ChannelMax` in `0..32767`: below the protocol minimum the offer is invalid, and above the signed-short range a client could never open a channel within the advertised limit. |
+| `HandshakeTimeout` | How long a fresh connection may stay silent before it reaches `connection.open-ok`. On expiry the transport closes with no AMQP close frame (the heartbeat-silence shape), so a peer that never authenticates cannot hold an accepted socket. `<= 0` disables the deadline. |
+| `MaxConnections` | Simultaneously accepted connections per server; `0` means unlimited. A connection above the cap is accepted and closed before the AMQP handshake, its slot freed the moment an existing connection ends, and the refusal is logged as `BrokerLogEvent.ConnectionRefused` at `Warning`. |
+| `MaxMessageSize` | Largest content body a publish, return or delivery may carry, in bytes (`1..536_870_912`). A declared body above it closes the connection with 501 `CONTENT_TOO_LARGE`. The single hard close is a documented deviation from RabbitMQ 4.4's soft 406 at the configured limit. |
+| `ConsumerTimeout` | How long a consumer may hold an unacknowledged delivery before its channel is closed with 406 `PRECONDITION_FAILED - delivery acknowledgement on channel N timed out`. The delivery requeues and the connection survives. Default 30 minutes; `<= 0` disables. |
+| `Socket` | TCP listener settings: `Backlog` (pending connects, default 128), `NoDelay` (default `true`, Nagle off) and `KeepAlive` (default `false`). Applied by both the plaintext and TLS listeners. |
 | `ConfirmQueueCapacity` | Admitted-but-unflushed confirms per connection. A full pipeline blocks the frame pump (backpressure), never drops or invents a confirm. |
 | `ConfirmTimeout` | How long the confirm loop waits for a publish's receipts before `basic.nack`. |
 | `ReaperInterval` | Sweep interval for message TTL, `x-expires` and `x-delivery-limit` work. `<= 0` disables the reaper. |
 | `Tls` | TLS listener settings; `null` or disabled means no TLS listener. |
 
 `Validate()` throws `BrokerConfigurationException` for: two users with the same name;
-a user with both or neither of `Password`/`PasswordHash`; a malformed PBKDF2 hash; or
-an invalid permission regex. `StartAsync` calls it automatically. The runtime
+a user with both or neither of `Password`/`PasswordHash`; a malformed PBKDF2 hash; an
+invalid permission regex; `FrameMax` outside `4096..int.MaxValue`; `ChannelMax` above
+`32767`; a negative `MaxConnections`; `MaxMessageSize` outside `1..536_870_912`; a
+`Socket` that is null or has a `Backlog` below 1; or a TLS `HandshakeTimeout` that is
+not positive. `StartAsync` calls it automatically. The runtime
 `BrokerAccountStore` applies the same per-account rules to each mutation.
 
 ### `BrokerUser` / `BrokerPermission`
@@ -318,10 +331,12 @@ public sealed class ChannelContext
     public ChannelOutcome OnMethod(AmqpMethod method);
     public ChannelOutcome OnContent(AmqpFrame frame);
     internal void TearDownActiveConsumers();
+    internal bool TryClaimConsumerTimeout(TimeSpan timeout, out TimeSpan age);
     internal ContentPhase PendingContentPhase { get; }
     internal ChannelContext(ushort channel, string vhost, IRouteEngine engine,
                             IChannelDeliveryHost host, string? connectionId = null,
-                            BrokerPrincipal? principal = null);
+                            BrokerPrincipal? principal = null,
+                            long maxMessageSize = MaxBodySize);
 }
 ```
 
@@ -339,6 +354,13 @@ Created lazily by `WireConnection.GetOrCreateChannel(channel)`. Owns:
 - Serialized writer chain (`_writerGate` + job queue, drained by
   `RunWriterChainAsync`).
 - Content assembler phase (`_pendingContentPhase`).
+- The declared-body cap (`maxMessageSize`, from `BrokerServerOptions.MaxMessageSize`):
+  a `content-header` above it returns a 501 hard error before any body byte arrives.
+- The acknowledgement deadline: `TryClaimConsumerTimeout` claims the 406 close once per
+  channel when the oldest unacked delivery has aged past
+  `BrokerServerOptions.ConsumerTimeout`; `WireConnection`'s monitor then mourns the
+  channel, sweeps its consumers (requeueing the unacked deliveries) and sends the
+  channel close.
 
 ### `PendingConfirm`
 
@@ -1179,7 +1201,7 @@ public enum BrokerLogEvent
     RedisMirrorRecovered, DrainerSaturated, TlsHandshakeFailed,
     RedisTopologyResynced, RedisTopologyResyncFailed,
     TlsCertificateReloaded, TlsCertificateReloadFailed,
-    ManagementRequestFailed,
+    ManagementRequestFailed, ConnectionRefused,
 }
 
 public readonly record struct BrokerLogEntry(

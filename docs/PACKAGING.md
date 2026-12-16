@@ -187,8 +187,16 @@ Settings live under the `RedisMQ` section. In JSON use `:`, in environment varia
 | `Broker:Port` | `0` (ephemeral); `-1` disables plaintext | `RedisMQ__Broker__Port` |
 | `Broker:Vhosts` | `["/"]` | `RedisMQ__Broker__Vhosts__0`, `...__1`, ... |
 | `Broker:Users` | `[]` (default-deny; startup logs a warning) | `RedisMQ__Broker__Users__0__Name`, `...__Password`, `...__PasswordHash`, `...__Permissions__0__Vhost`, ... |
-| `Broker:FrameMax` | `131072` | `RedisMQ__Broker__FrameMax` |
+| `Broker:FrameMax` | `131072`; must be `4096`..`2147483647` | `RedisMQ__Broker__FrameMax` |
+| `Broker:ChannelMax` | `2047`; `0` = no limit, must be `<= 32767` | `RedisMQ__Broker__ChannelMax` |
 | `Broker:Heartbeat` | `60` seconds; `0` offers no heartbeat | `RedisMQ__Broker__Heartbeat` |
+| `Broker:HandshakeTimeout` | `00:00:10`; `<= 0` disables the pre-AMQP handshake deadline | `RedisMQ__Broker__HandshakeTimeout` |
+| `Broker:MaxConnections` | `0` = unlimited | `RedisMQ__Broker__MaxConnections` |
+| `Broker:MaxMessageSize` | `134217728` (128 MiB); must be `1`..`536870912` | `RedisMQ__Broker__MaxMessageSize` |
+| `Broker:ConsumerTimeout` | `00:30:00`; `<= 0` disables the acknowledgement deadline | `RedisMQ__Broker__ConsumerTimeout` |
+| `Broker:Socket:Backlog` | `128`; must be `>= 1` | `RedisMQ__Broker__Socket__Backlog` |
+| `Broker:Socket:NoDelay` | `true` (Nagle off) | `RedisMQ__Broker__Socket__NoDelay` |
+| `Broker:Socket:KeepAlive` | `false` | `RedisMQ__Broker__Socket__KeepAlive` |
 | `Broker:ConfirmQueueCapacity` | `4096` | `RedisMQ__Broker__ConfirmQueueCapacity` |
 | `Broker:ConfirmTimeout` | `00:00:05` | `RedisMQ__Broker__ConfirmTimeout` |
 | `Broker:ReaperInterval` | `00:00:05`; `<= 0` disables the reaper | `RedisMQ__Broker__ReaperInterval` |

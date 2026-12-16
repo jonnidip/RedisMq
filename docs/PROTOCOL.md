@@ -324,14 +324,14 @@ A dead-letter copy is produced when a message is rejected without requeue, excee
 
 | Code | Name | Hard/Soft | Typical trigger |
 |------|------|-----------|-----------------|
-| 311 | ContentTooLarge | Hard | body > 134,217,728 |
+| 311 | ContentTooLarge | Hard | body above the configured `MaxMessageSize` (default 128 MiB) |
 | 312 | NoRoute | — | basic.return reply-code |
 | 320 | ConnectionForced | — | — |
 | 402 | InvalidPath | Hard | unknown vhost |
 | 403 | AccessRefused | Hard/Soft | bad PLAIN, unlisted vhost (hard); resource permission, reserved `amq.*` (soft) |
 | 404 | NotFound | Soft | unknown exchange/queue |
 | 405 | ResourceLocked | Soft | exclusive arbitration |
-| 406 | PreconditionFailed | Soft | equivalence mismatch, invalid queue argument, unknown delivery tag |
+| 406 | PreconditionFailed | Soft | equivalence mismatch, invalid queue argument, unknown delivery tag, consumer acknowledgement timeout |
 | 501 | FrameError | Hard | oversize frame, bad body fragment |
 | 502 | SyntaxError | Hard | malformed method payload |
 | 504 | ChannelError | Hard | second channel.open, expected channel.open |
@@ -354,7 +354,7 @@ A dead-letter copy is produced when a message is rejected without requeue, excee
 | Durable/auto-delete | flags stored and replayed; Redis persistence governs survival | durable queues persist | Documented simplification |
 | `amq.*` prefix | refused on creation only | refused on use | Documented deviation |
 | Unexpected-frame (505) | soft channel close | hard connection close | M0 pin (report D1) |
-| Content-too-large (311) | hard 311 at cap | soft 406 at cap + hard 501 above 512MiB | M0 pin (report D2) |
+| Content-too-large (311) | hard 311 at cap | soft 406 at cap + hard 501 above 512MiB | M0 pin (report D2); the cap is now the configurable `MaxMessageSize`, the close shape is unchanged |
 | basic.return | 312 NO_ROUTE + content | basic_return/5 shape | Matches |
 | Requeue placement | queue tail with redelivered=true | RabbitMQ distinguishes placements | Documented simplification |
 | x-death on same (queue, reason) | dropped (loop guard) | increments `count` | Documented limitation |
