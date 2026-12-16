@@ -28,6 +28,7 @@ public sealed class AmqpBrokerServer
     private CancellationTokenSource? _stoppingCts;
     private Task[] _acceptTasks = [];
     private Task _reaperTask = Task.CompletedTask;
+    private SemaphoreSlim? _connectionSlots; // permits for MaxConnections; null = unlimited
     private bool _started;
     private int _acceptFaulted;
 
@@ -151,6 +152,9 @@ public sealed class AmqpBrokerServer
         _options.Validate();
         _started = true;
         _acceptFaulted = 0;
+        _connectionSlots = _options.MaxConnections > 0
+            ? new SemaphoreSlim(_options.MaxConnections, _options.MaxConnections)
+            : null;
         _stoppingCts = new CancellationTokenSource();
         CancellationToken ct = _stoppingCts.Token;
 
@@ -280,6 +284,25 @@ public sealed class AmqpBrokerServer
                 return; // listener closed: no more connections
             }
 
+            if (_connectionSlots is { } slots && !slots.Wait(0))
+            {
+                // Over the cap: close the freshly accepted socket without an AMQP
+                // handshake (RabbitMQ's refusal shape). The permit is only taken by a
+                // connection that actually runs, so the next peer gets this slot back
+                // as soon as an existing connection ends.
+                if (_diagnostics.IsLogEnabled(BrokerLogLevel.Warning))
+                {
+                    _diagnostics.WriteLog(
+                        BrokerLogLevel.Warning,
+                        BrokerLogEvent.ConnectionRefused,
+                        $"refused connection: {_options.MaxConnections} already open",
+                        data: new KeyValuePair<string, object?>("listener", listenerKind));
+                }
+
+                await CloseQuietlyAsync(side);
+                continue;
+            }
+
             TrackConnection(side, listenerKind, ct);
         }
     }
@@ -388,6 +411,7 @@ public sealed class AmqpBrokerServer
         }
         finally
         {
+            _connectionSlots?.Release();
             await CloseQuietlyAsync(side);
         }
     }

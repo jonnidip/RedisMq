@@ -67,6 +67,12 @@ public sealed class BrokerServerOptions
     /// negative value disables the check.</summary>
     public TimeSpan HandshakeTimeout { get; set; } = TimeSpan.FromSeconds(10);
 
+    /// <summary>The maximum number of simultaneously accepted connections per server.
+    /// Zero means unlimited. A connection above the cap is accepted and closed at once
+    /// (RabbitMQ's refusal shape: no AMQP handshake), and its slot is free for the next
+    /// peer as soon as an existing connection ends.</summary>
+    public int MaxConnections { get; set; }
+
     /// <summary>The number of publisher confirmations that may be outstanding on a
     /// connection before the frame pump blocks (deliberate backpressure, never a
     /// drop or an invented nack).</summary>
@@ -119,6 +125,12 @@ public sealed class BrokerServerOptions
             throw new BrokerConfigurationException(
                 "Broker:ChannelMax must be 0..32767 "
                 + "(the tune codec carries channel-max as a signed short)");
+        }
+
+        if (MaxConnections < 0)
+        {
+            throw new BrokerConfigurationException(
+                "Broker:MaxConnections must be 0 (unlimited) or greater");
         }
 
         // Zero would cancel every handshake immediately and a negative value makes

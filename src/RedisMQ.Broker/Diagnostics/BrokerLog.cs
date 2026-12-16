@@ -46,6 +46,7 @@ public enum BrokerLogEvent
     TlsCertificateReloaded,
     TlsCertificateReloadFailed,
     ManagementRequestFailed,
+    ConnectionRefused,
 }
 
 /// <summary>One structured log record: the event id is stable, the message is

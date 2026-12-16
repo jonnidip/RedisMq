@@ -2,6 +2,7 @@ using System.Buffers;
 using System.IO.Pipelines;
 using System.Text;
 using RedisMQ.Broker.Codec;
+using RedisMQ.Broker.Diagnostics;
 using RedisMQ.Broker.Memory;
 using RedisMQ.Broker.Protocol;
 using RedisMQ.Broker.Server;
@@ -660,7 +661,138 @@ public sealed class ConnectionFsmTests
         }
     }
 
+    // ---------- connection cap ----------
+
+    [Fact]
+    public async Task A_connection_above_max_connections_is_refused_and_the_slot_is_released()
+    {
+        BrokerServerOptions options = NewOptions();
+        options.MaxConnections = 1;
+        var listener = new QueueConnectionListener();
+        var server = new AmqpBrokerServer(options, new InMemoryEngine(options.Vhosts), listener);
+
+        TransportPair firstPair = TransportPair.Create();
+        var first = new WireClient(firstPair.TransportClient);
+        TransportPair refusedPair = TransportPair.Create();
+        var refused = new WireClient(refusedPair.TransportClient);
+        TransportPair nextPair = TransportPair.Create();
+        var next = new WireClient(nextPair.TransportClient);
+        await server.StartAsync();
+        try
+        {
+            listener.Enqueue(firstPair);
+            await HandshakeAsync(first, heartbeatTuneOk: 60);
+
+            listener.Enqueue(refusedPair);
+            Assert.True(
+                await refused.WaitForEofAsync(TimeSpan.FromSeconds(3)),
+                "the connection above MaxConnections should be dropped");
+
+            await first.DisposeAsync();
+            await WaitUntilAsync(
+                () => server.GetHealth().ActiveConnections == 0,
+                TimeSpan.FromSeconds(3));
+
+            listener.Enqueue(nextPair);
+            await HandshakeAsync(next, heartbeatTuneOk: 60);
+        }
+        finally
+        {
+            await refused.DisposeAsync();
+            await next.DisposeAsync();
+            await server.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task A_refused_connection_is_logged()
+    {
+        BrokerServerOptions options = NewOptions();
+        options.MaxConnections = 1;
+        var listener = new QueueConnectionListener();
+        var sink = new ListLogSink();
+        var server = new AmqpBrokerServer(
+            options,
+            new InMemoryEngine(options.Vhosts),
+            listener,
+            new BrokerDiagnostics(null, sink));
+
+        TransportPair firstPair = TransportPair.Create();
+        var first = new WireClient(firstPair.TransportClient);
+        TransportPair refusedPair = TransportPair.Create();
+        var refused = new WireClient(refusedPair.TransportClient);
+        await server.StartAsync();
+        try
+        {
+            listener.Enqueue(firstPair);
+            await HandshakeAsync(first, heartbeatTuneOk: 60);
+            listener.Enqueue(refusedPair);
+
+            Assert.True(await refused.WaitForEofAsync(TimeSpan.FromSeconds(3)));
+            Assert.Contains(sink.Entries, entry => entry.Event == BrokerLogEvent.ConnectionRefused);
+        }
+        finally
+        {
+            await first.DisposeAsync();
+            await refused.DisposeAsync();
+            await server.StopAsync();
+        }
+    }
+
     // ---------- test-local pieces (the brief's injected surface) ----------
+
+    private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan window)
+    {
+        long deadline = Environment.TickCount64 + (long)window.TotalMilliseconds;
+        while (!condition())
+        {
+            if (Environment.TickCount64 >= deadline)
+            {
+                throw new Xunit.Sdk.XunitException(
+                    $"condition not met within {window}");
+            }
+
+            await Task.Delay(10);
+        }
+    }
+
+    /// <summary>Hands pairs to the accept loop one at a time, so a test can control
+    /// when the next connection arrives (needed to observe a freed slot).</summary>
+    private sealed class QueueConnectionListener : IListenerTransport
+    {
+        private readonly System.Threading.Channels.Channel<TransportPair> _pairs =
+            System.Threading.Channels.Channel.CreateUnbounded<TransportPair>();
+
+        public void Enqueue(TransportPair pair) => _pairs.Writer.TryWrite(pair);
+
+        public async ValueTask<TransportSide?> AcceptAsync(CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                TransportPair pair = await _pairs.Reader.ReadAsync(cancellationToken);
+                return pair.TransportServer;
+            }
+            catch (OperationCanceledException)
+            {
+                return null; // stopping
+            }
+        }
+    }
+
+    private sealed class ListLogSink : IBrokerLogSink
+    {
+        public List<BrokerLogEntry> Entries { get; } = [];
+
+        public bool IsEnabled(BrokerLogLevel level) => true;
+
+        public void Log(in BrokerLogEntry entry)
+        {
+            lock (Entries)
+            {
+                Entries.Add(entry);
+            }
+        }
+    }
 
     private sealed class TransportPairConnectionListener(params TransportPair[] pairs) : IListenerTransport
     {
