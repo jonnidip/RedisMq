@@ -21,6 +21,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\RedisMQ.Hosting\RedisMQ.Hosting.csproj" />
     <ProjectReference Include="..\..\src\RedisMQ.Broker\RedisMQ.Broker.csproj" />
+    <ProjectReference Include="..\..\src\RedisMQ.Management\RedisMQ.Management.csproj" />
     <ProjectReference Include="..\..\src\RedisMQ.Redis\RedisMQ.Redis.csproj" />
   </ItemGroup>
 </Project>

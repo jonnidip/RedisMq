@@ -10,7 +10,7 @@ run the container image. The runnable reference is
 |---------|----------|--------------|
 | `RedisMQ.Broker` | Core broker: codec, protocol, transport, server, in-memory engine, diagnostics. | None. |
 | `RedisMQ.Redis` | `RedisStreamRouteEngine`: the Redis Streams write-ahead log and startup replay. | `RedisMQ.Broker`, StackExchange.Redis. |
-| `RedisMQ.Hosting` | `IConfiguration` binding, DI registration and the hosted-service lifecycle. | `RedisMQ.Broker`, `RedisMQ.Redis`, Microsoft.Extensions.*. |
+| `RedisMQ.Hosting` | `IConfiguration` binding, DI registration and the hosted-service lifecycle. | `RedisMQ.Broker`, `RedisMQ.Redis`, `RedisMQ.Management`, Microsoft.Extensions.*. |
 | `RedisMQ.Management` | Optional API-key-protected HTTP JSON management API over `AmqpBrokerServer.Accounts` and `GetHealth()`. | `RedisMQ.Broker` (BCL `HttpListener`/`System.Text.Json` only). |
 
 ```bash
@@ -87,6 +87,29 @@ store instead of writing endpoints itself:
 dotnet add package RedisMQ.Management --prerelease --source ./artifacts
 ```
 
+Inside a generic host, register the broker and then the management listener; the
+hosted service starts it after the broker and stops it before the broker:
+
+```csharp
+builder.Services.AddRedisMQBroker(builder.Configuration);
+builder.Services.AddRedisMQManagement(builder.Configuration);   // binds RedisMQ:Management
+```
+
+```json
+{
+  "RedisMQ": {
+    "Management": {
+      "Prefix": "http://127.0.0.1:15672/",
+      "ApiKey": "replace-with-a-16+-character-key",
+      "MaxRequestBodyBytes": 65536
+    }
+  }
+}
+```
+
+Without the host, construct it directly. The key is required and must be at least 16
+characters; the default prefix binds loopback only. `Validate()` runs in the constructor.
+
 ```csharp
 using RedisMQ.Management;
 
@@ -119,8 +142,9 @@ The surface requires `Authorization: Bearer <api-key>` on every request:
 | `PUT` | `/v1/users` | `201` created, `200` replaced |
 | `DELETE` | `/v1/users?name=` | `204`; `404` unknown |
 
-`PUT /v1/users` is a full replace and always carries a credential, so changing a user's
-permissions also sets its password.
+`PUT /v1/users` is a full replace. Replacing an existing user may omit both credential
+forms to keep the stored credential, so changing permissions does not rotate the
+password; creating a user still requires a credential.
 
 User responses never contain `Password` or `PasswordHash`. `HEAD` is accepted wherever
 `GET` is and writes no body. The listener does not load a certificate: put an HTTPS

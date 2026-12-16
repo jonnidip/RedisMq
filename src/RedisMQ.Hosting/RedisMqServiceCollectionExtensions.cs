@@ -7,6 +7,7 @@ using RedisMQ.Broker.Diagnostics;
 using RedisMQ.Broker.Memory;
 using RedisMQ.Broker.Server;
 using RedisMQ.Broker.Transport;
+using RedisMQ.Management;
 using RedisMQ.Redis;
 using StackExchange.Redis;
 
@@ -64,6 +65,34 @@ public static class RedisMqServiceCollectionExtensions
         // exactly one instance to satisfy IHostedService, and that instance owns stop/dispose.
         services.TryAddEnumerable(
             ServiceDescriptor.Singleton<IHostedService, BrokerServerHostedService>());
+        return services;
+    }
+
+    /// <summary>Registers the optional HTTP management API and a hosted service that
+    /// starts it after the broker and stops it before the broker.
+    /// <see cref="AddRedisMQBroker"/> must also be registered; call it first so the
+    /// broker's hosted service starts ahead of the management listener.</summary>
+    public static IServiceCollection AddRedisMQManagement(
+        this IServiceCollection services,
+        IConfiguration configuration,
+        string sectionName = "RedisMQ",
+        Action<BrokerManagementOptions>? configure = null)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(configuration);
+
+        BrokerManagementOptions options =
+            configuration.GetSection(sectionName).GetSection("Management")
+                .Get<BrokerManagementOptions>()
+            ?? new BrokerManagementOptions();
+        configure?.Invoke(options);
+
+        services.TryAddSingleton(options);
+        services.TryAddSingleton(provider => new BrokerManagementServer(
+            provider.GetRequiredService<AmqpBrokerServer>(),
+            provider.GetRequiredService<BrokerManagementOptions>()));
+        services.TryAddEnumerable(
+            ServiceDescriptor.Singleton<IHostedService, BrokerManagementHostedService>());
         return services;
     }
 

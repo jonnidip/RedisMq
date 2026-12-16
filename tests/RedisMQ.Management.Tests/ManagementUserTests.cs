@@ -199,6 +199,47 @@ public sealed class ManagementUserTests
         Assert.Null(host.Broker.Accounts.FindUser("bob"));
     }
 
+    [Fact]
+    public async Task Permissions_can_change_without_resetting_the_credential()
+    {
+        await using TestManagementHost host = await TestManagementHost.StartAsync();
+        using HttpClient client = host.CreateClient();
+
+        using (HttpResponseMessage create = await PutUserAsync(client, Alice))
+        {
+            Assert.Equal(HttpStatusCode.Created, create.StatusCode);
+        }
+
+        using HttpResponseMessage replace = await PutUserAsync(
+            client,
+            """
+            {"name":"alice","permissions":[{"vhost":"/","configure":"","write":"orders.*","read":".*"}]}
+            """);
+
+        Assert.Equal(HttpStatusCode.OK, replace.StatusCode);
+        BrokerUser? user = host.Broker.Accounts.FindUser("alice");
+        Assert.NotNull(user);
+        Assert.Equal("pw", user.Password);
+        Assert.Null(user.PasswordHash);
+        Assert.Equal("orders.*", user.Permissions![0].Write);
+    }
+
+    [Fact]
+    public async Task A_new_user_without_a_credential_is_refused()
+    {
+        await using TestManagementHost host = await TestManagementHost.StartAsync();
+        using HttpClient client = host.CreateClient();
+
+        using HttpResponseMessage response = await PutUserAsync(
+            client,
+            """
+            {"name":"bob","permissions":[{"vhost":"/","configure":".*","write":".*","read":".*"}]}
+            """);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Null(host.Broker.Accounts.FindUser("bob"));
+    }
+
     private static Task<HttpResponseMessage> PutUserAsync(HttpClient client, string json) =>
         client.PutAsync("v1/users", TestManagementHost.Json(json), Cancellation);
 

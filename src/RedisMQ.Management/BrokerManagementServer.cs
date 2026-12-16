@@ -2,6 +2,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using RedisMQ.Broker.Diagnostics;
 using RedisMQ.Broker.Server;
 
 namespace RedisMQ.Management;
@@ -268,13 +269,40 @@ public sealed class BrokerManagementServer : IAsyncDisposable
 
             await handler(context).ConfigureAwait(false);
         }
-        catch (Exception)
+        catch (Exception exception)
         {
+            LogFailure(exception);
             await TryWriteErrorAsync(
                 context,
                 500,
                 "server_error",
                 "The management request failed.").ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Reports an unexpected request failure through the host's broker log.
+    /// The request path, body and Authorization header are never included; the
+    /// exception type and message are enough to diagnose the fault.</summary>
+    private void LogFailure(Exception exception)
+    {
+        IBrokerLogSink sink = _broker.Diagnostics.Log;
+        if (!sink.IsEnabled(BrokerLogLevel.Error))
+        {
+            return;
+        }
+
+        try
+        {
+            var entry = new BrokerLogEntry(
+                BrokerLogLevel.Error,
+                BrokerLogEvent.ManagementRequestFailed,
+                "management request failed",
+                exception);
+            sink.Log(in entry);
+        }
+        catch
+        {
+            // A broken host sink must not change the response.
         }
     }
 
@@ -407,12 +435,24 @@ public sealed class BrokerManagementServer : IAsyncDisposable
         IReadOnlyList<BrokerPermission>? permissions = request.Permissions?
             .Select(permission => permission!)
             .ToArray();
+
+        // PUT is a full replace, but a replacement that omits both credential forms
+        // keeps the stored one: changing permissions must not silently rotate a
+        // password. Creating a user still requires a credential (SetUser refuses it).
+        BrokerUser? existing = _broker.Accounts.FindUser(request.Name);
+        string? password = request.Password;
+        string? passwordHash = request.PasswordHash;
+        if (existing is not null && password is null && passwordHash is null)
+        {
+            password = existing.Password;
+            passwordHash = existing.PasswordHash;
+        }
+
         var user = new BrokerUser(
             request.Name,
-            request.Password,
-            request.PasswordHash,
+            password,
+            passwordHash,
             permissions);
-        bool existed = _broker.Accounts.FindUser(request.Name) is not null;
         try
         {
             _broker.Accounts.SetUser(user);
@@ -427,7 +467,7 @@ public sealed class BrokerManagementServer : IAsyncDisposable
 
         await WriteJsonAsync(
             context,
-            existed ? 200 : 201,
+            existing is null ? 201 : 200,
             Project(user)).ConfigureAwait(false);
     }
 

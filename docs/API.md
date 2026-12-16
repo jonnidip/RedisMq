@@ -15,6 +15,7 @@ and the optional `RedisMQ.Management` HTTP surface (BCL only).
 | `RedisMQ.Broker.Transport` | `TransportSide`, `TransportPair`, `IListenerTransport`, `SocketListener`, `TlsSocketListener`, `BrokerCertificate`, `BrokerListeners` |
 | `RedisMQ.Broker.Diagnostics` | `BrokerDiagnostics`, `IBrokerLogSink`, `NullBrokerLogSink`, `BrokerLogLevel`, `BrokerLogEvent`, `BrokerLogEntry`, `BrokerHealth`, `EngineHealth`, `QueueSnapshot`, `IEngineDiagnostics` |
 | `RedisMQ.Redis` | `RedisStreamRouteEngine`, `RedisKeys`, `WriteCommand`, `WriteCommandKind`, `StreamCodec` |
+| `RedisMQ.Hosting` | `AddRedisMQBroker`, `AddRedisMQManagement`, `RedisMqOptions`, `RedisEngineOptions`, `BrokerServerHostedService`, `BrokerManagementHostedService`, `LoggerBrokerLogSink` |
 | `RedisMQ.Management` | `BrokerManagementOptions`, `BrokerManagementServer` |
 
 ---
@@ -496,12 +497,12 @@ public sealed class BrokerManagementServer : IAsyncDisposable
 
 | Method | Path | Body / query | Result |
 |--------|------|--------------|--------|
-| `GET` | `/v1/health` | — | `200` `BrokerHealth` JSON (camelCase: `live`, `ready`, `detail`, `timestamp`, `activeConnections`, `activeChannels`, `queues`, `engine`) |
-| `GET` | `/v1/vhosts` | — | `200` `{"vhosts":[...]}` |
+| `GET`/`HEAD` | `/v1/health` | — | `200` `BrokerHealth` JSON (camelCase: `live`, `ready`, `detail`, `timestamp`, `activeConnections`, `activeChannels`, `queues`, `engine`) |
+| `GET`/`HEAD` | `/v1/vhosts` | — | `200` `{"vhosts":[...]}` |
 | `PUT` | `/v1/vhosts` | `{"name"}` | `201` `{"name","added":true}`; `200` with `added:false` when present |
 | `DELETE` | `/v1/vhosts` | `?name=` | `204`; `404` absent; `409` vhost still holds topology |
-| `GET` | `/v1/users` | optional `?name=` | `200` `{"users":[...]}` or one user; `404` unknown |
-| `PUT` | `/v1/users` | `{"name","password"\|"passwordHash","permissions"}` | `201` created, `200` replaced |
+| `GET`/`HEAD` | `/v1/users` | optional `?name=` | `200` `{"users":[...]}` or one user; `404` unknown |
+| `PUT` | `/v1/users` | `{"name","password"\|"passwordHash"?,"permissions"}` | `201` created, `200` replaced |
 | `DELETE` | `/v1/users` | `?name=` | `204`; `404` unknown |
 
 - Vhost names travel in the JSON body or the `name` query value, never a path segment,
@@ -509,15 +510,36 @@ public sealed class BrokerManagementServer : IAsyncDisposable
 - Vhost mutations delegate to `BrokerAccountStore.AddVhost`/`RemoveVhost`;
   `BrokerConfigurationException` maps to `400` and a non-empty removal
   `InvalidOperationException` maps to `409`.
-- User `PUT` deserializes `name`, exactly one of `password`/`passwordHash`, and the
+- User `PUT` deserializes `name`, at most one of `password`/`passwordHash`, and the
   permission triples, then calls `BrokerAccountStore.SetUser`. It reports `201` when
   `FindUser` saw no prior account and `200` when it replaced one. Validation failures
   (`400`) leave the prior account untouched; a permission element that is null or has a
   null/empty `vhost` or a missing pattern is also `400`.
-- `PUT` is a full replace and always carries a credential, so changing permissions also
-  sets the password; there is no permissions-only endpoint.
+- Replacing an existing user may omit both credential forms: the stored credential is
+  carried over, so a permission change does not rotate the password. Creating a user
+  still requires exactly one credential form.
 - User responses project a private view containing only `name` and `permissions`, so
   `Password`, `PasswordHash` and the PBKDF2 string never appear in a response body.
+- An unexpected failure returns `500` and writes one `BrokerLogEvent.ManagementRequestFailed`
+  entry at `Error` through `AmqpBrokerServer.Diagnostics.Log`; the request body, path
+  and `Authorization` header are never included.
+
+### Host registration
+
+`RedisMQ.Hosting` references this package and registers the listener with a hosted
+service that starts it after the broker and stops it before the broker:
+
+```csharp
+builder.Services.AddRedisMQBroker(builder.Configuration);
+builder.Services.AddRedisMQManagement(builder.Configuration);   // RedisMQ:Management
+```
+
+`AddRedisMQManagement` binds a `BrokerManagementOptions` from the `Management`
+subsection, applies the optional configure callback, and registers the server as a
+singleton. Registration is idempotent (`TryAdd`), and an invalid key, prefix or body
+limit fails host startup through `BrokerConfigurationException`. The management hosted
+service is `BrokerManagementHostedService`; the listener starts only when the extension
+is called, so installing `RedisMQ.Hosting` does not open a port by itself.
 
 ## Memory layer
 
@@ -1157,6 +1179,7 @@ public enum BrokerLogEvent
     RedisMirrorRecovered, DrainerSaturated, TlsHandshakeFailed,
     RedisTopologyResynced, RedisTopologyResyncFailed,
     TlsCertificateReloaded, TlsCertificateReloadFailed,
+    ManagementRequestFailed,
 }
 
 public readonly record struct BrokerLogEntry(

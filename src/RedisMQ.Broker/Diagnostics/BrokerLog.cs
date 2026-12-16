@@ -45,6 +45,7 @@ public enum BrokerLogEvent
     RedisTopologyResyncFailed,
     TlsCertificateReloaded,
     TlsCertificateReloadFailed,
+    ManagementRequestFailed,
 }
 
 /// <summary>One structured log record: the event id is stable, the message is

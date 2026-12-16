@@ -39,9 +39,6 @@ internal sealed class TestManagementHost : IAsyncDisposable
     public static async Task<TestManagementHost> StartAsync(
         Action<BrokerManagementOptions>? configure = null)
     {
-        int port = FreePort();
-        string prefix = $"http://127.0.0.1:{port}/";
-
         var brokerOptions = new BrokerServerOptions
         {
             Vhosts = ["/"],
@@ -51,36 +48,42 @@ internal sealed class TestManagementHost : IAsyncDisposable
         var broker = new AmqpBrokerServer(brokerOptions, engine);
         await broker.StartAsync();
 
-        var managementOptions = new BrokerManagementOptions
-        {
-            Prefix = prefix,
-            ApiKey = Key,
-        };
-        configure?.Invoke(managementOptions);
-
-        BrokerManagementServer management;
         try
         {
-            management = new BrokerManagementServer(broker, managementOptions);
+            // Choosing a free port and binding it are two steps, so another process can
+            // take the port in between. Retry with a fresh port instead of flaking.
+            for (int attempt = 0; ; attempt++)
+            {
+                var managementOptions = new BrokerManagementOptions
+                {
+                    Prefix = $"http://127.0.0.1:{FreePort()}/",
+                    ApiKey = Key,
+                };
+                configure?.Invoke(managementOptions);
+
+                var management = new BrokerManagementServer(broker, managementOptions);
+                try
+                {
+                    await management.StartAsync();
+                }
+                catch (HttpListenerException) when (attempt < 2)
+                {
+                    await management.DisposeAsync();
+                    continue;
+                }
+
+                return new TestManagementHost(
+                    broker,
+                    management,
+                    engine,
+                    management.Prefix);
+            }
         }
         catch
         {
             await broker.StopAsync();
             throw;
         }
-
-        try
-        {
-            await management.StartAsync();
-        }
-        catch
-        {
-            await management.DisposeAsync();
-            await broker.StopAsync();
-            throw;
-        }
-
-        return new TestManagementHost(broker, management, engine, management.Prefix);
     }
 
     public HttpClient CreateClient(string? apiKey = Key)

@@ -72,8 +72,8 @@ Expected results:
 | `RedisMQ.Broker.Tests` | 436 | 0 | 0 |
 | `RedisMQ.Conformance` | 22 | 0 | 0 |
 | `RedisMQ.Redis.Tests` | 94 | 0 | 0 |
-| `RedisMQ.Hosting.Tests` | 11 | 0 | 0 |
-| `RedisMQ.Management.Tests` | 37 | 0 | 0 |
+| `RedisMQ.Hosting.Tests` | 14 | 0 | 0 |
+| `RedisMQ.Management.Tests` | 39 | 0 | 0 |
 | `dotnet build RedisMQ.sln` | — | 0 | 0 |
 
 ### Run in Docker
@@ -96,7 +96,7 @@ RedisMQ ships as four packages:
 
 - `RedisMQ.Broker` — the core broker with zero external dependencies
 - `RedisMQ.Redis` — the Redis Streams write-ahead log
-- `RedisMQ.Hosting` — `IConfiguration` binding, DI and hosted lifecycle
+- `RedisMQ.Hosting` — `IConfiguration` binding, DI and hosted lifecycle (including the optional management listener)
 - `RedisMQ.Management` — the optional, API-key-protected HTTP JSON management API
 
 ```bash
@@ -129,6 +129,26 @@ await management.StartAsync();
 await management.DisposeAsync();
 ```
 
+In a generic host, register it instead of wiring the lifecycle by hand. `RedisMQ.Hosting`
+references the management package, and the listener starts only when this call is made:
+
+```csharp
+builder.Services.AddRedisMQBroker(builder.Configuration);
+builder.Services.AddRedisMQManagement(builder.Configuration);
+```
+
+```json
+{
+  "RedisMQ": {
+    "Management": {
+      "Prefix": "http://127.0.0.1:15672/",
+      "ApiKey": "replace-with-a-16+-character-key",
+      "MaxRequestBodyBytes": 65536
+    }
+  }
+}
+```
+
 ```bash
 export KEY=0123456789abcdef
 
@@ -156,7 +176,7 @@ curl -H "Authorization: Bearer $KEY" http://127.0.0.1:15672/v1/users
 | `PUT` | `/v1/vhosts` `{"name"}` | `201` added, `200` already present |
 | `DELETE` | `/v1/vhosts?name=` | `204` removed, `404` absent, `409` not empty |
 | `GET` | `/v1/users[?name=]` | `200` list or one user, `404` unknown |
-| `PUT` | `/v1/users` `{"name","password"\|"passwordHash","permissions"}` | `201` created, `200` replaced |
+| `PUT` | `/v1/users` `{"name","password"\|"passwordHash"?,"permissions"}` | `201` created, `200` replaced |
 | `DELETE` | `/v1/users?name=` | `204` removed, `404` unknown |
 
 Missing or wrong credentials get `401` with `WWW-Authenticate: Bearer`; invalid input
@@ -510,8 +530,9 @@ RedisMQ.sln
 │   ├── RedisMQ.Hosting/                    # configuration binding + DI lifecycle
 │   │   ├── RedisMqOptions.cs               # root RedisMQ section
 │   │   ├── RedisEngineOptions.cs           # Redis engine settings
-│   │   ├── RedisMqServiceCollectionExtensions.cs  # AddRedisMQBroker
+│   │   ├── RedisMqServiceCollectionExtensions.cs  # AddRedisMQBroker, AddRedisMQManagement
 │   │   ├── BrokerServerHostedService.cs    # startup validation + stop/dispose
+│   │   ├── BrokerManagementHostedService.cs # management listener start/stop
 │   │   └── LoggerBrokerLogSink.cs          # broker logs -> ILogger
 │   ├── RedisMQ.Management/                 # optional HTTP JSON management API
 │   │   ├── BrokerManagementOptions.cs      # prefix, API key, body cap + validation
@@ -569,10 +590,10 @@ dotnet exec tests\RedisMQ.Conformance\bin\Debug\net10.0\RedisMQ.Conformance.dll
 # Redis mirror/replay tests (94 expected; needs Redis on localhost:6379)
 dotnet exec tests\RedisMQ.Redis.Tests\bin\Debug\net10.0\RedisMQ.Redis.Tests.dll
 
-# Hosting/configuration tests (11 expected)
+# Hosting/configuration tests (14 expected)
 dotnet exec tests\RedisMQ.Hosting.Tests\bin\Debug\net10.0\RedisMQ.Hosting.Tests.dll
 
-# HTTP management tests (37 expected; real loopback HTTP)
+# HTTP management tests (39 expected; real loopback HTTP)
 dotnet exec tests\RedisMQ.Management.Tests\bin\Debug\net10.0\RedisMQ.Management.Tests.dll
 ```
 
@@ -767,7 +788,7 @@ public sealed class BrokerManagementServer : IAsyncDisposable
 | `PUT` | `/v1/vhosts` | `{"name"}` | `201` `{"name","added":true}`, `200` when already present |
 | `DELETE` | `/v1/vhosts` | `?name=` | `204`; `404` absent; `409` vhost not empty |
 | `GET` | `/v1/users` | optional `?name=` | `200` `{"users":[...]}` or one user; `404` unknown |
-| `PUT` | `/v1/users` | `{"name","password"\|"passwordHash","permissions"}` | `201` created, `200` replaced |
+| `PUT` | `/v1/users` | `{"name","password"\|"passwordHash"?,"permissions"}` | `201` created, `200` replaced |
 | `DELETE` | `/v1/users` | `?name=` | `204`; `404` unknown |
 
 - Every request requires `Authorization: Bearer <api-key>`; the key must be at least
@@ -782,9 +803,9 @@ public sealed class BrokerManagementServer : IAsyncDisposable
 - User responses contain only `name` and `permissions`; `Password` and `PasswordHash`
   are never serialized. `PUT` uses the same validation as startup, so an invalid
   credential pair or permission regex is `400` and leaves the prior record untouched.
-- `PUT /v1/users` is a full replace and always requires a credential, so changing a
-  user's permissions also sets (and rotates) its password. There is no permissions-only
-  endpoint; `DELETE` then `PUT` is equivalent.
+- `PUT /v1/users` is a full replace. Replacing an existing user may omit both credential
+  forms to keep the stored credential, so changing permissions does not rotate the
+  password; creating a user still requires exactly one credential form.
 - Collections and mutations delegate to the thread-safe `BrokerAccountStore`: changes
   govern the next authentication and `connection.open`, not connections already in
   flight.

@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Configuration;
@@ -10,6 +13,7 @@ using Microsoft.Extensions.Logging;
 using RedisMQ.Broker.Memory;
 using RedisMQ.Broker.Server;
 using RedisMQ.Hosting;
+using RedisMQ.Management;
 using RedisMQ.Redis;
 using Xunit;
 
@@ -45,6 +49,74 @@ public sealed class HostingLifecycleTests
         ("RedisMQ:Broker:Users:0:Permissions:0:Read", ".*"),
         ("RedisMQ:Redis:ConnectionString", ""),
     ];
+
+    private const string ManagementKey = "0123456789abcdef";
+
+    private static IHost BuildHostWithManagement(int port, string apiKey = ManagementKey)
+    {
+        HostApplicationBuilder builder = Host.CreateApplicationBuilder();
+        builder.Configuration.Sources.Clear();
+        Dictionary<string, string?> values = MemoryBroker()
+            .ToDictionary(pair => pair.Item1, pair => (string?)pair.Item2);
+        values["RedisMQ:Management:Prefix"] = $"http://127.0.0.1:{port}/";
+        values["RedisMQ:Management:ApiKey"] = apiKey;
+        builder.Configuration.AddInMemoryCollection(values);
+        builder.Services.AddRedisMQBroker(builder.Configuration);
+        builder.Services.AddRedisMQManagement(builder.Configuration);
+        return builder.Build();
+    }
+
+    [Fact]
+    public async Task AddRedisMQManagement_starts_with_the_host_and_answers_health()
+    {
+        int port = FreePort();
+        using IHost host = BuildHostWithManagement(port);
+
+        await host.StartAsync(TestContext.Current.CancellationToken);
+        BrokerManagementServer management =
+            host.Services.GetRequiredService<BrokerManagementServer>();
+        Assert.Equal($"http://127.0.0.1:{port}/", management.Prefix);
+
+        using var client = new HttpClient { BaseAddress = new Uri(management.Prefix) };
+        client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", ManagementKey);
+        using HttpResponseMessage response =
+            await client.GetAsync("v1/health", TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        await host.StopAsync(TestContext.Current.CancellationToken);
+        Assert.False(CanConnect(port));
+    }
+
+    [Fact]
+    public async Task Invalid_management_key_fails_startup()
+    {
+        using IHost host = BuildHostWithManagement(FreePort(), apiKey: "short");
+
+        await Assert.ThrowsAsync<BrokerConfigurationException>(
+            () => host.StartAsync(TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public void Registering_management_twice_does_not_duplicate_services()
+    {
+        HostApplicationBuilder builder = Host.CreateApplicationBuilder();
+        builder.Configuration.Sources.Clear();
+        Dictionary<string, string?> values = MemoryBroker()
+            .ToDictionary(pair => pair.Item1, pair => (string?)pair.Item2);
+        values["RedisMQ:Management:ApiKey"] = ManagementKey;
+        builder.Configuration.AddInMemoryCollection(values);
+        builder.Services.AddRedisMQBroker(builder.Configuration);
+        builder.Services.AddRedisMQManagement(builder.Configuration);
+        builder.Services.AddRedisMQManagement(builder.Configuration);
+
+        Assert.Single(
+            builder.Services,
+            descriptor => descriptor.ServiceType == typeof(BrokerManagementServer));
+        Assert.Equal(
+            2,
+            builder.Services.Count(descriptor => descriptor.ServiceType == typeof(IHostedService)));
+    }
 
     [Fact]
     public async Task AddRedisMQBroker_registers_and_starts_a_memory_broker()
