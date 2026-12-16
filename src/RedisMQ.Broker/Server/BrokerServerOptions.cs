@@ -60,6 +60,13 @@ public sealed class BrokerServerOptions
     /// <summary>The heartbeat the broker offers at connection.tune, in seconds.</summary>
     public ushort Heartbeat { get; set; } = 60;
 
+    /// <summary>How long a fresh connection may stay silent before it completes the
+    /// AMQP handshake (protocol header through connection.open-ok). A peer that stalls
+    /// there holds a socket and a read buffer without ever authenticating, so the
+    /// server drops it like a heartbeat-silent connection: no close frame. Zero or a
+    /// negative value disables the check.</summary>
+    public TimeSpan HandshakeTimeout { get; set; } = TimeSpan.FromSeconds(10);
+
     /// <summary>The number of publisher confirmations that may be outstanding on a
     /// connection before the frame pump blocks (deliberate backpressure, never a
     /// drop or an invented nack).</summary>

@@ -623,6 +623,43 @@ public sealed class ConnectionFsmTests
         await server.StopAsync();
     }
 
+    // ---------- handshake timeout ----------
+
+    [Fact]
+    public async Task A_client_that_never_sends_the_header_is_closed_by_the_handshake_timeout()
+    {
+        BrokerServerOptions options = NewOptions();
+        options.HandshakeTimeout = TimeSpan.FromMilliseconds(100);
+        (AmqpBrokerServer server, WireClient client) = SpawnServer(options);
+        try
+        {
+            Assert.True(
+                await client.WaitForEofAsync(TimeSpan.FromSeconds(3)),
+                "the silent connection should be dropped by the handshake timeout");
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task A_client_that_completes_the_handshake_before_the_timeout_is_not_closed()
+    {
+        BrokerServerOptions options = NewOptions();
+        options.HandshakeTimeout = TimeSpan.FromSeconds(5);
+        (AmqpBrokerServer server, WireClient client) = SpawnServer(options);
+        try
+        {
+            await HandshakeAsync(client, heartbeatTuneOk: 60);
+            Assert.False(await client.WaitForEofAsync(TimeSpan.FromMilliseconds(250)));
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
     // ---------- test-local pieces (the brief's injected surface) ----------
 
     private sealed class TransportPairConnectionListener(params TransportPair[] pairs) : IListenerTransport

@@ -187,7 +187,30 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
             new TagList { { "listener", _listenerKind } });
         try
         {
-            if (await RunHandshakeAsync(ct))
+            bool handshakeCompleted;
+            if (_options.HandshakeTimeout > TimeSpan.Zero)
+            {
+                // A peer that connects and then stalls before the protocol header holds
+                // a socket and a read buffer without ever authenticating. Drop it like a
+                // heartbeat-silent connection: close the transport, send no close frame.
+                using var handshake = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                handshake.CancelAfter(_options.HandshakeTimeout);
+                try
+                {
+                    handshakeCompleted = await RunHandshakeAsync(handshake.Token);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    _closeReason = "handshake";
+                    handshakeCompleted = false;
+                }
+            }
+            else
+            {
+                handshakeCompleted = await RunHandshakeAsync(ct);
+            }
+
+            if (handshakeCompleted)
             {
                 await RunFrameLoopAsync(ct);
             }
