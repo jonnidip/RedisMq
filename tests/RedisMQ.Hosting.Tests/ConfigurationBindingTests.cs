@@ -36,6 +36,8 @@ public sealed class ConfigurationBindingTests
             ["RedisMQ:Redis:DrainerCapacity"] = "64",
             ["RedisMQ:Redis:DrainerBatchSize"] = "32",
             ["RedisMQ:Redis:EnforceEvictionGate"] = "false",
+            ["RedisMQ:Redis:Profile"] = "Serverless",
+            ["RedisMQ:Redis:DurabilityPolicy"] = "Warn",
             ["RedisMQ:Redis:FailurePolicy"] = "BestEffort",
             ["RedisMQ:Redis:MirrorRetryCount"] = "2",
             ["RedisMQ:Redis:MirrorRetryDelay"] = "00:00:00.250",
@@ -83,10 +85,25 @@ public sealed class ConfigurationBindingTests
         Assert.Equal(64, redis.DrainerCapacity);
         Assert.Equal(32, redis.DrainerBatchSize);
         Assert.False(redis.EnforceEvictionGate);
+        Assert.Equal(RedisDeploymentProfile.Serverless, redis.Profile);
+        Assert.Equal(RedisDurabilityPolicy.Warn, redis.DurabilityPolicy);
         Assert.Equal(RedisFailurePolicy.BestEffort, redis.FailurePolicy);
         Assert.Equal(2, redis.MirrorRetryCount);
         Assert.Equal(TimeSpan.FromMilliseconds(250), redis.MirrorRetryDelay);
         Assert.False(redis.ResyncTopologyOnReconnect);
         Assert.Equal(TimeSpan.FromSeconds(5), redis.TopologyResyncInterval);
+    }
+
+    [Fact]
+    public void Redis_capability_options_default_to_auto_profile_and_refuse_gate()
+    {
+        var services = new ServiceCollection();
+        services.AddRedisMQBroker(new ConfigurationBuilder().Build());
+        using ServiceProvider provider = services.BuildServiceProvider();
+
+        RedisEngineOptions redis = provider.GetRequiredService<RedisMqOptions>().Redis;
+        Assert.Null(redis.Profile);
+        Assert.Equal(RedisDurabilityPolicy.Refuse, redis.DurabilityPolicy);
+        Assert.True(redis.EnforceEvictionGate);
     }
 }

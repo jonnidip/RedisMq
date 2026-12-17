@@ -133,6 +133,11 @@ public static class RedisMqServiceCollectionExtensions
                 RetryDelay = options.Redis.MirrorRetryDelay,
                 ResyncTopologyOnReconnect = options.Redis.ResyncTopologyOnReconnect,
                 ResyncInterval = options.Redis.TopologyResyncInterval,
+            },
+            new RedisCapabilityOptions
+            {
+                Profile = options.Redis.Profile,
+                DurabilityPolicy = options.Redis.DurabilityPolicy,
             });
     }
 }

@@ -12,6 +12,13 @@ public sealed class RedisEngineOptions
     public int DrainerBatchSize { get; set; } = 256;
     public bool EnforceEvictionGate { get; set; } = true;
 
+    /// <summary>Explicit Redis deployment profile; null auto-detects at startup.</summary>
+    public RedisDeploymentProfile? Profile { get; set; }
+
+    /// <summary>How the startup durability gate handles unsafe persistence or
+    /// eviction configuration. Ignored when <see cref="EnforceEvictionGate"/> is false.</summary>
+    public RedisDurabilityPolicy DurabilityPolicy { get; set; } = RedisDurabilityPolicy.Refuse;
+
     /// <summary>Publish behaviour while the multiplexer is disconnected. The default,
     /// <c>FailFast</c>, refuses before the message enters memory.</summary>
     public RedisFailurePolicy FailurePolicy { get; set; } = RedisFailurePolicy.FailFast;
