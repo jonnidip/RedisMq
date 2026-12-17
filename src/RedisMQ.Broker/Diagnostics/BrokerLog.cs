@@ -47,6 +47,8 @@ public enum BrokerLogEvent
     TlsCertificateReloadFailed,
     ManagementRequestFailed,
     ConnectionRefused,
+    RedisProfileDetected,
+    RedisDurabilityWarning,
 }
 
 /// <summary>One structured log record: the event id is stable, the message is

@@ -1,4 +1,8 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
+using RedisMQ.Broker.Diagnostics;
+using RedisMQ.Broker.Server;
 using StackExchange.Redis;
 using Xunit;
 
@@ -265,6 +269,197 @@ public sealed class CapabilityProfileTests
             Assert.True(capabilities.ConfigAccessible);
             Assert.NotNull(capabilities.MaxMemoryPolicy);
         }
+    }
+
+    [Fact]
+    public void Gate_reports_probe_failure()
+    {
+        RedisCapabilities capabilities = RedisCapabilityClassifier.Classify(
+            StandardFacts() with
+            {
+                ProbeError = "RedisConnectionException: Redis endpoint is not connected",
+                ConfigAccessible = null,
+                AofEnabled = null,
+            });
+
+        RedisDurabilityIssue issue = Assert.Single(RedisDurabilityGate.Evaluate(capabilities));
+        Assert.Equal(RedisDurabilityIssueKind.ProbeFailed, issue.Kind);
+        Assert.Contains("not connected", issue.Detail);
+    }
+
+    [Fact]
+    public void Gate_reports_eviction_policy_for_any_profile()
+    {
+        RedisCapabilities managed = RedisCapabilityClassifier.Classify(
+            StandardFacts() with
+            {
+                ProviderHint = "ElastiCache",
+                ConfigAccessible = true,
+                MaxMemoryPolicy = "allkeys-lru",
+                AofEnabled = null,
+                AofFsync = null,
+            });
+
+        RedisDurabilityIssue issue = Assert.Single(RedisDurabilityGate.Evaluate(managed));
+        Assert.Equal(RedisDurabilityIssueKind.Eviction, issue.Kind);
+        Assert.Contains("allkeys-lru", issue.Detail);
+
+        RedisCapabilities safe = RedisCapabilityClassifier.Classify(
+            StandardFacts() with { MaxMemoryPolicy = "noeviction" });
+        Assert.Empty(RedisDurabilityGate.Evaluate(safe));
+    }
+
+    [Fact]
+    public void Gate_requires_aof_for_standard_and_self_managed_cluster()
+    {
+        RedisCapabilities standardDisabled = RedisCapabilityClassifier.Classify(
+            StandardFacts() with { AofEnabled = false });
+        RedisDurabilityIssue standardIssue = Assert.Single(
+            RedisDurabilityGate.Evaluate(standardDisabled));
+        Assert.Equal(RedisDurabilityIssueKind.MissingAof, standardIssue.Kind);
+
+        RedisCapabilities standardNoFsync = RedisCapabilityClassifier.Classify(
+            StandardFacts() with { AofFsync = "no" });
+        Assert.Equal(
+            RedisDurabilityIssueKind.MissingAof,
+            Assert.Single(RedisDurabilityGate.Evaluate(standardNoFsync)).Kind);
+
+        RedisCapabilities clusterDisabled = RedisCapabilityClassifier.Classify(
+            StandardFacts() with { ClusterEnabled = true, ClusterState = "ok", AofEnabled = false });
+        RedisDurabilityIssue clusterIssue = Assert.Single(
+            RedisDurabilityGate.Evaluate(clusterDisabled));
+        Assert.Equal(RedisDurabilityIssueKind.ClusterNonAof, clusterIssue.Kind);
+
+        RedisCapabilities clusterNoFsync = RedisCapabilityClassifier.Classify(
+            StandardFacts() with { ClusterEnabled = true, ClusterState = "ok", AofFsync = "no" });
+        Assert.Equal(
+            RedisDurabilityIssueKind.ClusterNonAof,
+            Assert.Single(RedisDurabilityGate.Evaluate(clusterNoFsync)).Kind);
+    }
+
+    [Fact]
+    public void Gate_skips_aof_checks_when_the_cloud_service_governs_persistence()
+    {
+        RedisCapabilities managed = RedisCapabilityClassifier.Classify(
+            StandardFacts() with
+            {
+                ProviderHint = "ElastiCache",
+                ConfigAccessible = false,
+                AofEnabled = false,
+                AofFsync = null,
+            });
+        Assert.Empty(RedisDurabilityGate.Evaluate(managed));
+
+        RedisCapabilities serverless = RedisCapabilityClassifier.Classify(
+            StandardFacts() with
+            {
+                ProviderHint = "Upstash",
+                ConfigAccessible = false,
+                AofEnabled = false,
+                AofFsync = null,
+            });
+        Assert.Empty(RedisDurabilityGate.Evaluate(serverless));
+
+        RedisCapabilities hostedCluster = RedisCapabilityClassifier.Classify(
+            StandardFacts() with
+            {
+                ProviderHint = "ElastiCache",
+                ConfigAccessible = false,
+                ClusterEnabled = true,
+                ClusterState = "ok",
+                AofEnabled = false,
+                AofFsync = null,
+            });
+        Assert.Empty(RedisDurabilityGate.Evaluate(hostedCluster));
+    }
+
+    [Fact]
+    public void Gate_refuse_throws_with_profile_and_remediation()
+    {
+        RedisCapabilities capabilities = RedisCapabilityClassifier.Classify(
+            StandardFacts() with { AofEnabled = false });
+
+        BrokerConfigurationException ex = Assert.Throws<BrokerConfigurationException>(
+            () => RedisDurabilityGate.Enforce(
+                capabilities, RedisDurabilityPolicy.Refuse, new BrokerDiagnostics("gate")));
+
+        Assert.Contains("standard", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("appendfsync", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Warn", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Gate_warn_logs_warning_and_off_is_silent()
+    {
+        RedisCapabilities capabilities = RedisCapabilityClassifier.Classify(
+            StandardFacts() with { AofEnabled = false });
+
+        var sink = new RedisRecordingLogSink();
+        using var diag = new BrokerDiagnostics("gate-warn", sink);
+        RedisDurabilityGate.Enforce(capabilities, RedisDurabilityPolicy.Warn, diag);
+
+        BrokerLogEntry warning = Assert.Single(sink.Entries);
+        Assert.Equal(BrokerLogEvent.RedisDurabilityWarning, warning.Event);
+        Assert.Equal(BrokerLogLevel.Warning, warning.Level);
+        Assert.NotNull(warning.Data);
+        Assert.Contains(warning.Data!, pair => pair.Key == "profile" && pair.Value as string == "standard");
+        Assert.Contains(warning.Data!, pair => pair.Key == "issues"
+            && (pair.Value as string)!.Contains(nameof(RedisDurabilityIssueKind.MissingAof)));
+
+        var offSink = new RedisRecordingLogSink();
+        using var offDiag = new BrokerDiagnostics("gate-off", offSink);
+        RedisDurabilityGate.Enforce(capabilities, RedisDurabilityPolicy.Off, offDiag);
+        Assert.Empty(offSink.Entries);
+
+        var cleanSink = new RedisRecordingLogSink();
+        using var cleanDiag = new BrokerDiagnostics("gate-clean", cleanSink);
+        RedisCapabilities safe = RedisCapabilityClassifier.Classify(StandardFacts());
+        RedisDurabilityGate.Enforce(safe, RedisDurabilityPolicy.Warn, cleanDiag);
+        Assert.Empty(cleanSink.Entries);
+    }
+
+    [Fact]
+    public async Task Engine_without_database_has_no_capabilities_or_health_profile()
+    {
+        await using var engine = new RedisStreamRouteEngine(null!, ["/"], replayOnStart: false);
+        EngineHealth health = engine.GetEngineHealth();
+
+        Assert.Null(engine.Capabilities);
+        Assert.Null(health.Profile);
+        Assert.Null(health.ProfileExperimental);
+    }
+
+    [Fact]
+    public async Task Engine_probes_capabilities_logs_profile_and_surfaces_health()
+    {
+        IDatabase? db = TryConnectRedis();
+        if (db is null)
+        {
+            return; // Redis unavailable: skip gracefully
+        }
+
+        var sink = new RedisRecordingLogSink();
+        using var diag = new BrokerDiagnostics("profile-engine", sink);
+        string vhost = $"/profile-{Guid.NewGuid():N}";
+        await using var engine = new RedisStreamRouteEngine(
+            db,
+            [vhost],
+            replayOnStart: false,
+            enforceEvictionGate: false,
+            diagnostics: diag);
+
+        RedisCapabilities? capabilities = engine.Capabilities;
+        Assert.NotNull(capabilities);
+        Assert.Null(capabilities!.ProbeError);
+        EngineHealth health = engine.GetEngineHealth();
+        Assert.Equal(capabilities.Profile.ToString().ToLowerInvariant(), health.Profile);
+        Assert.Equal(capabilities.Experimental, health.ProfileExperimental);
+
+        BrokerLogEntry detected = Assert.Single(
+            sink.Entries, entry => entry.Event == BrokerLogEvent.RedisProfileDetected);
+        Assert.Equal(BrokerLogLevel.Information, detected.Level);
+        Assert.Contains(detected.Data!, pair => pair.Key == "profile"
+            && pair.Value as string == health.Profile);
     }
 
     private static IDatabase? TryConnectRedis()

@@ -391,7 +391,7 @@ public sealed class RedisStreamRouteEngineTests
             return; // Redis unavailable: skip gracefully
         }
 
-        await using var engine = new RedisStreamRouteEngine(db, ["/"], replayOnStart: false, drainerCapacity: 1024);
+        await using var engine = new RedisStreamRouteEngine(db, ["/"], replayOnStart: false, drainerCapacity: 1024, enforceEvictionGate: false);
         engine.DeclareExchange(new ExchangeInfo("/", "fex", "direct"));
         Assert.Equal("direct", engine.GetExchange("/", "fex")!.Type);
     }
@@ -408,12 +408,23 @@ public sealed class RedisStreamRouteEngineTests
         // Set an eviction policy that would discard durable data.
         await db.ExecuteAsync("CONFIG", "SET", "maxmemory-policy", "allkeys-lru");
 
+        // Use the managed profile so this test exercises eviction policy without
+        // depending on whether the local test server has AOF enabled.
+        var capabilityOptions = new RedisCapabilityOptions
+        {
+            Profile = RedisDeploymentProfile.Managed,
+        };
+
         Assert.Throws<BrokerConfigurationException>(() =>
-            new RedisStreamRouteEngine(db, ["/"], replayOnStart: false, enforceEvictionGate: true));
+            new RedisStreamRouteEngine(
+                db, ["/"], replayOnStart: false, enforceEvictionGate: true,
+                capabilityOptions: capabilityOptions));
 
         // noeviction is permitted.
         await db.ExecuteAsync("CONFIG", "SET", "maxmemory-policy", "noeviction");
-        await using var engine = new RedisStreamRouteEngine(db, ["/"], replayOnStart: false, enforceEvictionGate: true);
+        await using var engine = new RedisStreamRouteEngine(
+            db, ["/"], replayOnStart: false, enforceEvictionGate: true,
+            capabilityOptions: capabilityOptions);
         Assert.NotNull(engine);
     }
 
@@ -430,7 +441,7 @@ public sealed class RedisStreamRouteEngineTests
         string vhost = $"/replay-test-{Guid.NewGuid():N}";
 
         // First engine: declare topology + enqueue messages.
-        await using var engine1 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 1024);
+        await using var engine1 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 1024, enforceEvictionGate: false);
         engine1.DeclareExchange(new ExchangeInfo(vhost, "fex", "direct"));
         engine1.DeclareQueue(new QueueInfo(vhost, "q"));
         engine1.Bind(vhost, "fex", "q", "rk");
@@ -439,7 +450,7 @@ public sealed class RedisStreamRouteEngineTests
         await Task.Delay(500, TestContext.Current.CancellationToken); // give the drainer time to mirror writes to Redis
 
         // Second engine over the same Redis+vhost: replay should restore state.
-        await using var engine2 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: true, drainerCapacity: 1024);
+        await using var engine2 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: true, drainerCapacity: 1024, enforceEvictionGate: false);
         Assert.NotNull(engine2.GetExchange(vhost, "fex"));
         Assert.Equal("direct", engine2.GetExchange(vhost, "fex")!.Type);
         Assert.NotNull(engine2.GetQueue(vhost, "q"));
@@ -466,7 +477,7 @@ public sealed class RedisStreamRouteEngineTests
 
         string vhost = $"/replay-m3-{Guid.NewGuid():N}";
 
-        await using var engine1 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 1024);
+        await using var engine1 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 1024, enforceEvictionGate: false);
         engine1.DeclareExchange(new ExchangeInfo(vhost, "h", "headers"));
         engine1.DeclareQueue(new QueueInfo(vhost, "q", MaxLength: 3));
         var args = new FieldTable([
@@ -476,7 +487,7 @@ public sealed class RedisStreamRouteEngineTests
         engine1.Bind(vhost, "h", "q", "", args);
         await Task.Delay(500, TestContext.Current.CancellationToken); // let the drainer mirror the writes
 
-        await using var engine2 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: true, drainerCapacity: 1024);
+        await using var engine2 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: true, drainerCapacity: 1024, enforceEvictionGate: false);
 
         // x-max-length survives the restart.
         Assert.Equal(3, engine2.GetQueue(vhost, "q")!.MaxLength);
@@ -500,7 +511,7 @@ public sealed class RedisStreamRouteEngineTests
 
         string vhost = $"/replay-args-{Guid.NewGuid():N}";
 
-        await using (var engine1 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 1024))
+        await using (var engine1 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 1024, enforceEvictionGate: false))
         {
             engine1.DeclareExchange(new ExchangeInfo(vhost, "dlx", "direct"));
             engine1.DeclareQueue(new QueueInfo(
@@ -515,7 +526,7 @@ public sealed class RedisStreamRouteEngineTests
             await Task.Delay(500, TestContext.Current.CancellationToken); // let the drainer mirror the declare
         }
 
-        await using var engine2 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: true, drainerCapacity: 1024);
+        await using var engine2 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: true, drainerCapacity: 1024, enforceEvictionGate: false);
 
         QueueInfo restored = engine2.GetQueue(vhost, "q")!;
         Assert.Equal(TimeSpan.FromSeconds(30), restored.Expiration);
@@ -537,14 +548,14 @@ public sealed class RedisStreamRouteEngineTests
 
         string vhost = $"/replay-ex-flags-{Guid.NewGuid():N}";
 
-        await using (var engine1 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 1024))
+        await using (var engine1 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 1024, enforceEvictionGate: false))
         {
             engine1.DeclareExchange(new ExchangeInfo(
                 vhost, "flags-ex", "direct", Durable: true, AutoDelete: true, Internal: true));
             await Task.Delay(500, TestContext.Current.CancellationToken); // let the drainer mirror the declare
         }
 
-        await using var engine2 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: true, drainerCapacity: 1024);
+        await using var engine2 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: true, drainerCapacity: 1024, enforceEvictionGate: false);
 
         ExchangeInfo restored = engine2.GetExchange(vhost, "flags-ex")!;
         Assert.True(restored.Durable);
@@ -563,14 +574,14 @@ public sealed class RedisStreamRouteEngineTests
 
         string vhost = $"/replay-q-flags-{Guid.NewGuid():N}";
 
-        await using (var engine1 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 1024))
+        await using (var engine1 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 1024, enforceEvictionGate: false))
         {
             engine1.DeclareQueue(new QueueInfo(
                 vhost, "q", Durable: true, Exclusive: true, AutoDelete: true));
             await Task.Delay(500, TestContext.Current.CancellationToken); // let the drainer mirror the declare
         }
 
-        await using var engine2 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: true, drainerCapacity: 1024);
+        await using var engine2 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: true, drainerCapacity: 1024, enforceEvictionGate: false);
 
         QueueInfo restored = engine2.GetQueue(vhost, "q")!;
         Assert.True(restored.Durable);
@@ -679,7 +690,7 @@ public sealed class RedisStreamRouteEngineTests
         string vhost = $"/replay-m4-{Guid.NewGuid():N}";
         string queue = "q";
 
-        await using var engine1 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 1024);
+        await using var engine1 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 1024, enforceEvictionGate: false);
         engine1.DeclareQueue(new QueueInfo(vhost, queue));
         await Task.Delay(500, TestContext.Current.CancellationToken); // let the drainer mirror the topology
 
@@ -699,7 +710,7 @@ public sealed class RedisStreamRouteEngineTests
             RedisKeys.QueueKey(vhost, queue),
             StreamCodec.EncodeEnqueue(record).Select(f => new NameValueEntry(f.Field, f.Value)).ToArray());
 
-        await using var engine2 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: true, drainerCapacity: 1024);
+        await using var engine2 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: true, drainerCapacity: 1024, enforceEvictionGate: false);
 
         Assert.Equal(GetClaimOutcome.Claimed, engine2.TryClaimForGet(vhost, queue, out InMemoryMessage? claimed, out _));
         Assert.NotNull(claimed);
@@ -1241,8 +1252,8 @@ public sealed class RedisStreamRouteEngineTests
         string vhost = $"/excl-test-{Guid.NewGuid():N}";
 
         // Two engines over the same Redis to simulate two connections sharing Redis.
-        await using var engine1 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 1024);
-        await using var engine2 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 1024);
+        await using var engine1 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 1024, enforceEvictionGate: false);
+        await using var engine2 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 1024, enforceEvictionGate: false);
 
         // Engine A declares an exclusive queue.
         engine1.DeclareQueue(new QueueInfo(vhost, "excl-q", Exclusive: true));
@@ -1469,7 +1480,7 @@ public sealed class RedisStreamRouteEngineTests
         string vhost = $"/add-vhost-{Guid.NewGuid():N}";
 
         await using var engine = new RedisStreamRouteEngine(
-            db, ["/"], replayOnStart: false, drainerCapacity: 1024);
+            db, ["/"], replayOnStart: false, drainerCapacity: 1024, enforceEvictionGate: false);
 
         engine.AddVhost(vhost);
 

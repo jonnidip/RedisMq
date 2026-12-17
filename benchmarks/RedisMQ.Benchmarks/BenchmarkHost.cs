@@ -75,7 +75,11 @@ internal sealed class BenchmarkHost : IAsyncDisposable
             drainerCapacity: options.DrainerCapacity,
             enforceEvictionGate: true,
             diagnostics: null,
-            drainerBatchSize: options.DrainerBatchSize);
+            drainerBatchSize: options.DrainerBatchSize,
+            capabilityOptions: new RedisCapabilityOptions
+            {
+                DurabilityPolicy = RedisDurabilityPolicy.Warn,
+            });
 
         var serverOptions = new BrokerServerOptions
         {

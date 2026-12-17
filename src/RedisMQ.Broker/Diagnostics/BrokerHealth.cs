@@ -30,6 +30,14 @@ public sealed record EngineHealth(
     /// <summary>When the last failure episode cleared or the last topology rebuild
     /// succeeded.</summary>
     public DateTimeOffset? LastRecoveryUtc { get; init; }
+
+    /// <summary>Lowercase detected Redis deployment profile (<c>standard</c>,
+    /// <c>managed</c>, <c>serverless</c> or <c>cluster</c>); null for memory-only.</summary>
+    public string? Profile { get; init; }
+
+    /// <summary>True when the detected profile is experimental (managed, serverless or
+    /// a recognized cloud provider); null when no profile was probed.</summary>
+    public bool? ProfileExperimental { get; init; }
 }
 
 /// <summary>A synchronous health snapshot for a host's liveness/readiness endpoint.

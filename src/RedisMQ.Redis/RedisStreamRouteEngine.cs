@@ -30,6 +30,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
     private readonly SemaphoreSlim? _drainerSlots;
     private readonly int _drainerBatchSize;
     private readonly CancellationTokenSource _stopCts = new();
+    private readonly RedisCapabilities? _capabilities;
 
     // Mirror health: written by the drainer and the protocol path, read under
     // _healthLock by GetEngineHealth.
@@ -59,11 +60,14 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
     /// unavailable); in that case all writes go to memory only and no drainer
     /// is started. When <paramref name="replayOnStart"/> is true, Redis topology
     /// and ready-queue streams are replayed into memory before the engine serves.
-    /// When <paramref name="enforceEvictionGate"/> is true and Redis is available,
-    /// the server's maxmemory-policy is checked at startup; eviction policies that
-    /// could discard durable data cause the constructor to throw.
+    /// The backend is probed for its deployment profile and capabilities. When
+    /// <paramref name="enforceEvictionGate"/> is true, the startup durability gate is
+    /// applied using <paramref name="capabilityOptions"/> (Refuse by default); unsafe
+    /// eviction, missing AOF, self-managed cluster non-AOF and probe failures either
+    /// throw or warn according to its <see cref="RedisCapabilityOptions.DurabilityPolicy"/>.
+    /// Passing <c>enforceEvictionGate: false</c> disables the gate entirely.
     /// </summary>
-    public RedisStreamRouteEngine(IDatabase? redis, IReadOnlyList<string> vhosts, bool replayOnStart = true, int drainerCapacity = 1024, bool enforceEvictionGate = true, BrokerDiagnostics? diagnostics = null, int drainerBatchSize = 256, RedisMirrorPolicy? mirrorPolicy = null)
+    public RedisStreamRouteEngine(IDatabase? redis, IReadOnlyList<string> vhosts, bool replayOnStart = true, int drainerCapacity = 1024, bool enforceEvictionGate = true, BrokerDiagnostics? diagnostics = null, int drainerBatchSize = 256, RedisMirrorPolicy? mirrorPolicy = null, RedisCapabilityOptions? capabilityOptions = null)
     {
         ArgumentNullException.ThrowIfNull(vhosts);
         if (vhosts.Count == 0)
@@ -96,9 +100,14 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
 
         try
         {
-            if (enforceEvictionGate && redis is not null)
+            if (redis is not null)
             {
-                CheckEvictionPolicy();
+                _capabilities = RedisCapabilityProbe.Probe(redis, capabilityOptions?.Profile);
+                LogDetectedProfile(_capabilities);
+                RedisDurabilityPolicy durabilityPolicy = !enforceEvictionGate
+                    ? RedisDurabilityPolicy.Off
+                    : capabilityOptions?.DurabilityPolicy ?? RedisDurabilityPolicy.Refuse;
+                RedisDurabilityGate.Enforce(_capabilities, durabilityPolicy, _diagnostics);
             }
 
             if (replayOnStart && redis is not null)
@@ -154,6 +163,10 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
         }
     }
 
+    /// <summary>The probed capabilities of the configured Redis backend; null when
+    /// the engine was created without a Redis database.</summary>
+    public RedisCapabilities? Capabilities => _capabilities;
+
     // ---------- IRouteEngine reads (delegate to memory, synchronous) ----------
 
     /// <summary>Test seam: the drainer's slot semaphore, exposed so a test can
@@ -196,6 +209,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
             lastRecovery = _lastRecoveryUtc;
         }
 
+        string? profile = _capabilities?.Profile.ToString().ToLowerInvariant();
         return new EngineHealth(
             "redis",
             _redis is not null,
@@ -210,7 +224,30 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
             MirrorState = GetMirrorState(),
             TopologyResyncPending = Volatile.Read(ref _topologyDirty) != 0,
             LastRecoveryUtc = lastRecovery,
+            Profile = profile,
+            ProfileExperimental = _capabilities?.Experimental,
         };
+    }
+
+    private void LogDetectedProfile(RedisCapabilities capabilities)
+    {
+        if (!_diagnostics.IsLogEnabled(BrokerLogLevel.Information))
+        {
+            return;
+        }
+
+        string profile = capabilities.Profile.ToString().ToLowerInvariant();
+        _diagnostics.WriteLog(
+            BrokerLogLevel.Information,
+            BrokerLogEvent.RedisProfileDetected,
+            $"redis capability profile detected: {profile}"
+                + (capabilities.Experimental ? " (experimental)" : string.Empty),
+            data:
+            [
+                new KeyValuePair<string, object?>("profile", profile),
+                new KeyValuePair<string, object?>("experimental", capabilities.Experimental),
+                new KeyValuePair<string, object?>("provider", capabilities.Provider ?? "unknown"),
+            ]);
     }
 
     /// <summary>Queue depth and consumer counts come from the inner memory store; both
@@ -1031,27 +1068,6 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
                 string queueKey = RedisKeys.QueueKey(vhost, queueName);
                 var queueResult = await _redis.ExecuteAsync("XRANGE", queueKey, "-", "+");
                 await ReplayQueueEntriesAsync(vhost, queueName, queueResult);
-            }
-        }
-    }
-
-    /// <summary>
-    /// Startup eviction-policy gate. Reads Redis CONFIG GET maxmemory-policy and
-    /// refuses to start if an eviction policy that could discard durable data is
-    /// in effect. noeviction is permitted.
-    /// </summary>
-    private void CheckEvictionPolicy()
-    {
-        ArgumentNullException.ThrowIfNull(_redis);
-        var result = _redis.Execute("CONFIG", "GET", "maxmemory-policy");
-        if (result.Length >= 2)
-        {
-            var policyValue = (string)result[1]!;
-            if (!string.Equals("noeviction", policyValue, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new BrokerConfigurationException(
-                    $"Redis maxmemory-policy '{policyValue}' may evict durable data; " +
-                    "set maxmemory-policy noeviction or disable the eviction gate.");
             }
         }
     }
