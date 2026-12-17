@@ -1,0 +1,183 @@
+# RedisMQ Handoff — Redis Capability Profiles (2026-12-17)
+
+## Current state
+
+- **Branch:** `main`, synced with `origin/main`.
+- **Code state:** `4d2d645` (`fix: harden Redis capability probe edge cases`).
+- **CI:** [run 49996075782](https://github.com/jonnidip/RedisMq/actions/runs/49996075782)
+  — all 8 jobs passed on the final run: `test`, `perf`, `pack`, `docker`, and all four
+  `conformance` clients (pika, node, java, go).
+- **Spec §5.5 Redis capability profiles are implemented** and considered complete for
+  self-managed Standard / Cluster. Managed and Serverless profiles are intentionally
+  **experimental** pending validation against real cloud-provider accounts.
+
+Commits added for this work:
+
+| Commit | Summary |
+|---|---|
+| `12f6524` | Probe capability profiles (`RedisCapabilityProfiles`, `RedisCapabilityProbe`) |
+| `2e2f7a5` | Profile-aware durability gate and engine health wiring |
+| `95dd13d` | Hosting binding for `Profile` and `DurabilityPolicy` |
+| `60e6c6f` | README/API/architecture/packaging/performance documentation |
+| `4d2d645` | Review fixes: probe/config edge cases, startup ordering, scripted-Redis tests |
+
+## What was implemented
+
+### Probe and classification
+
+- Startup probe in `RedisStreamRouteEngine` before replay and before the drainer task
+  starts. Uses endpoint host, `INFO server/memory/persistence/cluster`, `CLUSTER INFO`,
+  `CONFIG GET` (`maxmemory-policy`, `appendonly`, `appendfsync`), and `COMMAND INFO`
+  (`BLPOP`, `EVAL`, `XAUTOCLAIM`).
+- Provider hints: Upstash, ElastiCache, Memorystore, Azure Cache, Redis Cloud.
+- Precedence: explicit `RedisCapabilityOptions.Profile` override → Cluster → Serverless
+  (Upstash) → Managed (cloud provider or `CONFIG` restricted) → Standard.
+- Managed and Serverless (and any profile on a recognized cloud provider) are marked
+  experimental.
+- `ConfigAccessible` is `true` only when `CONFIG` succeeds, `false` on a server-side
+  refusal, and `null` when a connection failure makes it unknown. A connection failure
+  is recorded as a sanitized `ProbeError` and never treated as `CONFIG` restricted.
+- `RedisCapabilities` exposes version, cluster state, AOF facts, `AofAckWindow` (`0` for
+  `always`, `1s` for `everysec`, `null` otherwise), `ReclaimCommand` (`XAUTOCLAIM` only
+  when confirmed by version ≥ 6.2 or `COMMAND INFO`, otherwise `XCLAIM`),
+  `UsesBlockingCommands=false`, `UsesLua=false`, and `PersistenceGovernedByService`.
+
+### Durability gate and exposure
+
+- `RedisDurabilityGate.Evaluate` reports: `ProbeFailed`, `Eviction` (any non-
+  `noeviction` policy), `MissingAof` (Standard without AOF or `appendfsync no`), and
+  `ClusterNonAof` (non-service-governed Cluster without AOF). Service-governed includes
+  cloud-provider clusters and `CONFIG`-restricted clusters.
+- `RedisCapabilityOptions.DurabilityPolicy`: `Refuse` (default, throws
+  `BrokerConfigurationException` listing all issues and remediation), `Warn` (logs
+  `BrokerLogEvent.RedisDurabilityWarning` and starts), `Off` (silent). Legacy
+  `enforceEvictionGate: false` maps to `Off` and remains a full opt-out.
+- `RedisStreamRouteEngine.Capabilities` exposes the full probe record.
+  `EngineHealth.Profile` / `ProfileExperimental` expose the lowercase profile and flag
+  through `/v1/health`; both are null for memory-only engines or failed probes.
+- A successful probe logs `RedisProfileDetected` at Information; a failed probe emits no
+  detection log.
+- Hosting binds `RedisMQ:Redis:Profile` and `RedisMQ:Redis:DurabilityPolicy` and passes
+  them into the engine.
+
+### Tests and docs
+
+- `tests/RedisMQ.Redis.Tests/CapabilityProfileTests.cs`: 27 profile/gate/engine tests,
+  including deterministic probe fallbacks using `ScriptedRedis.cs` (`DispatchProxy`
+  fake `IDatabase` / `IConnectionMultiplexer`), so probe behavior is tested without a
+  live Redis.
+- Live-Redis engine tests opt out of the gate or use Managed override where they are
+  exercising unrelated behavior; CI's `redis:7` service runs them for real.
+- Benchmarks use `DurabilityPolicy = Warn` so the stock CI Redis (AOF disabled) does
+  not fail the perf host startup.
+- Docs updated: `README.md`, `docs/ARCHITECTURE.md`, `docs/API.md`,
+  `docs/PACKAGING.md`, `docs/DEVELOPMENT.md`, `docs/PERFORMANCE.md`,
+  `docs/CONFORMANCE.md`, `docs/index.md`, plus `docs/superpowers/specs/` and
+  `docs/superpowers/plans/2026-12-17-redis-capability-profiles*.md`.
+
+## Verification baseline
+
+Run from the repository root on Windows PowerShell:
+
+```powershell
+dotnet build RedisMQ.sln -c Release --nologo
+.\tests\RedisMQ.Broker.Tests\bin\Release\net10.0\RedisMQ.Broker.Tests.exe
+.\tests\RedisMQ.Conformance\bin\Release\net10.0\RedisMQ.Conformance.exe
+.\tests\RedisMQ.Redis.Tests\bin\Release\net10.0\RedisMQ.Redis.Tests.exe
+.\tests\RedisMQ.Hosting.Tests\bin\Release\net10.0\RedisMQ.Hosting.Tests.exe
+.\tests\RedisMQ.Management.Tests\bin\Release\net10.0\RedisMQ.Management.Tests.exe
+```
+
+Expected results as of `4d2d645`:
+
+| Suite | Result |
+|---|---|
+| Build (Release) | 0 warnings, 0 errors |
+| `RedisMQ.Broker.Tests` | 460 passed |
+| `RedisMQ.Conformance` | 22 passed |
+| `RedisMQ.Redis.Tests` | 121 passed (live Redis tests exit early without Redis on `127.0.0.1:6379`; CI runs them against `redis:7`) |
+| `RedisMQ.Hosting.Tests` | 16 passed |
+| `RedisMQ.Management.Tests` | 39 passed |
+
+Useful filtered run:
+
+```powershell
+.\tests\RedisMQ.Redis.Tests\bin\Release\net10.0\RedisMQ.Redis.Tests.exe -class RedisMQ.Redis.Tests.CapabilityProfileTests
+```
+
+## Next steps
+
+### 1. Validate Managed and Serverless profiles against real providers
+
+This is the only known product-validation gap. Do not mark them stable without real probe
+evidence.
+
+- Exercise a broker against:
+  - Upstash (Serverless)
+  - ElastiCache / ElastiCache Serverless (Managed / Cluster)
+  - Google Cloud Memorystore (Managed)
+  - Azure Cache for Redis / Azure Managed Redis (Managed)
+  - Redis Cloud (Managed / Cluster)
+- For each, capture:
+  - Actual `INFO server/memory/persistence/cluster`, `CLUSTER INFO`, `CONFIG GET`, and
+    `COMMAND INFO` behavior (especially `NOPERM` / restricted admin commands).
+  - Resulting `Capabilities.Profile`, `Experimental`, `ConfigAccessible`,
+    `PersistenceGovernedByService`, `AofAckWindow`, `ReclaimCommand`, and `ProbeError`.
+  - `RedisProfileDetected` log output, `/v1/health` profile fields, and gate behavior for
+    observable unsafe eviction vs. restricted `CONFIG`.
+- Add or adjust provider host suffix matching if real endpoints use additional domains
+  (current suffix list is in `RedisCapabilityClassifier.DetectProvider`).
+- Only after validation: update the experimental status in `README.md`, `docs/API.md`,
+  `docs/ARCHITECTURE.md`, `docs/PACKAGING.md`, and the design spec; add regression tests
+  for any provider-specific discovery.
+
+### 2. Monitor the shared-runner perf canary
+
+The first CI attempt for `4d2d645` failed the `throughput` canary at 2,941/s against the
+3,000/s threshold; the rerun passed. No hot-path code changed in this work (only startup
+probing and benchmark options), and `combined`, `large`, and failure counters were clean.
+
+- If this recurs, collect several `artifacts/perf.json` reports before changing anything.
+- The documented shared-runner ceiling is around 4,000/s with scheduling noise; consider
+  runner isolation or a measured threshold recalibration rather than touching the engine
+  speculatively.
+
+### 3. Follow-up capability work (when product scope requires it)
+
+- `ReclaimCommand` (`XAUTOCLAIM` vs `XCLAIM`) is currently capability metadata; the engine
+  does not yet use consumer groups / PEL reclaim. If reclaim is implemented, consume
+  `RedisCapabilities.ReclaimCommand` rather than hard-coding the command.
+- Probing happens once at engine construction. If Redis fails over or the deployment
+  changes shape at runtime, the engine does not re-probe; a restart is required to update
+  `Capabilities` / health profile. This is acceptable for the current spec but should be
+  revisited if dynamic topology changes become a requirement.
+- The plan file checkboxes were not updated after execution; update them if maintaining
+  the SDD plan as a tracking artifact.
+
+## Files a follow-up agent should read first
+
+- `src/RedisMQ.Redis/RedisCapabilityProfiles.cs`
+- `src/RedisMQ.Redis/RedisCapabilityProbe.cs`
+- `src/RedisMQ.Redis/RedisDurabilityGate.cs`
+- `src/RedisMQ.Redis/RedisStreamRouteEngine.cs`
+- `src/RedisMQ.Hosting/RedisEngineOptions.cs`
+- `src/RedisMQ.Hosting/RedisMqServiceCollectionExtensions.cs`
+- `src/RedisMQ.Broker/Diagnostics/BrokerHealth.cs`
+- `src/RedisMQ.Broker/Diagnostics/BrokerLog.cs`
+- `tests/RedisMQ.Redis.Tests/CapabilityProfileTests.cs`
+- `tests/RedisMQ.Redis.Tests/ScriptedRedis.cs`
+- `docs/superpowers/specs/2026-12-17-redis-capability-profiles-design.md`
+
+## Constraints to preserve
+
+- No new `PackageReference` in `src/RedisMQ.Broker`; `RedisMQ.Broker` must stay free of
+  StackExchange/Redis types.
+- `StackExchange.Redis` belongs only in `src/RedisMQ.Redis`.
+- `src/RedisMQ.Management` references only `RedisMQ.Broker` + BCL.
+- `enforceEvictionGate: false` must remain a complete durability-gate opt-out.
+- Keep `RedisMQ:Redis:Profile` / `DurabilityPolicy` binding behavior and existing config
+  defaults intact.
+- Locally, `dotnet test` can hit MTP runner quirks; direct test executables are the
+  reliable fallback. No Redis running at `127.0.0.1:6379` means live-Redis tests
+  self-skip; use a Redis container or rely on CI for full coverage.
+- Update documented test counts from actual runs whenever tests are added or removed.

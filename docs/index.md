@@ -9,6 +9,7 @@
 | [`API.md`](API.md) | API reference for `RedisMQ.Broker`, `RedisMQ.Redis` and `RedisMQ.Management` |
 | [`PERFORMANCE.md`](PERFORMANCE.md) | Benchmark scenarios, the v1 envelope gate, JSON report and measured baseline |
 | [`DEVELOPMENT.md`](DEVELOPMENT.md) | Build/test workflow, Redis reset, SDD task flow, conventions, remaining work |
+| [`HANDOFF.md`](HANDOFF.md) | Current Redis capability-profile handoff, verification baseline, and next steps |
 
 ## Repository layout
 
