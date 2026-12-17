@@ -84,9 +84,11 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
     private readonly BrokerServerOptions _options;
     private readonly CancellationTokenSource _stopCts = new();
     private readonly CancellationTokenSource _heartbeatCts = new();
+    private readonly CancellationTokenSource _handshakeCts = new();
     private ITimer? _timer;
     private ITimer? _consumerTimeoutTimer;
     private int _consumerTimeoutTick; // reentrancy guard for the timer callback
+    private readonly ConcurrentQueue<ChannelContext> _timedOutChannels = new(); // handed to the pump
     private HeartbeatWatchdog? _watchdog;
     private ConnectionState _state = ConnectionState.AwaitStartOk;
     private uint _frameMax; // the negotiated frame-max; starts at the broker's offer
@@ -175,12 +177,17 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
     /// </summary>
     public async Task RunAsync(CancellationToken cancellationToken = default)
     {
-        // All pipe operations observe the caller's cancellation, our stop, and the
-        // heartbeat silence kill, so any of the three ends the loop deterministically.
+        // All pipe operations observe the caller's cancellation, our stop, the
+        // heartbeat silence kill and the handshake deadline, so any of them ends the
+        // loop deterministically. The handshake source is disarmed once Serving.
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(
-            cancellationToken, _stopCts.Token, _heartbeatCts.Token);
+            cancellationToken, _stopCts.Token, _heartbeatCts.Token, _handshakeCts.Token);
         var ct = linked.Token;
         _runToken = ct;
+        if (_options.HandshakeTimeout > TimeSpan.Zero)
+        {
+            _handshakeCts.CancelAfter(_options.HandshakeTimeout);
+        }
         // Opened/active are counted here rather than at accept time so the public
         // constructor path (a host-built connection with a private runtime) is
         // symmetric with the server path: every run opens and closes exactly one.
@@ -190,30 +197,7 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
             new TagList { { "listener", _listenerKind } });
         try
         {
-            bool handshakeCompleted;
-            if (_options.HandshakeTimeout > TimeSpan.Zero)
-            {
-                // A peer that connects and then stalls before the protocol header holds
-                // a socket and a read buffer without ever authenticating. Drop it like a
-                // heartbeat-silent connection: close the transport, send no close frame.
-                using var handshake = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                handshake.CancelAfter(_options.HandshakeTimeout);
-                try
-                {
-                    handshakeCompleted = await RunHandshakeAsync(handshake.Token);
-                }
-                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-                {
-                    _closeReason = "handshake";
-                    handshakeCompleted = false;
-                }
-            }
-            else
-            {
-                handshakeCompleted = await RunHandshakeAsync(ct);
-            }
-
-            if (handshakeCompleted)
+            if (await RunHandshakeAsync(ct))
             {
                 StartConsumerTimeoutMonitor();
                 await RunFrameLoopAsync(ct);
@@ -230,6 +214,14 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
         {
             // Heartbeat silence: RabbitMQ closes the socket without a close frame.
             _closeReason = "heartbeat";
+        }
+        catch (OperationCanceledException) when (_handshakeCts.IsCancellationRequested
+            && !cancellationToken.IsCancellationRequested)
+        {
+            // A peer that stalls anywhere before connection.open-ok (protocol header,
+            // start-ok, tune-ok or open) holds a socket and a read buffer without ever
+            // authenticating. Drop it like a heartbeat-silent connection: no close frame.
+            _closeReason = "handshake";
         }
         catch (OperationCanceledException)
         {
@@ -310,6 +302,7 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
         _disposed = true;
         _timer?.Dispose();
         _consumerTimeoutTimer?.Dispose();
+        _handshakeCts.CancelAfter(Timeout.InfiniteTimeSpan);
         _stopCts.Cancel();
         _heartbeatCts.Cancel();
 
@@ -417,7 +410,21 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
     {
         while (true)
         {
+            // Timeout closes run on the pump between reads: every channel state
+            // transition stays single-threaded with the frame dispatch.
+            await ProcessTimedOutChannelsAsync(ct);
+
             ReadResult read = await _transport.Reader.ReadAsync(ct);
+            if (read.IsCanceled)
+            {
+                if (read.IsCompleted)
+                {
+                    return;
+                }
+
+                continue; // woken by the timeout monitor; data already buffered stays in the pipe
+            }
+
             var buffer = read.Buffer;
             if (buffer.IsEmpty && read.IsCompleted)
             {
@@ -1257,6 +1264,7 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
         }, "connection.open-ok"), 0, ct);
         _vhost = vhost; // channel dispatch binds declarations to the connection's vhost
         _state = ConnectionState.Serving;
+        _handshakeCts.CancelAfter(Timeout.InfiniteTimeSpan); // authenticated: disarm the deadline
         _diagnostics.Count(_diagnostics.ConnectionsAuthenticated, new TagList());
         StartConfirmLoop(); // the one ordered confirm pipeline for this connection
         return true;
@@ -1420,11 +1428,10 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
         _consumerTimeoutTimer = new Timer(_ => CheckConsumerTimeouts(), null, period, period);
     }
 
-    /// <summary>One monitor tick: claim each channel whose oldest unacked delivery has
-    /// aged past the timeout, then mourn it, sweep its consumers (requeueing everything
-    /// unacked) and send RabbitMQ's 406 channel close. The connection keeps serving —
-    /// only the offending channel dies, and the client's close-ok retires it through the
-    /// normal path. Reentrancy-guarded because the close is written off the pump.</summary>
+    /// <summary>One monitor tick: probe each channel for an unacknowledged delivery
+    /// that has aged past the timeout, hand it to the pump and wake a blocked read.
+    /// The tick touches no channel state — the pump owns the close (and the lock-guarded
+    /// claim before it). Reentrancy-guarded because the probe is off the pump.</summary>
     private void CheckConsumerTimeouts()
     {
         if (_disposed || Interlocked.Exchange(ref _consumerTimeoutTick, 1) == 1)
@@ -1434,30 +1441,19 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
 
         try
         {
+            bool woke = false;
             foreach (KeyValuePair<ushort, ChannelContext> entry in _channels)
             {
-                ChannelContext channel = entry.Value;
-                if (!channel.TryClaimConsumerTimeout(_options.ConsumerTimeout, out TimeSpan age))
+                if (entry.Value.HasExpiredUnacked(_options.ConsumerTimeout))
                 {
-                    continue;
+                    _timedOutChannels.Enqueue(entry.Value);
+                    woke = true;
                 }
+            }
 
-                channel.Mourn();
-                channel.TearDownActiveConsumers();
-                if (_diagnostics.IsLogEnabled(BrokerLogLevel.Warning))
-                {
-                    _diagnostics.WriteLog(
-                        BrokerLogLevel.Warning,
-                        BrokerLogEvent.ChannelClosed,
-                        "channel closed: delivery acknowledgement timed out",
-                        data:
-                        [
-                            new KeyValuePair<string, object?>("channel", entry.Key),
-                            new KeyValuePair<string, object?>("age_ms", (long)age.TotalMilliseconds),
-                        ]);
-                }
-
-                _ = CloseTimedOutChannelAsync(entry.Key);
+            if (woke)
+            {
+                _transport.Reader.CancelPendingRead();
             }
         }
         finally
@@ -1466,23 +1462,49 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
         }
     }
 
-    private async Task CloseTimedOutChannelAsync(ushort channel)
+    /// <summary>Pump-side handler for claimed channels. The claim re-checks the ledger
+    /// under <c>_deliveryLock</c> (an ack that got there first keeps the channel open);
+    /// retirement and reopening happen on this same thread, so a claimed channel can
+    /// never be stale by the time its 406 goes out. The connection keeps serving: only
+    /// the offending channel dies, and the client's close-ok retires it as usual.</summary>
+    private async Task ProcessTimedOutChannelsAsync(CancellationToken ct)
     {
-        try
+        while (_timedOutChannels.TryDequeue(out ChannelContext? channel))
         {
+            if (!channel.TryClaimConsumerTimeout(_options.ConsumerTimeout, out TimeSpan age))
+            {
+                continue; // acked, already closing, or retired before the pump got here
+            }
+
+            if (!_channels.TryGetValue(channel.ChannelNumber, out ChannelContext? current)
+                || !ReferenceEquals(current, channel))
+            {
+                continue;
+            }
+
+            channel.Mourn();
+            channel.TearDownActiveConsumers();
+            if (_diagnostics.IsLogEnabled(BrokerLogLevel.Warning))
+            {
+                _diagnostics.WriteLog(
+                    BrokerLogLevel.Warning,
+                    BrokerLogEvent.ChannelClosed,
+                    "channel closed: delivery acknowledgement timed out",
+                    data:
+                    [
+                        new KeyValuePair<string, object?>("channel", channel.ChannelNumber),
+                        new KeyValuePair<string, object?>("age_ms", (long)age.TotalMilliseconds),
+                    ]);
+            }
+
             await SendChannelCloseAsync(
-                channel,
+                channel.ChannelNumber,
                 AmqpConstants.PreconditionFailed,
-                $"PRECONDITION_FAILED - delivery acknowledgement on channel {channel} timed out. "
+                $"PRECONDITION_FAILED - delivery acknowledgement on channel {channel.ChannelNumber} timed out. "
                 + $"Timeout value used: {(long)_options.ConsumerTimeout.TotalMilliseconds} ms",
                 0,
                 0,
-                _runToken);
-        }
-        catch (Exception ex) when (ex is OperationCanceledException or IOException
-            or ObjectDisposedException or InvalidOperationException)
-        {
-            // The connection died while the close was being reported: nothing to say.
+                ct);
         }
     }
 

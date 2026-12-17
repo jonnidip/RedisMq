@@ -172,9 +172,10 @@ without adding a wire surface or a package dependency:
    verify the credential; send `connection.tune`; expect `connection.tune-ok`; expect
    `connection.open`; check the vhost against the user's permissions; send
    `connection.open-ok`. State: `AwaitStartOk` → `AwaitTuneOk` → `AwaitOpen` →
-   `Serving`. The whole sequence is bounded by `BrokerServerOptions.HandshakeTimeout`
-   (default 10 s): a peer that stalls before `connection.open-ok` is dropped like a
-   heartbeat-silent one, with no AMQP close frame.
+   `Serving`. The whole sequence — protocol header through `connection.open-ok` — is
+   bounded by `BrokerServerOptions.HandshakeTimeout` (default 10 s): a peer that stalls
+   at any step is dropped like a heartbeat-silent one, with no AMQP close frame. The
+   deadline is disarmed when the connection enters `Serving`.
 2. **Frame loop** — `ReadAsync` → `FrameDecoder.ReadFrames` → dispatch each frame →
    reset watchdog on every frame → repeat until transport completes, watchdog kills,
    or the FSM stops.
@@ -230,10 +231,13 @@ States: `Starting` → `Running` → `Mourning`.
 
 A consumer that holds an unacknowledged delivery past
 `BrokerServerOptions.ConsumerTimeout` (default 30 minutes) is closed by a per-connection
-monitor: the channel is mourned, its consumers sweep (releasing the delivery back to its
-queue with `redelivered=true`), and a 406 `precondition-failed` `channel.close` is
-written — class-id and method-id 0, the connection untouched. The client's `close-ok`
-retires the number through the normal path. `0` disables the check.
+monitor. The timer only probes and wakes the frame pump (channel state transitions stay
+single-threaded with dispatch); the pump claims the timeout under `_deliveryLock` (an ack
+that won the lock keeps the channel open), mourns the channel, sweeps its consumers
+(releasing the delivery back to its queue with `redelivered=true`), and writes a 406
+`precondition-failed` `channel.close` — class-id and method-id 0, the connection
+untouched. The client's `close-ok` retires the number through the normal path. `0`
+disables the check.
 
 `channel.flow(active=false)` sets the channel's flow state to paused and replies
 `channel.flow-ok(active=false)`. No new deliveries are admitted while paused; the

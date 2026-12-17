@@ -12,7 +12,7 @@ and the optional `RedisMQ.Management` HTTP surface (BCL only).
 | `RedisMQ.Broker.Memory` | `InMemoryEngine`, `InMemoryQueue`, `InMemoryMessage`, `ExchangeInfo`, `QueueInfo`, `IRouteEngine`, `IVhostLifecycle`, `IQueueConsumer`, `ConsumeRegisterOutcome`, `GetClaimOutcome`, `EnqueueReceipt`, `EngineDelta`, `QueuedMessage`, `QueuedMessageRef` |
 | `RedisMQ.Broker.Codec` | `ByteReader`, `ByteWriter`, `FieldTable`, `FieldValue`, `AmqpFrame`, `FrameDecoder`, `FrameWriter`, `ContentHeaderCodec`, `ContentProperties`, `ContentHeader`, `MethodCodec`, `AmqpMethod`, `AmqpDecodeException`, `AmqpEncodeException`, `AmqpProtocolException` |
 | `RedisMQ.Broker.Protocol` | `MethodRegistry`, `MethodSchema`, `AmqpField`, `ContentProperty`, `AmqpConstants`, `WireType`, `Direction` |
-| `RedisMQ.Broker.Transport` | `TransportSide`, `TransportPair`, `IListenerTransport`, `SocketListener`, `TlsSocketListener`, `BrokerCertificate`, `BrokerListeners` |
+| `RedisMQ.Broker.Transport` | `TransportSide`, `TransportPair`, `IListenerTransport`, `SocketListener`, `TlsSocketListener`, `BrokerSocketOptions`, `BrokerCertificate`, `BrokerListeners` |
 | `RedisMQ.Broker.Diagnostics` | `BrokerDiagnostics`, `IBrokerLogSink`, `NullBrokerLogSink`, `BrokerLogLevel`, `BrokerLogEvent`, `BrokerLogEntry`, `BrokerHealth`, `EngineHealth`, `QueueSnapshot`, `IEngineDiagnostics` |
 | `RedisMQ.Redis` | `RedisStreamRouteEngine`, `RedisKeys`, `WriteCommand`, `WriteCommandKind`, `StreamCodec` |
 | `RedisMQ.Hosting` | `AddRedisMQBroker`, `AddRedisMQManagement`, `RedisMqOptions`, `RedisEngineOptions`, `BrokerServerHostedService`, `BrokerManagementHostedService`, `LoggerBrokerLogSink` |
@@ -222,6 +222,20 @@ public interface IVhostLifecycle
   topology stream.
 - Runtime changes govern new connections. A connection already authenticated keeps
   the principal it captured.
+
+### `BrokerSocketOptions`
+
+```csharp
+public sealed class BrokerSocketOptions
+{
+    public int Backlog { get; set; } = 128;   // pending connects; must be >= 1
+    public bool NoDelay { get; set; } = true; // Nagle off on accepted sockets
+    public bool KeepAlive { get; set; }       // SO_KEEPALIVE on accepted sockets
+}
+```
+
+Reached through `BrokerServerOptions.Socket`. Both listeners apply `NoDelay` and
+`KeepAlive` to every accepted socket and pass `Backlog` to `Socket.Listen`.
 
 ### `BrokerTlsOptions`
 

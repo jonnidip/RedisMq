@@ -69,7 +69,7 @@ Expected results:
 
 | Suite | Total | Failed | Warnings |
 |-------|-------|--------|----------|
-| `RedisMQ.Broker.Tests` | 458 | 0 | 0 |
+| `RedisMQ.Broker.Tests` | 460 | 0 | 0 |
 | `RedisMQ.Conformance` | 22 | 0 | 0 |
 | `RedisMQ.Redis.Tests` | 94 | 0 | 0 |
 | `RedisMQ.Hosting.Tests` | 15 | 0 | 0 |
@@ -491,7 +491,7 @@ metric catalog, event ids and tracing rules.
 |-------|-----------|----------------|
 | **Codec** | `RedisMQ.Broker.Codec` | BE primitives, field tables, frames, content headers, method codecs |
 | **Protocol** | `RedisMQ.Broker.Protocol` | Method registry, content properties, wire types, error codes |
-| **Transport** | `RedisMQ.Broker.Transport` | `TransportSide`/`TransportPair`, `SocketListener`, `TlsSocketListener`, `BrokerListeners`, `BrokerCertificate` |
+| **Transport** | `RedisMQ.Broker.Transport` | `TransportSide`/`TransportPair`, `SocketListener`, `TlsSocketListener`, `BrokerSocketOptions`, `BrokerListeners`, `BrokerCertificate` |
 | **Server** | `RedisMQ.Broker.Server` | `AmqpBrokerServer`, `WireConnection`, `ChannelContext`, `PendingConfirm`, heartbeat, options, permissions, TLS options |
 | **Management** | `RedisMQ.Management` | Optional API-key-protected HTTP JSON over the account store and health snapshot (BCL `HttpListener`, no web dependency) |
 | **Memory** | `RedisMQ.Broker.Memory` | `InMemoryEngine`, queues/messages, `IRouteEngine`, receipts and deltas |
@@ -585,7 +585,7 @@ the MTP client/server handshake - useful for fast, filtered runs or for isolatin
 runner problem. Build first (`dotnet build RedisMQ.sln`), then:
 
 ```bash
-# Unit tests (458 expected)
+# Unit tests (460 expected)
 dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dll
 
 # Conformance suite (22 expected)
@@ -840,6 +840,20 @@ public sealed class BrokerTlsOptions
 `BrokerListeners.Create(options)` returns the plaintext listener (when `Port >= 0`)
 and the TLS listener (when `Tls.Enabled`); the caller disposes them. The TLS listener
 reloads changed certificate files on its own; `ReloadCertificate()` forces it.
+
+### Socket options
+
+```csharp
+public sealed class BrokerSocketOptions
+{
+    public int Backlog { get; set; } = 128;   // pending connects; must be >= 1
+    public bool NoDelay { get; set; } = true; // Nagle off on accepted sockets
+    public bool KeepAlive { get; set; }       // SO_KEEPALIVE; AMQP heartbeats usually suffice
+}
+```
+
+Set them through `BrokerServerOptions.Socket`. Both listeners apply `NoDelay` and
+`KeepAlive` to every accepted socket and pass `Backlog` to `Socket.Listen`.
 
 ### Engines
 

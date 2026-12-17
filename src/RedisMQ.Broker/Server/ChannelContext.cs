@@ -180,7 +180,7 @@ public sealed class ChannelContext
     // _deliveryLock (the ladder: it is always INSIDE the engine's gate on the pump
     // claim path, and the handler paths release it before they touch the engine).
     private readonly object _deliveryLock = new();
-    private int _consumerTimeoutClaimed; // 1 = the 406 close was claimed (once per channel)
+    private bool _consumerTimeoutClaimed; // set under _deliveryLock: the 406 close was claimed once
     private readonly Dictionary<long, Unacked> _unacked = []; // delivery-tag → unsettled entry
     private long _nextDeliveryTag; // 0 = none assigned yet: tags ascend 1, 2, 3 per channel
     private long _outstandingBytes; // Σ unacked body lengths for the bytes gate
@@ -261,17 +261,19 @@ public sealed class ChannelContext
     /// being) sent: traffic is discarded, close re-answered, close-ok retires.</summary>
     internal void Mourn() => _state = ChannelState.Mourning;
 
+    internal ushort ChannelNumber => _channel;
+
     /// <summary>Claims the acknowledgement-timeout close for this channel, at most once.
     /// True when the oldest unacknowledged delivery has been held longer than
     /// <paramref name="timeout"/>; <paramref name="age"/> then reports how long. The
-    /// ledger check runs under <c>_deliveryLock</c> so it cannot race a concurrent
-    /// settle (an ack that won the lock keeps the channel open).</summary>
+    /// ledger check and the claim share <c>_deliveryLock</c>, so an ack that won the
+    /// lock leaves the channel open and a claim can never fire twice.</summary>
     internal bool TryClaimConsumerTimeout(TimeSpan timeout, out TimeSpan age)
     {
         age = TimeSpan.Zero;
         lock (_deliveryLock)
         {
-            if (!IsOpen || _consumersTornDown || _unacked.Count == 0)
+            if (!IsOpen || _consumersTornDown || _consumerTimeoutClaimed || _unacked.Count == 0)
             {
                 return false;
             }
@@ -287,9 +289,32 @@ public sealed class ChannelContext
             {
                 return false;
             }
-        }
 
-        return Interlocked.CompareExchange(ref _consumerTimeoutClaimed, 1, 0) == 0;
+            _consumerTimeoutClaimed = true;
+            return true;
+        }
+    }
+
+    /// <summary>Cheap outside-the-pump probe for the timeout monitor: true while the
+    /// channel could be closed for an aged unacknowledged delivery. The pump re-runs
+    /// the claim under the lock before acting, so a stale true is harmless.</summary>
+    internal bool HasExpiredUnacked(TimeSpan timeout)
+    {
+        lock (_deliveryLock)
+        {
+            if (!IsOpen || _consumersTornDown || _consumerTimeoutClaimed || _unacked.Count == 0)
+            {
+                return false;
+            }
+
+            long oldest = long.MaxValue;
+            foreach (Unacked entry in _unacked.Values)
+            {
+                oldest = Math.Min(oldest, entry.DeliveredAt);
+            }
+
+            return Stopwatch.GetElapsedTime(oldest) >= timeout;
+        }
     }
 
     /// <summary>Records the channel's end exactly once. Only a channel that actually

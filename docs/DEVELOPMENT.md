@@ -75,7 +75,7 @@ those are not analyzer warnings and do not count.)
 
 | Suite | Project | Expected |
 |-------|---------|----------|
-| Codec/FSM/engine/server unit tests | `RedisMQ.Broker.Tests` | 458 passed |
+| Codec/FSM/engine/server unit tests | `RedisMQ.Broker.Tests` | 460 passed |
 | Real-client conformance | `RedisMQ.Conformance` | 22 passed |
 | Redis mirror/replay | `RedisMQ.Redis.Tests` | 94 passed (or skipped without Redis) |
 | Hosting/configuration | `RedisMQ.Hosting.Tests` | 15 passed |

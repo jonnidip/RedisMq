@@ -284,7 +284,8 @@ public sealed class AmqpBrokerServer
                 return; // listener closed: no more connections
             }
 
-            if (_connectionSlots is { } slots && !slots.Wait(0))
+            SemaphoreSlim? slots = _connectionSlots;
+            if (slots is not null && !slots.Wait(0))
             {
                 // Over the cap: close the freshly accepted socket without an AMQP
                 // handshake (RabbitMQ's refusal shape). The permit is only taken by a
@@ -303,7 +304,7 @@ public sealed class AmqpBrokerServer
                 continue;
             }
 
-            TrackConnection(side, listenerKind, ct);
+            TrackConnection(side, listenerKind, ct, slots);
         }
     }
 
@@ -358,9 +359,10 @@ public sealed class AmqpBrokerServer
     /// stopping token flows into the connection, so a server with live (even idle,
     /// heartbeat-0) connections can stop promptly: the run ends without a close frame
     /// and the transport completes (RabbitMQ-parity wire kill; the client sees EOF).</summary>
-    private void TrackConnection(TransportSide side, string listenerKind, CancellationToken ct)
+    private void TrackConnection(
+        TransportSide side, string listenerKind, CancellationToken ct, SemaphoreSlim? acquiredSlot)
     {
-        Task task = RunConnectionAsync(side, listenerKind, ct);
+        Task task = RunConnectionAsync(side, listenerKind, ct, acquiredSlot);
         bool added;
         lock (_gate)
         {
@@ -390,7 +392,8 @@ public sealed class AmqpBrokerServer
     private async Task RunConnectionAsync(
         TransportSide side,
         string listenerKind,
-        CancellationToken ct)
+        CancellationToken ct,
+        SemaphoreSlim? acquiredSlot)
     {
         try
         {
@@ -411,7 +414,10 @@ public sealed class AmqpBrokerServer
         }
         finally
         {
-            _connectionSlots?.Release();
+            // Release the semaphore this connection took its permit from, not whatever
+            // generation the field points at now (an untracked stop/start race can
+            // replace it before this task finishes).
+            acquiredSlot?.Release();
             await CloseQuietlyAsync(side);
         }
     }

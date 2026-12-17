@@ -645,6 +645,45 @@ public sealed class ConnectionFsmTests
     }
 
     [Fact]
+    public async Task A_client_that_stalls_after_the_protocol_header_is_closed_by_the_handshake_timeout()
+    {
+        BrokerServerOptions options = NewOptions();
+        options.HandshakeTimeout = TimeSpan.FromMilliseconds(100);
+        (AmqpBrokerServer server, WireClient client) = SpawnServer(options);
+        try
+        {
+            await SendHeaderAsync(client);
+            Assert.True(
+                await client.WaitForEofAsync(TimeSpan.FromSeconds(3)),
+                "the handshake deadline must cover start-ok through open-ok, not just the header");
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task The_handshake_timeout_is_disarmed_once_the_connection_serves()
+    {
+        BrokerServerOptions options = NewOptions();
+        options.HandshakeTimeout = TimeSpan.FromMilliseconds(200);
+        (AmqpBrokerServer server, WireClient client) = SpawnServer(options);
+        try
+        {
+            await HandshakeAsync(client, heartbeatTuneOk: 60);
+            _ = await client.ReadMethodAsync(10, 41); // connection.open-ok: now Serving
+            Assert.False(
+                await client.WaitForEofAsync(TimeSpan.FromMilliseconds(500)),
+                "an authenticated connection must outlive the handshake deadline");
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
     public async Task A_client_that_completes_the_handshake_before_the_timeout_is_not_closed()
     {
         BrokerServerOptions options = NewOptions();
