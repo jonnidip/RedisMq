@@ -20,8 +20,8 @@ src/RedisMQ.Hosting/         # IConfiguration binding, DI and hosted lifecycle
 src/RedisMQ.Management/      # optional API-key-protected HTTP JSON management API
 tests/RedisMQ.Broker.Tests/  # codec/FSM/engine/server/permission/TLS tests (460)
 tests/RedisMQ.Conformance/   # RabbitMQ.Client 7.x conformance over sockets (22)
-tests/RedisMQ.Redis.Tests/   # Redis mirror/replay/dedupe tests (94)
-tests/RedisMQ.Hosting.Tests/ # configuration binding, DI lifecycle, Dockerfile sync (15)
+tests/RedisMQ.Redis.Tests/   # Redis mirror/replay/profile/dedupe tests (113)
+tests/RedisMQ.Hosting.Tests/ # configuration binding, DI lifecycle, Dockerfile sync (16)
 tests/RedisMQ.Management.Tests/ # options + real loopback HTTP endpoints (39)
 benchmarks/RedisMQ.Benchmarks/ # real-client performance gate and JSON report
 .github/workflows/ci.yml     # ubuntu-latest, dotnet 10.0.x
@@ -33,8 +33,8 @@ benchmarks/RedisMQ.Benchmarks/ # real-client performance gate and JSON report
 |-------|-------|--------|----------|--------|
 | `RedisMQ.Broker.Tests` | 460 | 0 | 0 | `dotnet test` |
 | `RedisMQ.Conformance` | 22 | 0 | 0 | `dotnet test` |
-| `RedisMQ.Redis.Tests` | 94 | 0 | 0 | `dotnet test` (Redis required) |
-| `RedisMQ.Hosting.Tests` | 15 | 0 | 0 | `dotnet test` |
+| `RedisMQ.Redis.Tests` | 113 | 0 | 0 | `dotnet test` (Redis required) |
+| `RedisMQ.Hosting.Tests` | 16 | 0 | 0 | `dotnet test` |
 | `RedisMQ.Management.Tests` | 39 | 0 | 0 | `dotnet test` |
 | `dotnet build RedisMQ.sln` | — | — | 0 | — |
 
@@ -73,7 +73,11 @@ benchmarks/RedisMQ.Benchmarks/ # real-client performance gate and JSON report
 
 - Connection/channel tuning has landed: handshake deadline, connection cap, socket
   options, configurable message-size and consumer-acknowledgement limits.
-- The Redis engine capability profiles (spec §5.5) still need their own design.
+- Redis capability profiles (spec §5.5) have landed: startup probing classifies
+  Standard/Managed/Serverless/Cluster, capabilities surface through engine health and
+  logs, and the profile-aware durability gate enforces eviction and AOF rules.
+  Managed and Serverless remain **experimental** pending validation against real
+  cloud-provider accounts.
 - Performance: the pipelined Redis mirror and the v1 envelope gate have landed; see
   [`PERFORMANCE.md`](PERFORMANCE.md).
 
@@ -93,4 +97,6 @@ Design and plan documents are committed under `docs/superpowers/specs/` and
 
 - `2026-11-02-redismq-m4-v1-completeness-design.md`
 - `2026-11-02-redismq-m4-v1-completeness.md`
+- `2026-12-17-redis-capability-profiles-design.md`
+- `2026-12-17-redis-capability-profiles.md`
 - plus the M0–M3 design/plan pairs.

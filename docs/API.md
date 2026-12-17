@@ -14,7 +14,7 @@ and the optional `RedisMQ.Management` HTTP surface (BCL only).
 | `RedisMQ.Broker.Protocol` | `MethodRegistry`, `MethodSchema`, `AmqpField`, `ContentProperty`, `AmqpConstants`, `WireType`, `Direction` |
 | `RedisMQ.Broker.Transport` | `TransportSide`, `TransportPair`, `IListenerTransport`, `SocketListener`, `TlsSocketListener`, `BrokerSocketOptions`, `BrokerCertificate`, `BrokerListeners` |
 | `RedisMQ.Broker.Diagnostics` | `BrokerDiagnostics`, `IBrokerLogSink`, `NullBrokerLogSink`, `BrokerLogLevel`, `BrokerLogEvent`, `BrokerLogEntry`, `BrokerHealth`, `EngineHealth`, `QueueSnapshot`, `IEngineDiagnostics` |
-| `RedisMQ.Redis` | `RedisStreamRouteEngine`, `RedisKeys`, `WriteCommand`, `WriteCommandKind`, `StreamCodec` |
+| `RedisMQ.Redis` | `RedisStreamRouteEngine`, `RedisKeys`, `RedisMirrorPolicy`, `RedisFailurePolicy`, `WriteCommand`, `WriteCommandKind`, `StreamCodec`, `RedisCapabilityProbe`, `RedisCapabilities`, `RedisCapabilityOptions`, `RedisDeploymentProfile`, `RedisDurabilityGate`, `RedisDurabilityPolicy`, `RedisDurabilityIssue`, `RedisDurabilityIssueKind` |
 | `RedisMQ.Hosting` | `AddRedisMQBroker`, `AddRedisMQManagement`, `RedisMqOptions`, `RedisEngineOptions`, `BrokerServerHostedService`, `BrokerManagementHostedService`, `LoggerBrokerLogSink` |
 | `RedisMQ.Management` | `BrokerManagementOptions`, `BrokerManagementServer` |
 
@@ -307,8 +307,9 @@ Certificate **contents** reload without a restart:
 
 Thrown when the broker cannot safely start: invalid accounts, malformed hashes,
 invalid permission regexes, unreadable/missing certificate material, a PEM without a
-key, or (from `RedisStreamRouteEngine`) a Redis eviction policy that could discard
-durable data.
+key, or (from `RedisStreamRouteEngine`) an unsafe Redis durability configuration:
+probe failure, a non-`noeviction` eviction policy, missing AOF in Standard profile, or
+a self-managed cluster without AOF.
 
 ### `WireConnection`
 
@@ -801,19 +802,28 @@ public sealed class RedisStreamRouteEngine : IRouteEngine, IEngineDiagnostics, I
         bool enforceEvictionGate = true,
         BrokerDiagnostics? diagnostics = null,
         int drainerBatchSize = 256,
-        RedisMirrorPolicy? mirrorPolicy = null);
+        RedisMirrorPolicy? mirrorPolicy = null,
+        RedisCapabilityOptions? capabilityOptions = null);
+
+    public RedisCapabilities? Capabilities { get; }
 
     public ValueTask DisposeAsync();
 }
 ```
 
-- `redis == null` → memory-only; no drainer starts and every write stays local.
+- `redis == null` → memory-only; no drainer starts, every write stays local, and
+  `Capabilities` is null.
 - `replayOnStart` rebuilds topology and ready queues from Redis before serving.
 - `drainerCapacity` bounds the write-behind queue; a full queue means
   `Enqueue` refuses the publish **before** touching memory.
 - `drainerBatchSize` bounds one pipelined drainer batch (clamped to capacity).
-- `enforceEvictionGate` reads `CONFIG GET maxmemory-policy` and throws
-  `BrokerConfigurationException` unless it is `noeviction`.
+- `enforceEvictionGate: true` (default) applies the profile-aware startup durability
+  gate using `capabilityOptions`; `false` disables the gate entirely. Unsafe
+  eviction, missing AOF in Standard, self-managed cluster non-AOF and probe failures
+  are refused by default and throw `BrokerConfigurationException`.
+- `capabilityOptions` carries an optional explicit `Profile` override and the
+  `DurabilityPolicy` (`Refuse` default, `Warn` logs `RedisDurabilityWarning`, `Off`
+  skips the gate). See [Capability profiles](#capability-profiles).
 - `mirrorPolicy` sets publish admission (`FailFast` by default), bounded transient
   retries and automatic topology recovery. See `RedisMirrorPolicy` below.
 - One background drainer serializes every Redis write. `Enqueue` returns a receipt
@@ -823,6 +833,84 @@ public sealed class RedisStreamRouteEngine : IRouteEngine, IEngineDiagnostics, I
   old id's map entry.
 - Replay collapses crash-window duplicates by envelope id (higher delivery count wins;
   tie → later stream id) and `XDEL`s the stale copies.
+
+### Capability profiles
+
+```csharp
+public enum RedisDeploymentProfile { Standard, Managed, Serverless, Cluster }
+
+public enum RedisDurabilityPolicy { Refuse, Warn, Off }
+
+public enum RedisDurabilityIssueKind
+{
+    ProbeFailed,
+    Eviction,
+    MissingAof,
+    ClusterNonAof,
+}
+
+public sealed record RedisDurabilityIssue(RedisDurabilityIssueKind Kind, string Detail);
+
+public sealed record RedisCapabilityOptions
+{
+    public RedisDeploymentProfile? Profile { get; init; }
+    public RedisDurabilityPolicy DurabilityPolicy { get; init; } = RedisDurabilityPolicy.Refuse;
+}
+
+public sealed record RedisCapabilities
+{
+    public RedisDeploymentProfile Profile { get; init; }
+    public bool Experimental { get; init; }
+    public string? Provider { get; init; }
+    public string? RedisVersion { get; init; }
+    public bool? VersionAtLeast7 { get; init; }
+    public bool? ClusterEnabled { get; init; }
+    public string? ClusterState { get; init; }
+    public bool? ConfigAccessible { get; init; }
+    public string? MaxMemoryPolicy { get; init; }
+    public bool? AofEnabled { get; init; }
+    public string? AofFsync { get; init; }
+    public TimeSpan? AofAckWindow { get; init; }
+    public bool? BlockingCommandsSupported { get; init; }
+    public bool? LuaSupported { get; init; }
+    public bool? AutoClaimSupported { get; init; }
+    public string? ProbeError { get; init; }
+    public string ReclaimCommand { get; }          // XAUTOCLAIM only when confirmed, else XCLAIM
+    public bool UsesBlockingCommands { get; }     // always false
+    public bool UsesLua { get; }                  // always false
+    public bool PersistenceGovernedByService { get; }
+}
+
+public static class RedisCapabilityProbe
+{
+    public static RedisCapabilities Probe(
+        IDatabase redis,
+        RedisDeploymentProfile? profileOverride = null);
+}
+
+public static class RedisDurabilityGate
+{
+    public static IReadOnlyList<RedisDurabilityIssue> Evaluate(RedisCapabilities capabilities);
+}
+```
+
+`RedisCapabilityProbe.Probe` reads endpoint host, `INFO` server/persistence/memory,
+`CLUSTER INFO`, `CONFIG GET` (`maxmemory-policy`, `appendonly`, `appendfsync`) and
+`COMMAND INFO` (`BLPOP`, `EVAL`, `XAUTOCLAIM`). Each step tolerates server errors;
+connection failures become a sanitized `ProbeError`. Profile precedence is explicit
+override, Cluster, Serverless (Upstash), Managed (cloud provider or restricted
+`CONFIG`), Standard. Managed/Serverless and cloud-provider deployments are
+experimental. `RedisDurabilityGate.Evaluate` reports `ProbeFailed`, `Eviction`
+(non-`noeviction`), `MissingAof` (Standard without AOF or `appendfsync no`), and
+`ClusterNonAof` (self-managed cluster without AOF); `Enforce` applies
+`Refuse`/`Warn`/`Off`.
+
+| Profile | Triggers | Durability contract |
+|---------|----------|---------------------|
+| **Standard** | Self-managed standalone Redis/Valkey | Requires `noeviction` and AOF (`everysec` = 1 s ack window, `always` = 0); refuses missing AOF/`fsync no`. |
+| **Managed** | ElastiCache, Memorystore, Azure Cache, Redis Cloud or restricted `CONFIG` | Service governs persistence; `CONFIG` restrictions tolerated and AOF checks skipped; unsafe visible eviction is still refused. Experimental. |
+| **Serverless** | Upstash-class endpoint | Non-blocking, Lua-free; service-governed persistence; `XAUTOCLAIM` only when confirmed (`>= 6.2` or `COMMAND INFO`), else `XCLAIM`. Experimental. |
+| **Cluster** | Cluster mode enabled / `CLUSTER INFO` state | Hash-tagged per-queue and topology keys; no Lua or cross-slot statements. Self-managed clusters require AOF; cloud-provider clusters are service-governed. |
 
 ### `RedisMirrorPolicy`
 
@@ -1216,6 +1304,7 @@ public enum BrokerLogEvent
     RedisTopologyResynced, RedisTopologyResyncFailed,
     TlsCertificateReloaded, TlsCertificateReloadFailed,
     ManagementRequestFailed, ConnectionRefused,
+    RedisProfileDetected, RedisDurabilityWarning,
 }
 
 public readonly record struct BrokerLogEntry(
@@ -1261,6 +1350,8 @@ public sealed record EngineHealth(
     public string MirrorState { get; init; } = "healthy";
     public bool TopologyResyncPending { get; init; }
     public DateTimeOffset? LastRecoveryUtc { get; init; }
+    public string? Profile { get; init; }
+    public bool? ProfileExperimental { get; init; }
 }
 
 public sealed record BrokerHealth(
@@ -1291,6 +1382,9 @@ public interface IEngineDiagnostics
 - `Engine.MirrorState` is `memory-only`, `disconnected`, `recovering`, `degraded` or
   `healthy`; `TopologyResyncPending` says a rebuild is owed, and `LastRecoveryUtc` is
   the last cleared failure episode or successful rebuild.
+- `Engine.Profile` is the lowercase probed profile (`standard`, `managed`,
+  `serverless` or `cluster`; null for memory-only) and `ProfileExperimental` is the
+  matching experimental flag (null when no profile was probed).
 - A third-party engine that does not implement `IEngineDiagnostics` reports
   `Kind="custom"`, `Durable=false` and an empty queue list.
 

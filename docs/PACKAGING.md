@@ -215,6 +215,8 @@ Settings live under the `RedisMQ` section. In JSON use `:`, in environment varia
 | `Redis:DrainerCapacity` | `1024` | `RedisMQ__Redis__DrainerCapacity` |
 | `Redis:DrainerBatchSize` | `256` (clamped to `Redis:DrainerCapacity`) | `RedisMQ__Redis__DrainerBatchSize` |
 | `Redis:EnforceEvictionGate` | `true` | `RedisMQ__Redis__EnforceEvictionGate` |
+| `Redis:Profile` | auto-detect (`null`); accepts `Standard`, `Managed`, `Serverless`, `Cluster` | `RedisMQ__Redis__Profile` |
+| `Redis:DurabilityPolicy` | `Refuse` (`Warn` logs, `Off` skips) | `RedisMQ__Redis__DurabilityPolicy` |
 | `Redis:FailurePolicy` | `FailFast` (`BestEffort` opt-out) | `RedisMQ__Redis__FailurePolicy` |
 | `Redis:MirrorRetryCount` | `3` (clamped to 0..5) | `RedisMQ__Redis__MirrorRetryCount` |
 | `Redis:MirrorRetryDelay` | `00:00:00.100` (clamped to 0..1 s) | `RedisMQ__Redis__MirrorRetryDelay` |
@@ -245,14 +247,23 @@ starts without Redis.
 A configured connection string selects `RedisStreamRouteEngine` and registers an
 `IConnectionMultiplexer` with `AbortOnConnectFail=false`:
 
-- With the defaults (`ReplayOnStart=true`, `EnforceEvictionGate=true`), startup fails
-  fast when Redis is unreachable or when `CONFIG GET maxmemory-policy` reports an
-  eviction policy other than `noeviction`. Use `noeviction` or disable the gate
-  deliberately.
+- With the defaults (`ReplayOnStart=true`, `EnforceEvictionGate=true`,
+  `DurabilityPolicy=Refuse`), startup probes the backend and classifies it as
+  Standard, Managed, Serverless or Cluster. It fails fast when Redis is unreachable,
+  when `maxmemory-policy` is not `noeviction`, when a Standard backend has AOF
+  disabled or `appendfsync no`, or when a self-managed Cluster has no AOF. The error
+  lists every issue with remediation. Set `DurabilityPolicy=Warn` to log
+  `RedisDurabilityWarning` and start anyway, or `DurabilityPolicy=Off` (or
+  `EnforceEvictionGate=false`) to skip the gate. `Redis:Profile` overrides
+  auto-detection when set.
+- Managed (ElastiCache, Memorystore, Azure Cache, Redis Cloud or restricted `CONFIG`)
+  and Serverless (Upstash) profiles are experimental: `CONFIG` restrictions are
+  tolerated and AOF checks are skipped because the service governs persistence.
 - With `ReplayOnStart=false` and `EnforceEvictionGate=false`, an unreachable Redis does
   not abort startup. The broker starts, `/healthz` reports `ready: false`, and the
   default `FailFast` policy refuses publishes with `basic.nack` until the connection
-  returns.
+  returns. `/healthz` also reports the detected `engine.profile` and
+  `engine.profileExperimental`.
 - While connected, `RedisConnectionException` and `RedisTimeoutException` are retried
   with exponential backoff (`MirrorRetryCount`, `MirrorRetryDelay`). A final failure
   nacks the publish and marks the mirror degraded.

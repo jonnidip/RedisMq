@@ -71,8 +71,8 @@ Expected results:
 |-------|-------|--------|----------|
 | `RedisMQ.Broker.Tests` | 460 | 0 | 0 |
 | `RedisMQ.Conformance` | 22 | 0 | 0 |
-| `RedisMQ.Redis.Tests` | 94 | 0 | 0 |
-| `RedisMQ.Hosting.Tests` | 15 | 0 | 0 |
+| `RedisMQ.Redis.Tests` | 113 | 0 | 0 |
+| `RedisMQ.Hosting.Tests` | 16 | 0 | 0 |
 | `RedisMQ.Management.Tests` | 39 | 0 | 0 |
 | `dotnet build RedisMQ.sln` | — | 0 | 0 |
 
@@ -244,10 +244,18 @@ var engine = new RedisStreamRouteEngine(
     {
         // Default: refuse a publish before it enters memory while disconnected.
         FailurePolicy = RedisFailurePolicy.FailFast,
+    },
+    capabilityOptions: new RedisCapabilityOptions
+    {
+        // Null auto-detects Standard/Managed/Serverless/Cluster at startup.
+        Profile = null,
+        // Refuse (default) throws on unsafe persistence/eviction; Warn logs; Off skips.
+        DurabilityPolicy = RedisDurabilityPolicy.Refuse,
     });
 
-// Startup fails fast when Redis's maxmemory-policy could evict durable data
-// (anything except noeviction). Pass enforceEvictionGate: false to opt out.
+// Startup probes Redis and fails fast on unsafe eviction, missing AOF, a
+// self-managed cluster without AOF, or an unreachable backend. Pass
+// enforceEvictionGate: false to opt out of the gate entirely.
 var server = new AmqpBrokerServer(options, engine, BrokerListeners.Create(options));
 ```
 
@@ -321,6 +329,31 @@ RedisMQ is deliberately explicit about what a confirm means.
 | `InMemoryEngine`, or a Redis engine constructed with a null `IDatabase` | Nothing durable happened. Confirms are immediate acks because the engine makes no durability promise. |
 | Any engine, receipt slower than `ConfirmTimeout` | `basic.nack`; the timed-out `XADD` may still land later. |
 
+### Capability profiles and durability contract
+
+At startup the Redis engine probes the backend (endpoint host, `INFO` server /
+persistence / memory, `CLUSTER INFO`, `CONFIG GET`, `COMMAND INFO`) and classifies
+it into one of four profiles. Every probe step is fault-tolerant: restricted
+`CONFIG` leaves facts unknown instead of aborting startup, and connection failures
+become a sanitized `ProbeError`.
+
+| Profile | Detection | Durability contract | Status |
+|---------|-----------|---------------------|--------|
+| **Standard** | Self-managed standalone Redis/Valkey | Requires `maxmemory-policy noeviction` and AOF enabled (`appendonly yes`); `appendfsync everysec` gives a 1 s AOF acknowledgement window, `always` gives 0. Refuses by default if AOF is disabled or `appendfsync no`, because publisher confirms only prove `XADD` acceptance, not persistence. | Stable |
+| **Managed** | ElastiCache, Memorystore, Azure Cache, Redis Cloud endpoint host, or `CONFIG` restricted | The cloud service owns persistence; `CONFIG` restrictions are tolerated and AOF checks are skipped. Eviction is still refused when `maxmemory-policy` is observable and unsafe. | Experimental (no vendor test account yet) |
+| **Serverless** | Upstash-class endpoint | Service-governed persistence; the engine is non-blocking and Lua-free by construction. `ReclaimCommand` is `XAUTOCLAIM` only when confirmed by version ≥ 6.2 or `COMMAND INFO`, otherwise `XCLAIM`. | Experimental (no vendor test account yet) |
+| **Cluster** | Cluster mode enabled / `CLUSTER INFO` state present | Every per-queue key is hash-tagged (`{mq:q:<vhost>:<queue>}`) and topology resync keys share `{mq:top:<vhost>}`, so commands stay in one slot; no Lua or cross-slot statements are used. Self-managed clusters refuse without AOF; cloud-provider clusters are service-governed. | Stable (self-managed and hosted) |
+
+The startup durability gate evaluates probe failure, unsafe eviction
+(`allkeys-*`/`volatile-*`), missing AOF in Standard, and non-AOF self-managed
+Cluster. `DurabilityPolicy` defaults to `Refuse` (throws
+`BrokerConfigurationException` listing each issue and remediation), `Warn` logs
+`BrokerLogEvent.RedisDurabilityWarning` and starts, and `Off` (or
+`enforceEvictionGate: false`) skips the gate. Detection logs
+`BrokerLogEvent.RedisProfileDetected`; the detected profile and experimental flag
+are exposed as `EngineHealth.Profile` / `ProfileExperimental` and
+`RedisStreamRouteEngine.Capabilities`.
+
 - Confirms are ordered per publish sequence and sent on the connection's single
   confirm loop. A mandatory-unroutable publish emits `basic.return` **before** its
   confirm.
@@ -370,16 +403,18 @@ BrokerHealth health = server.GetHealth();   // live, ready, detail, queues, engi
 `GetHealth()` is synchronous and cheap enough for a scrape interval. It reports
 connections/channels, per-queue ready/consumer/unacked counts, and (for Redis) mirror
 depth, failures, drops, recovery state (`MirrorState`), whether a topology rebuild is
-pending (`TopologyResyncPending`) and the last recovery time (`LastRecoveryUtc`), plus
-the last sanitized error. `MirrorState` is one of `memory-only`, `disconnected`,
-`recovering`, `degraded` or `healthy`. A Redis disconnect makes the broker **not ready**
-because new publishes cannot honour the durability promise; a connected but degraded or
-resyncing mirror stays ready because new publishes can still be mirrored.
+pending (`TopologyResyncPending`) and the last recovery time (`LastRecoveryUtc`), the
+detected Redis profile (`Profile`, `ProfileExperimental`), plus the last sanitized
+error. `MirrorState` is one of `memory-only`, `disconnected`, `recovering`, `degraded`
+or `healthy`. A Redis disconnect makes the broker **not ready** because new publishes
+cannot honour the durability promise; a connected but degraded or resyncing mirror
+stays ready because new publishes can still be mirrored.
 
 Redis recovery emits `redismq.redis.publish.refused` (`reason=redis_unavailable`),
 `redismq.redis.mirror.retries` (`kind`) and `redismq.redis.topology.resyncs`
 (`outcome=success|failure`), plus `RedisTopologyResynced` /
-`RedisTopologyResyncFailed` log events.
+`RedisTopologyResyncFailed` log events. Startup emits `RedisProfileDetected` and,
+under `DurabilityPolicy=Warn`, `RedisDurabilityWarning`.
 
 The host owns `/metrics`, OTLP and log-shipping endpoints: subscribe a `MeterListener`
 or OpenTelemetry exporter to `RedisMQ.Broker`, attach an `IBrokerLogSink`, and map
@@ -419,6 +454,9 @@ metric catalog, event ids and tracing rules.
   `AmqpBrokerServer.Accounts` adds, replaces and removes users, permissions and empty
   vhosts while the broker serves.
 - **TLS** (`SslStream`) with PFX/PEM certificates and optional mutual TLS.
+- **Redis capability profiles** (Standard, Managed, Serverless, Cluster): startup
+  probing, health/log exposure, profile-aware durability gate, and a documented
+  per-profile durability contract.
 - **Operational limits and tuning**: validated `frame-max`/`channel-max` offers, a
   pre-AMQP handshake deadline, a connection cap with logged refusals, listen backlog
   and TCP `NoDelay`/`KeepAlive`, a configurable `MaxMessageSize`, and a
@@ -553,7 +591,7 @@ RedisMQ.sln
 │   ├── RedisMQ.Conformance/                # RabbitMQ.Client 7.x over real sockets
 │   ├── RedisMQ.Hosting.Tests/              # binding, DI lifecycle, log sink, Dockerfile
 │   ├── RedisMQ.Management.Tests/           # options + real loopback HTTP endpoints
-│   ├── RedisMQ.Redis.Tests/                # Redis mirror, replay, eviction gate
+│   ├── RedisMQ.Redis.Tests/                # Redis mirror, replay, profiles, durability gate
 │   └── clients/                            # Pika/Node/Java/Go suites + run.ps1
 ├── docs/                                   # architecture, protocol, API, packaging
 ├── .github/workflows/ci.yml
@@ -591,10 +629,10 @@ dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dl
 # Conformance suite (22 expected)
 dotnet exec tests\RedisMQ.Conformance\bin\Debug\net10.0\RedisMQ.Conformance.dll
 
-# Redis mirror/replay tests (94 expected; needs Redis on localhost:6379)
+# Redis mirror/replay/profile tests (113 expected; needs Redis on localhost:6379)
 dotnet exec tests\RedisMQ.Redis.Tests\bin\Debug\net10.0\RedisMQ.Redis.Tests.dll
 
-# Hosting/configuration tests (15 expected)
+# Hosting/configuration tests (16 expected)
 dotnet exec tests\RedisMQ.Hosting.Tests\bin\Debug\net10.0\RedisMQ.Hosting.Tests.dll
 
 # HTTP management tests (39 expected; real loopback HTTP)
@@ -1017,13 +1055,15 @@ recorded baseline.
 
 M4 part 1 completes the functional v1 surface, and packaging plus the multi-client
 conformance gate have since landed. AMQP transactions followed as the v1.1 protocol
-addition, and the connection/channel tuning set (handshake timeout, connection cap,
-socket options, message-size and consumer-timeout limits) closes the last operational
-gap. The v1 surface is complete.
+addition, the connection/channel tuning set (handshake timeout, connection cap, socket
+options, message-size and consumer-timeout limits) closed the operational limits, and
+spec §5.5 Redis capability profiles now probe the backend, expose capabilities through
+health, and enforce the per-profile durability contract above. The v1 surface is
+complete.
 
-The remaining work is product direction rather than protocol coverage: spec §5.5
-capability profiles for the Redis engine (per-vhost stream limits and capability
-advertisement) need their own design before implementation.
+Managed and Serverless profiles ship **experimental** pending validation against real
+cloud-provider accounts; the remaining work is that validation rather than protocol
+coverage.
 
 ---
 

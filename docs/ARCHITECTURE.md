@@ -150,7 +150,9 @@ without adding a wire surface or a package dependency:
   `amqp.publish` / `amqp.deliver` spans.
 - `AmqpBrokerServer.GetHealth()` assembles a synchronous `BrokerHealth` from the
   runtime counters, the engine's `IEngineDiagnostics` snapshot and an overlay of live
-  unacked counts. Readiness follows Redis connectivity for a durable engine.
+  unacked counts. Readiness follows Redis connectivity for a durable engine; the
+  Redis engine also reports its detected profile and experimental flag
+  (`EngineHealth.Profile` / `ProfileExperimental`).
 - `RedisStreamRouteEngine` emits **mirror, replay and recovery metrics only**; the inner
   `InMemoryEngine` remains the sole emitter of message-level counters (enqueue,
   expiry, dead-lettering, queue depth/consumers). This split keeps one series per
@@ -479,11 +481,41 @@ At startup, `RedisStreamRouteEngine`:
 Replay restores ready messages, not unacked deliveries: a message delivered but not
 settled before a crash comes back as ready with `Redelivered=false`.
 
-### Eviction gate
+### Capability profiles and durability gate
 
-When `enforceEvictionGate` is true, the engine reads `CONFIG GET maxmemory-policy`
-and refuses to start unless the policy is `noeviction`. An eviction policy could
-silently discard durable data, which would make confirms dishonest.
+At construction, `RedisStreamRouteEngine` probes the backend once through
+`RedisCapabilityProbe` before replay: `INFO` server/persistence/memory, `CLUSTER INFO`
+(falling back to `INFO cluster` / `INFO` `redis_mode`), `CONFIG GET` for
+`maxmemory-policy`, `appendonly` and `appendfsync`, and `COMMAND INFO` for `BLPOP`,
+`EVAL` and `XAUTOCLAIM`. Endpoint hosts are mapped to providers (Upstash, ElastiCache,
+Memorystore, Azure Cache, Redis Cloud). Each step is fault-tolerant: a denied or
+unknown command leaves that fact unknown rather than failing startup, and a
+connection-level failure becomes a sanitized `ProbeError`.
+
+Classification precedence is explicit override, then Cluster (cluster enabled or
+`cluster_state` present), then Serverless (Upstash), then Managed (cloud provider host
+or `CONFIG` restricted), then Standard. Managed and Serverless — and any profile on a
+recognized cloud provider — are marked experimental. Standard and self-managed Cluster
+are not. Derived capabilities include `AofAckWindow` (0 for `appendfsync always`, 1 s
+for `everysec`, null otherwise), `ReclaimCommand` (`XAUTOCLAIM` only when confirmed by
+version ≥ 6.2 or `COMMAND INFO`, otherwise `XCLAIM`), and the engine invariants
+`UsesBlockingCommands=false` and `UsesLua=false`.
+
+Structural fallbacks hold for every profile: the engine mirrors through one
+non-blocking background drainer (no blocking pop), uses no Lua/EVAL, and its key
+layout is cluster-safe (`{mq:q:<vhost>:<queue>}` per queue, `{mq:top:<vhost>}` with a
+same-tag resync key for topology), issuing independent commands so no cross-slot
+statement or transaction is ever formed. Managed deployments tolerate restricted
+`CONFIG` and let the service govern persistence; Serverless picks `XAUTOCLAIM` only
+when confirmed.
+
+`RedisDurabilityGate` evaluates a probe failure, any non-`noeviction` policy,
+Standard without AOF (`appendonly no` or `appendfsync no`), and self-managed Cluster
+without AOF (TTL-limited cluster failover risk). `RedisCapabilityOptions.DurabilityPolicy`
+is `Refuse` by default (throws `BrokerConfigurationException` listing every issue and
+remediation), `Warn` logs `RedisDurabilityWarning` and starts, and `Off` (or
+`enforceEvictionGate: false`) skips the gate. Detection always logs
+`RedisProfileDetected` at Information.
 
 ---
 

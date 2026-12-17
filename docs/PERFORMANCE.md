@@ -146,7 +146,8 @@ Useful overrides:
 The harness never issues a destructive or admin **write** (`FLUSHDB`, `SCAN`, `DEL`,
 `CONFIG SET`). It uses a `/bench-<8 hex>` vhost and deletes only the queue and topology
 keys it declared. The only admin reads are `INFO server` (version capture) and the
-engine's startup `CONFIG GET maxmemory-policy` eviction gate.
+engine's startup capability probe and durability gate (`maxmemory-policy`,
+`appendonly`, `appendfsync`, run with `DurabilityPolicy=Warn`).
 
 ## Reading the report
 

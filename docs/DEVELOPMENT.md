@@ -6,9 +6,10 @@ How to build, test, and extend the RedisMQ broker.
 
 - **OS:** Windows (WSL bash available but has no `dotnet` — use PowerShell/CMD).
 - **SDK:** .NET 10 (`global.json` pins Microsoft.Testing.Platform runner).
-- **Redis:** a local Redis container on `localhost:6379` for `RedisMQ.Redis.Tests`
-  (`maxmemory-policy noeviction`; the engine's startup gate rejects eviction
-  policies).
+- **Redis:** a local Redis container on `localhost:6379` for `RedisMQ.Redis.Tests`.
+  The Redis test suite works against a stock `redis:7` (it opts out of the startup
+  gate or uses a profile override); for a real deployment the default gate requires
+  `maxmemory-policy noeviction` and AOF enabled (`appendonly yes`).
 - **IDE:** Visual Studio / Rider / VS Code with C# Dev Kit.
 
 ## Test runner
@@ -77,8 +78,8 @@ those are not analyzer warnings and do not count.)
 |-------|---------|----------|
 | Codec/FSM/engine/server unit tests | `RedisMQ.Broker.Tests` | 460 passed |
 | Real-client conformance | `RedisMQ.Conformance` | 22 passed |
-| Redis mirror/replay | `RedisMQ.Redis.Tests` | 94 passed (or skipped without Redis) |
-| Hosting/configuration | `RedisMQ.Hosting.Tests` | 15 passed |
+| Redis mirror/replay | `RedisMQ.Redis.Tests` | 113 passed (or skipped without Redis) |
+| Hosting/configuration | `RedisMQ.Hosting.Tests` | 16 passed |
 | HTTP management | `RedisMQ.Management.Tests` | 39 passed (no Redis) |
 | Multi-client conformance | `tests/clients/run.ps1` | 9/9 per client |
 
