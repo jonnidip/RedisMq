@@ -4,9 +4,9 @@
 
 - **Branch:** `main`, synced with `origin/main`.
 - **Code state:** `4d2d645` (`fix: harden Redis capability probe edge cases`).
-- **CI:** [run 49996075782](https://github.com/jonnidip/RedisMq/actions/runs/49996075782)
-  — all 8 jobs passed on the final run: `test`, `perf`, `pack`, `docker`, and all four
-  `conformance` clients (pika, node, java, go).
+- **CI:** all jobs green on `main`; the `perf` job's `throughput` canary needed a
+  rerun on `4d2d645` and again on the docs-only `113df38` (other 7 jobs passed; see
+  Next steps §2).
 - **Spec §5.5 Redis capability profiles are implemented** and considered complete for
   self-managed Standard / Cluster. Managed and Serverless profiles are intentionally
   **experimental** pending validation against real cloud-provider accounts.
@@ -131,16 +131,19 @@ evidence.
   `docs/ARCHITECTURE.md`, `docs/PACKAGING.md`, and the design spec; add regression tests
   for any provider-specific discovery.
 
-### 2. Monitor the shared-runner perf canary
+### 2. Stabilize the shared-runner perf canary (recurring)
 
-The first CI attempt for `4d2d645` failed the `throughput` canary at 2,941/s against the
-3,000/s threshold; the rerun passed. No hot-path code changed in this work (only startup
-probing and benchmark options), and `combined`, `large`, and failure counters were clean.
+The `throughput` canary failed at 2,941/s against the 3,000/s threshold on the first
+CI attempt for `4d2d645`, passed on its rerun, then failed again at 2,990/s on the
+docs-only commit `113df38` (everything else green, including `combined` at 8,168/s and
+the large 1 MB scenario). No hot-path code changed in this work (only startup probing
+and benchmark options).
 
-- If this recurs, collect several `artifacts/perf.json` reports before changing anything.
-- The documented shared-runner ceiling is around 4,000/s with scheduling noise; consider
-  runner isolation or a measured threshold recalibration rather than touching the engine
-  speculatively.
+- Treat the shared-runner 3,000/s canary as noisy; rerun the `perf` job to confirm
+  sign-off, and collect several `artifacts/perf.json` reports before changing code.
+- The documented shared-runner ceiling is around 4,000/s with scheduling noise. A
+  threshold recalibration (or a dedicated runner) is warranted if this keeps blocking
+  otherwise-green runs.
 
 ### 3. Follow-up capability work (when product scope requires it)
 
