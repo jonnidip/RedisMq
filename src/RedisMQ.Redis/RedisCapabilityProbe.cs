@@ -42,7 +42,7 @@ public static class RedisCapabilityProbe
         ProbeServerInfo(redis, facts, ref probeError);
         ProbeClusterInfo(redis, facts, ref probeError);
 
-        bool configAccessible = ProbeConfig(redis, facts, ref probeError);
+        bool? configAccessible = ProbeConfig(redis, facts, ref probeError);
         facts.ConfigAccessible = configAccessible;
         ProbeInfoFallbacks(redis, facts, ref probeError);
         ProbeCommands(redis, facts, ref probeError);
@@ -147,19 +147,23 @@ public static class RedisCapabilityProbe
         }
     }
 
-    private static bool ProbeConfig(IDatabase redis, RedisProbeFacts facts, ref string? probeError)
+    private static bool? ProbeConfig(IDatabase redis, RedisProbeFacts facts, ref string? probeError)
     {
         RedisResult? policy = TryExecute(redis, "CONFIG", out Exception? error, "GET", "maxmemory-policy");
         if (error is not null)
         {
             if (IsConnectionFailure(error))
             {
+                // A connection failure says nothing about CONFIG being restricted;
+                // leave the fact unknown so the profile is not misclassified.
                 probeError ??= Sanitize(error);
+                return null;
             }
 
             return false;
         }
 
+        bool? accessible = true;
         facts.MaxMemoryPolicy = ReadConfigValue(policy);
         if (facts.MaxMemoryPolicy is not null)
         {
@@ -174,6 +178,11 @@ public static class RedisCapabilityProbe
         else if (IsConnectionFailure(appendonlyError))
         {
             probeError ??= Sanitize(appendonlyError);
+            accessible = null;
+        }
+        else
+        {
+            accessible = false;
         }
 
         RedisResult? appendfsync = TryExecute(
@@ -186,9 +195,14 @@ public static class RedisCapabilityProbe
         else if (IsConnectionFailure(fsyncError))
         {
             probeError ??= Sanitize(fsyncError);
+            accessible = null;
+        }
+        else
+        {
+            accessible = false;
         }
 
-        return true;
+        return accessible;
     }
 
     private static void ProbeInfoFallbacks(

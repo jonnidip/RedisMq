@@ -490,7 +490,8 @@ At construction, `RedisStreamRouteEngine` probes the backend once through
 `EVAL` and `XAUTOCLAIM`. Endpoint hosts are mapped to providers (Upstash, ElastiCache,
 Memorystore, Azure Cache, Redis Cloud). Each step is fault-tolerant: a denied or
 unknown command leaves that fact unknown rather than failing startup, and a
-connection-level failure becomes a sanitized `ProbeError`.
+connection-level failure leaves the affected facts unknown (never treating a failed
+`CONFIG` as restriction) and becomes a sanitized `ProbeError`.
 
 Classification precedence is explicit override, then Cluster (cluster enabled or
 `cluster_state` present), then Serverless (Upstash), then Managed (cloud provider host
@@ -506,16 +507,17 @@ non-blocking background drainer (no blocking pop), uses no Lua/EVAL, and its key
 layout is cluster-safe (`{mq:q:<vhost>:<queue>}` per queue, `{mq:top:<vhost>}` with a
 same-tag resync key for topology), issuing independent commands so no cross-slot
 statement or transaction is ever formed. Managed deployments tolerate restricted
-`CONFIG` and let the service govern persistence; Serverless picks `XAUTOCLAIM` only
-when confirmed.
+`CONFIG` and let the service govern persistence (including `CONFIG`-restricted
+clusters); Serverless picks `XAUTOCLAIM` only when confirmed.
 
 `RedisDurabilityGate` evaluates a probe failure, any non-`noeviction` policy,
-Standard without AOF (`appendonly no` or `appendfsync no`), and self-managed Cluster
-without AOF (TTL-limited cluster failover risk). `RedisCapabilityOptions.DurabilityPolicy`
+Standard without AOF (`appendonly no` or `appendfsync no`), and non-service-governed
+Cluster without AOF (TTL-limited cluster failover risk). `RedisCapabilityOptions.DurabilityPolicy`
 is `Refuse` by default (throws `BrokerConfigurationException` listing every issue and
 remediation), `Warn` logs `RedisDurabilityWarning` and starts, and `Off` (or
-`enforceEvictionGate: false`) skips the gate. Detection always logs
-`RedisProfileDetected` at Information.
+`enforceEvictionGate: false`) skips the gate. Probing runs and the gate is enforced
+before the drainer or replay starts. A successful probe logs `RedisProfileDetected` at
+Information; a failed probe emits no detection log and leaves the health profile null.
 
 ---
 

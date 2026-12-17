@@ -71,7 +71,7 @@ Expected results:
 |-------|-------|--------|----------|
 | `RedisMQ.Broker.Tests` | 460 | 0 | 0 |
 | `RedisMQ.Conformance` | 22 | 0 | 0 |
-| `RedisMQ.Redis.Tests` | 113 | 0 | 0 |
+| `RedisMQ.Redis.Tests` | 121 | 0 | 0 |
 | `RedisMQ.Hosting.Tests` | 16 | 0 | 0 |
 | `RedisMQ.Management.Tests` | 39 | 0 | 0 |
 | `dotnet build RedisMQ.sln` | — | 0 | 0 |
@@ -334,25 +334,26 @@ RedisMQ is deliberately explicit about what a confirm means.
 At startup the Redis engine probes the backend (endpoint host, `INFO` server /
 persistence / memory, `CLUSTER INFO`, `CONFIG GET`, `COMMAND INFO`) and classifies
 it into one of four profiles. Every probe step is fault-tolerant: restricted
-`CONFIG` leaves facts unknown instead of aborting startup, and connection failures
-become a sanitized `ProbeError`.
+`CONFIG` leaves facts unknown instead of aborting startup, and a connection failure
+leaves the affected facts unknown and becomes a sanitized `ProbeError` (it never
+counts as `CONFIG` restricted).
 
 | Profile | Detection | Durability contract | Status |
 |---------|-----------|---------------------|--------|
 | **Standard** | Self-managed standalone Redis/Valkey | Requires `maxmemory-policy noeviction` and AOF enabled (`appendonly yes`); `appendfsync everysec` gives a 1 s AOF acknowledgement window, `always` gives 0. Refuses by default if AOF is disabled or `appendfsync no`, because publisher confirms only prove `XADD` acceptance, not persistence. | Stable |
 | **Managed** | ElastiCache, Memorystore, Azure Cache, Redis Cloud endpoint host, or `CONFIG` restricted | The cloud service owns persistence; `CONFIG` restrictions are tolerated and AOF checks are skipped. Eviction is still refused when `maxmemory-policy` is observable and unsafe. | Experimental (no vendor test account yet) |
 | **Serverless** | Upstash-class endpoint | Service-governed persistence; the engine is non-blocking and Lua-free by construction. `ReclaimCommand` is `XAUTOCLAIM` only when confirmed by version ≥ 6.2 or `COMMAND INFO`, otherwise `XCLAIM`. | Experimental (no vendor test account yet) |
-| **Cluster** | Cluster mode enabled / `CLUSTER INFO` state present | Every per-queue key is hash-tagged (`{mq:q:<vhost>:<queue>}`) and topology resync keys share `{mq:top:<vhost>}`, so commands stay in one slot; no Lua or cross-slot statements are used. Self-managed clusters refuse without AOF; cloud-provider clusters are service-governed. | Stable (self-managed and hosted) |
+| **Cluster** | Cluster mode enabled / `CLUSTER INFO` state present | Every per-queue key is hash-tagged (`{mq:q:<vhost>:<queue>}`) and topology resync keys share `{mq:top:<vhost>}`, so commands stay in one slot; no Lua or cross-slot statements are used. Self-managed clusters refuse without AOF; cloud-provider or `CONFIG`-restricted clusters are service-governed. | Stable (self-managed and hosted) |
 
 The startup durability gate evaluates probe failure, unsafe eviction
 (`allkeys-*`/`volatile-*`), missing AOF in Standard, and non-AOF self-managed
 Cluster. `DurabilityPolicy` defaults to `Refuse` (throws
 `BrokerConfigurationException` listing each issue and remediation), `Warn` logs
 `BrokerLogEvent.RedisDurabilityWarning` and starts, and `Off` (or
-`enforceEvictionGate: false`) skips the gate. Detection logs
+`enforceEvictionGate: false`) skips the gate. A successful probe logs
 `BrokerLogEvent.RedisProfileDetected`; the detected profile and experimental flag
-are exposed as `EngineHealth.Profile` / `ProfileExperimental` and
-`RedisStreamRouteEngine.Capabilities`.
+are exposed as `EngineHealth.Profile` / `ProfileExperimental` (both null when the
+probe failed) and `RedisStreamRouteEngine.Capabilities`.
 
 - Confirms are ordered per publish sequence and sent on the connection's single
   confirm loop. A mandatory-unroutable publish emits `basic.return` **before** its
@@ -404,7 +405,7 @@ BrokerHealth health = server.GetHealth();   // live, ready, detail, queues, engi
 connections/channels, per-queue ready/consumer/unacked counts, and (for Redis) mirror
 depth, failures, drops, recovery state (`MirrorState`), whether a topology rebuild is
 pending (`TopologyResyncPending`) and the last recovery time (`LastRecoveryUtc`), the
-detected Redis profile (`Profile`, `ProfileExperimental`), plus the last sanitized
+detected Redis profile (`Profile`, `ProfileExperimental`; null if probing failed), plus the last sanitized
 error. `MirrorState` is one of `memory-only`, `disconnected`, `recovering`, `degraded`
 or `healthy`. A Redis disconnect makes the broker **not ready** because new publishes
 cannot honour the durability promise; a connected but degraded or resyncing mirror
@@ -629,7 +630,7 @@ dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dl
 # Conformance suite (22 expected)
 dotnet exec tests\RedisMQ.Conformance\bin\Debug\net10.0\RedisMQ.Conformance.dll
 
-# Redis mirror/replay/profile tests (113 expected; needs Redis on localhost:6379)
+# Redis mirror/replay/profile tests (121 expected; needs Redis on localhost:6379)
 dotnet exec tests\RedisMQ.Redis.Tests\bin\Debug\net10.0\RedisMQ.Redis.Tests.dll
 
 # Hosting/configuration tests (16 expected)

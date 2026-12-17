@@ -38,10 +38,12 @@ before the drainer starts serving commands:
 
 Every probe step is individually fault-tolerant: server errors (NOPERM,
 unknown command, disabled module) leave that fact unknown instead of failing
-startup. A connection-level failure (PING fails to reach Redis) is recorded
-as a sanitized `ProbeError`; the gate refuses it by default and tolerates it
-when the gate is `Warn`/`Off` (preserving the existing unreachable-Redis
-behaviour).
+startup (a server-side denial of `CONFIG` still marks `CONFIG` restricted). A
+connection-level failure (PING fails to reach Redis, or any probe step raises
+`RedisConnectionException`/`RedisTimeoutException`) leaves the affected facts
+unknown — never falsely marking `CONFIG` restricted — and is recorded as a
+sanitized `ProbeError`; the gate refuses it by default and tolerates it when the
+gate is `Warn`/`Off` (preserving the existing unreachable-Redis behaviour).
 
 ## Profile rules and precedence
 
@@ -107,23 +109,26 @@ tests and benchmarks).
 3. **MissingAof** — Standard/self-managed non-cluster with AOF explicitly
    disabled or `appendfsync no`: publisher confirms acknowledge XADD, not
    fsync, so there is no bounded AOF acknowledgement window.
-4. **ClusterNonAof** — self-managed Cluster without AOF or `appendfsync no`:
-   cluster failover/passive replicas without AOF can lose TTL-limited data
-   (the concrete reading of the spec's "TTL-limited cluster passive non-AOF"
-   rule). Cloud-provider clusters are service-governed and skip this.
+4. **ClusterNonAof** — non-service-governed Cluster without AOF or
+   `appendfsync no`: cluster failover/passive replicas without AOF can lose
+   TTL-limited data (the concrete reading of the spec's "TTL-limited cluster
+   passive non-AOF" rule). Cloud-provider clusters and `CONFIG`-restricted
+   clusters are service-governed and skip this.
 
 `Refuse` throws `BrokerConfigurationException` listing every issue with
 remediation; `Warn` writes a `BrokerLogEvent.RedisDurabilityWarning` warning;
-`Off` does nothing. Profile detection logs `RedisProfileDetected` at
-Information level (event ids appended to the enum).
+`Off` does nothing. A successful probe logs `RedisProfileDetected` at
+Information level before the gate runs (event ids appended to the enum); a
+failed probe emits no detection log. Probing and the gate run before the drainer
+task or replay starts, so a refused startup leaves no background tasks behind.
 
 ## Exposure
 
 - `RedisStreamRouteEngine.Capabilities` (nullable; null when constructed
   with a null database) exposes the full record.
-- `EngineHealth.Profile` (lowercase profile name or null) and
-  `EngineHealth.ProfileExperimental` surface it through `GetHealth()` and
-  therefore `/v1/health`.
+- `EngineHealth.Profile` (lowercase profile name, or null when memory-only or
+  the probe failed) and `EngineHealth.ProfileExperimental` surface it through
+  `GetHealth()` and therefore `/v1/health`.
 - Hosting: `RedisMQ:Redis:Profile` (nullable enum override) and
   `RedisMQ:Redis:DurabilityPolicy` (`Refuse` default). Setting
   `EnforceEvictionGate=false` still disables the gate.

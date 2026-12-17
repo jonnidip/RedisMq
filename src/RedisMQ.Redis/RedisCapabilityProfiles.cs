@@ -84,7 +84,8 @@ public sealed record RedisCapabilities
     /// <summary>True when the cloud service owns persistence and CONFIG may be restricted.</summary>
     public bool PersistenceGovernedByService =>
         Profile is RedisDeploymentProfile.Managed or RedisDeploymentProfile.Serverless
-        || (Profile is RedisDeploymentProfile.Cluster && Provider is not null);
+        || (Profile is RedisDeploymentProfile.Cluster
+            && (Provider is not null || ConfigAccessible == false));
 }
 
 /// <summary>Raw probe outcomes, kept separate from the pure classification rules.</summary>

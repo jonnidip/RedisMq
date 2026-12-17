@@ -897,20 +897,20 @@ public static class RedisDurabilityGate
 `RedisCapabilityProbe.Probe` reads endpoint host, `INFO` server/persistence/memory,
 `CLUSTER INFO`, `CONFIG GET` (`maxmemory-policy`, `appendonly`, `appendfsync`) and
 `COMMAND INFO` (`BLPOP`, `EVAL`, `XAUTOCLAIM`). Each step tolerates server errors;
-connection failures become a sanitized `ProbeError`. Profile precedence is explicit
-override, Cluster, Serverless (Upstash), Managed (cloud provider or restricted
-`CONFIG`), Standard. Managed/Serverless and cloud-provider deployments are
-experimental. `RedisDurabilityGate.Evaluate` reports `ProbeFailed`, `Eviction`
-(non-`noeviction`), `MissingAof` (Standard without AOF or `appendfsync no`), and
-`ClusterNonAof` (self-managed cluster without AOF); `Enforce` applies
-`Refuse`/`Warn`/`Off`.
+connection failures leave the affected facts unknown (including `ConfigAccessible`)
+and become a sanitized `ProbeError`. Profile precedence is explicit override, Cluster,
+Serverless (Upstash), Managed (cloud provider or restricted `CONFIG`), Standard.
+Managed/Serverless and cloud-provider deployments are experimental.
+`RedisDurabilityGate.Evaluate` reports `ProbeFailed`, `Eviction` (non-`noeviction`),
+`MissingAof` (Standard without AOF or `appendfsync no`), and `ClusterNonAof`
+(non-service-governed cluster without AOF); `Enforce` applies `Refuse`/`Warn`/`Off`.
 
 | Profile | Triggers | Durability contract |
 |---------|----------|---------------------|
 | **Standard** | Self-managed standalone Redis/Valkey | Requires `noeviction` and AOF (`everysec` = 1 s ack window, `always` = 0); refuses missing AOF/`fsync no`. |
 | **Managed** | ElastiCache, Memorystore, Azure Cache, Redis Cloud or restricted `CONFIG` | Service governs persistence; `CONFIG` restrictions tolerated and AOF checks skipped; unsafe visible eviction is still refused. Experimental. |
 | **Serverless** | Upstash-class endpoint | Non-blocking, Lua-free; service-governed persistence; `XAUTOCLAIM` only when confirmed (`>= 6.2` or `COMMAND INFO`), else `XCLAIM`. Experimental. |
-| **Cluster** | Cluster mode enabled / `CLUSTER INFO` state | Hash-tagged per-queue and topology keys; no Lua or cross-slot statements. Self-managed clusters require AOF; cloud-provider clusters are service-governed. |
+| **Cluster** | Cluster mode enabled / `CLUSTER INFO` state | Hash-tagged per-queue and topology keys; no Lua or cross-slot statements. Self-managed clusters require AOF; cloud-provider or `CONFIG`-restricted clusters are service-governed. |
 
 ### `RedisMirrorPolicy`
 
@@ -1383,8 +1383,9 @@ public interface IEngineDiagnostics
   `healthy`; `TopologyResyncPending` says a rebuild is owed, and `LastRecoveryUtc` is
   the last cleared failure episode or successful rebuild.
 - `Engine.Profile` is the lowercase probed profile (`standard`, `managed`,
-  `serverless` or `cluster`; null for memory-only) and `ProfileExperimental` is the
-  matching experimental flag (null when no profile was probed).
+  `serverless` or `cluster`; null for memory-only or a failed probe) and
+  `ProfileExperimental` is the matching experimental flag (also null when no
+  profile was successfully probed).
 - A third-party engine that does not implement `IEngineDiagnostics` reports
   `Kind="custom"`, `Durable=false` and an empty queue list.
 

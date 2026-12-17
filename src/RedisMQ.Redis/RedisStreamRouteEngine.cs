@@ -81,23 +81,6 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
         _diagnostics = diagnostics ?? new BrokerDiagnostics();
         _memory = new InMemoryEngine(vhosts, _diagnostics);
 
-        if (redis is not null)
-        {
-            _channel = Channel.CreateBounded<WriteCommand>(
-                new BoundedChannelOptions(drainerCapacity) { FullMode = BoundedChannelFullMode.Wait });
-            _drainerSlots = new SemaphoreSlim(drainerCapacity, drainerCapacity);
-            _drainerTask = Task.Run(() => DrainAsync(_stopCts.Token));
-            _depthGauge = _diagnostics.RegisterObservableGauge(
-                "redismq.redis.drainer.depth",
-                "{command}",
-                "Commands queued in the Redis drainer.",
-                () => [new Measurement<long>(_channel!.Reader.Count)]);
-            if (_mirrorPolicy.ResyncTopologyOnReconnect)
-            {
-                _resyncSchedulerTask = Task.Run(() => ResyncSchedulerAsync(_stopCts.Token));
-            }
-        }
-
         try
         {
             if (redis is not null)
@@ -108,6 +91,20 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
                     ? RedisDurabilityPolicy.Off
                     : capabilityOptions?.DurabilityPolicy ?? RedisDurabilityPolicy.Refuse;
                 RedisDurabilityGate.Enforce(_capabilities, durabilityPolicy, _diagnostics);
+
+                _channel = Channel.CreateBounded<WriteCommand>(
+                    new BoundedChannelOptions(drainerCapacity) { FullMode = BoundedChannelFullMode.Wait });
+                _drainerSlots = new SemaphoreSlim(drainerCapacity, drainerCapacity);
+                _drainerTask = Task.Run(() => DrainAsync(_stopCts.Token));
+                _depthGauge = _diagnostics.RegisterObservableGauge(
+                    "redismq.redis.drainer.depth",
+                    "{command}",
+                    "Commands queued in the Redis drainer.",
+                    () => [new Measurement<long>(_channel!.Reader.Count)]);
+                if (_mirrorPolicy.ResyncTopologyOnReconnect)
+                {
+                    _resyncSchedulerTask = Task.Run(() => ResyncSchedulerAsync(_stopCts.Token));
+                }
             }
 
             if (replayOnStart && redis is not null)
@@ -209,7 +206,11 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
             lastRecovery = _lastRecoveryUtc;
         }
 
-        string? profile = _capabilities?.Profile.ToString().ToLowerInvariant();
+        bool probeSucceeded = _capabilities is not null
+            && string.IsNullOrWhiteSpace(_capabilities.ProbeError);
+        string? profile = probeSucceeded
+            ? _capabilities!.Profile.ToString().ToLowerInvariant()
+            : null;
         return new EngineHealth(
             "redis",
             _redis is not null,
@@ -225,13 +226,14 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
             TopologyResyncPending = Volatile.Read(ref _topologyDirty) != 0,
             LastRecoveryUtc = lastRecovery,
             Profile = profile,
-            ProfileExperimental = _capabilities?.Experimental,
+            ProfileExperimental = probeSucceeded ? _capabilities!.Experimental : null,
         };
     }
 
     private void LogDetectedProfile(RedisCapabilities capabilities)
     {
-        if (!_diagnostics.IsLogEnabled(BrokerLogLevel.Information))
+        if (!_diagnostics.IsLogEnabled(BrokerLogLevel.Information)
+            || !string.IsNullOrWhiteSpace(capabilities.ProbeError))
         {
             return;
         }
