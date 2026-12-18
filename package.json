@@ -1,0 +1,9 @@
+{
+  "name": "redismq-upstash",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Upstash Redis client for RedisMQ",
+  "dependencies": {
+    "@upstash/redis": "^1.41.1"
+  }
+}

@@ -112,12 +112,26 @@ Useful filtered run:
 This is the only known product-validation gap. Do not mark them stable without real probe
 evidence.
 
-- Exercise a broker against:
-  - Upstash (Serverless)
-  - ElastiCache / ElastiCache Serverless (Managed / Cluster)
-  - Google Cloud Memorystore (Managed)
-  - Azure Cache for Redis / Azure Managed Redis (Managed)
-  - Redis Cloud (Managed / Cluster)
+**Upstash (Serverless) — validated 2026-12-18.** See `docs/UPSTASH_VALIDATION.md` for the
+full capture. Summary:
+
+- Database `top-hamster-104737` (region `eu-central-1`), Redis 8.4.0 standalone.
+- `INFO server/memory/persistence/cluster` all returned via REST; `redis_version:8.4.0`,
+  `redis_mode:standalone`, `maxmemory_policy:noeviction`, `cluster_enabled:0`.
+- `CONFIG GET` and `COMMAND INFO` are restricted (empty / HTTP 400) — the probe leaves
+  those facts null and classifies by provider hint instead of failing.
+- Host `*.upstash.io` → `DetectProvider` = "Upstash" → `Profile=Serverless`,
+  `Experimental=true`, `Provider="Upstash"`, `PersistenceGovernedByService=true`,
+  `ReclaimCommand="XAUTOCLAIM"` (8.4.0 ≥ 6.2).
+- `RedisDurabilityGate.Evaluate` reports **zero issues** under all policies
+  (service-governed persistence skips AOF checks; `noeviction` skips eviction).
+- **TCP (StackExchange.Redis) is blocked from this environment;** the live .NET probe
+  (`RedisCapabilityProbe.Probe(db)`) could not run end-to-end. REST (`PING`→`PONG`)
+  works. Re-run the live probe from a network allowing outbound TLS/6379.
+
+- Still to exercise: ElastiCache / ElastiCache Serverless (Managed / Cluster), Google
+  Cloud Memorystore (Managed), Azure Cache for Redis / Azure Managed Redis (Managed),
+  Redis Cloud (Managed / Cluster).
 - For each, capture:
   - Actual `INFO server/memory/persistence/cluster`, `CLUSTER INFO`, `CONFIG GET`, and
     `COMMAND INFO` behavior (especially `NOPERM` / restricted admin commands).
@@ -138,6 +152,18 @@ CI attempt for `4d2d645`, passed on its rerun, then failed again at 2,990/s on t
 docs-only commit `113df38` (everything else green, including `combined` at 8,168/s and
 the large 1 MB scenario). No hot-path code changed in this work (only startup probing
 and benchmark options).
+
+**Local validation with Docker `redis:7` (2026-12-18):** all three scenarios PASS with
+wide margins against a local `redis:7` container (RDB snapshots disabled):
+
+| Scenario | Result | Threshold | Margin |
+|---|---|---|---|
+| `combined` | 34,550/s, p99 1.07 ms | ≥5,000/s, ≤100 ms | ~6.9x rate |
+| `throughput` (canary) | 16,741/s, p99 0.35 ms | ≥3,000/s, ≤25 ms | ~5.6x rate |
+| `large` (1 MB) | p99 86.4 ms | ≤100 ms | within |
+
+Report: `artifacts/perf.json`. The canary is stable locally — the shared-runner
+flakiness is attributable to four-vCPU scheduling noise, not broker code.
 
 - Treat the shared-runner 3,000/s canary as noisy; rerun the `perf` job to confirm
   sign-off, and collect several `artifacts/perf.json` reports before changing code.

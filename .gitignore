@@ -7,6 +7,10 @@ TestResults/
 # Pack output
 artifacts/
 
+# Environment secrets
+.env
+node_modules/
+
 # Client conformance artifacts
 tests/clients/.logs/
 tests/clients/pika/__pycache__/

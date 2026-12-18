@@ -48,7 +48,7 @@
   - `public static class RedisCapabilityProbe { public static RedisCapabilities Probe(IDatabase redis, RedisDeploymentProfile? profileOverride = null); }`
   - `internal sealed record RedisProbeFacts` and `internal static class RedisCapabilityClassifier` with `Classify(RedisProbeFacts facts, RedisDeploymentProfile? profileOverride = null)`, `IsUnsafeEvictionPolicy(string? policy)`, `ParseVersion(string? version)` + `TryParseInfo`.
 
-- [ ] **Step 1: Write failing tests** in `CapabilityProfileTests.cs`
+- [x] **Step 1: Write failing tests** in `CapabilityProfileTests.cs`
   - Standard self-managed Redis 7.4.12, standalone, config accessible, noeviction, AOF enabled (`everysec`), blocking supported: `Profile=Standard`, `Experimental=false`, `VersionAtLeast7=true`, `AofAckWindow=1s`, `ReclaimCommand="XAUTOCLAIM"`, `UsesLua=false`, `UsesBlockingCommands=false`, `PersistenceGovernedByService=false`.
   - ElastiCache host `my.cache.amazonaws.com`: `Profile=Managed`, `Experimental=true`, `Provider="ElastiCache"`, `PersistenceGovernedByService=true`; CONFIG inaccessible still Managed and null facts do not throw.
   - Upstash host `eu1.upstash.io` with version 6.2: `Profile=Serverless`, `Experimental=true`, `Provider="Upstash"`, `ReclaimCommand="XAUTOCLAIM"`; version 6.0 or command unknown -> `XCLAIM`.
@@ -59,17 +59,17 @@
   - `ParseVersion` handles `7.4.12`, `7.2.4-rc1`, invalid null; `TryParseInfo` reads `# Server\r\nredis_version:7.4.12\r\n` and ignores comments/blank lines.
   - Integration (skip if no Redis): `RedisCapabilityProbe.Probe(db)` returns non-null profile, `ProbeError == null`, and `ConfigAccessible` true when `CONFIG GET` works.
 
-- [ ] **Step 2: Run tests and watch fail** (`CapabilityProfileTests` direct runner or filtered exe) — compile failure/not defined is expected.
+- [x] **Step 2: Run tests and watch fail** (`CapabilityProfileTests` direct runner or filtered exe) — compile failure/not defined is expected.
 
-- [ ] **Step 3: Implement the model, classifier, and probe**
+- [x] **Step 3: Implement the model, classifier, and probe**
   - `Probe` reads endpoint host from `redis.Multiplexer.GetEndPoints()` (DnsEndPoint/IPEndPoint); PING for reachability; runs INFO server/cluster/memory/persistence, CLUSTER INFO, CONFIG GETs, COMMAND INFO BLPOP/EVAL/XAUTOCLAIM; catches server errors per step and connection errors into `ProbeError` (sanitized, no credentials).
   - Provider/domain map and precedence exactly per design spec.
   - `AofAckWindow`: enabled+always => Zero; enabled+everysec => 1s; otherwise null. `AofFsync` from CONFIG appendfsync; `AofEnabled` from INFO persistence or CONFIG appendonly.
   - `RedisCapabilityClassifier.Classify` is pure and used by `Probe`.
 
-- [ ] **Step 4: Build and run Redis suite**; all pure tests pass (integration skips locally if Redis absent).
+- [x] **Step 4: Build and run Redis suite**; all pure tests pass (integration skips locally if Redis absent).
 
-- [ ] **Step 5: Commit** `feat: probe Redis capability profiles`
+- [x] **Step 5: Commit** `feat: probe Redis capability profiles`
 
 ---
 
@@ -90,24 +90,24 @@
   - `RedisStreamRouteEngine(..., RedisMirrorPolicy? mirrorPolicy = null, RedisCapabilityOptions? capabilityOptions = null)`
   - `EngineHealth.Profile` / `ProfileExperimental`.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - Pure `RedisDurabilityGate.Evaluate`: ProbeError -> `ProbeFailed`; allkeys-lru/volatile-ttl -> `Eviction`; noeviction -> none; Standard AOF false or fsync `no` -> `MissingAof`; Managed/Serverless/hosted provider with AOF false -> no AOF issue; self-managed Cluster AOF false/fsync no -> `ClusterNonAof`; hosted Cluster AOF false -> none.
   - `Enforce` with Refuse throws `BrokerConfigurationException` whose message mentions profile and fixes; Warn writes a `RedisDurabilityWarning` log entry (capture via `IBrokerLogSink`); Off writes nothing and does not throw; clean capabilities log nothing.
   - Engine integration (skip if no Redis): `Capabilities` non-null, `GetEngineHealth().Profile` matches `Capabilities.Profile` lowercase and `ProfileExperimental` matches; memory-only engine (null db) has `Capabilities == null` and null health profile.
   - Existing Redis integration tests that used the default `enforceEvictionGate:true` against local AOF-off Redis get explicit `enforceEvictionGate:false` (or `Managed` profile only in the eviction-gate test so it exercises eviction without needing AOF); add `Capabilities` assertions where helpful.
 
-- [ ] **Step 2: Run tests and watch new gate/engine tests fail.**
+- [x] **Step 2: Run tests and watch new gate/engine tests fail.**
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
   - `RedisDurabilityGate.Enforce`: Off success; Refuse throws `BrokerConfigurationException` listing issue details; Warn logs `BrokerLogEvent.RedisDurabilityWarning` at Warning with `profile`, `issues` data.
   - Engine ctor: probe when redis != null; log `RedisProfileDetected` (Information) with `profile`, `experimental`, `provider`; effective policy = `!enforceEvictionGate ? Off : (capabilityOptions?.DurabilityPolicy ?? Refuse)`; `Enforce` before replay inside existing try/catch cleanup; keep drainer/cleanup order.
   - `GetEngineHealth` sets `Profile`/`ProfileExperimental`.
   - Update `Eviction_gate_refuses_unsafe_policy` to pass `capabilityOptions: new() { Profile = RedisDeploymentProfile.Managed }` for its noeviction success path (keeps testing eviction while skipping AOF on local CI Redis), and opt out remaining default-true tests with `enforceEvictionGate: false`.
   - Update any benchmark Host? BenchmarkHost already passes `enforceEvictionGate: true`; switch its engine to `capabilityOptions: new() { DurabilityPolicy = RedisDurabilityPolicy.Warn }` to avoid failing perf CI with AOF off (unless we confirm Redis AOF; keep Warn).
 
-- [ ] **Step 4: Build + run Broker/Redis/Hosting/Benchmark compile; run Redis suite green.**
+- [x] **Step 4: Build + run Broker/Redis/Hosting/Benchmark compile; run Redis suite green.**
 
-- [ ] **Step 5: Commit** `feat: gate Redis startup on capability and durability checks`
+- [x] **Step 5: Commit** `feat: gate Redis startup on capability and durability checks`
 
 ---
 
@@ -123,11 +123,11 @@
 - Consumes: Task 1 `RedisCapabilityOptions`, `RedisDurabilityPolicy`, `RedisDeploymentProfile`; Task 2 engine ctor.
 - Produces: Hosting options keys `Redis:Profile`, `Redis:DurabilityPolicy`.
 
-- [ ] **Step 1: Add failing binding assertions**: `RedisMQ:Redis:Profile=Serverless`, `RedisMQ:Redis:DurabilityPolicy=Warn` bind; defaults `Profile==null`, `DurabilityPolicy==Refuse`; config with `EnforceEvictionGate=false` still binds false (engine mapping covered in Task 2 by inspecting/creating? add a DI test asserting `IRouteEngine` created with unreachable Redis and EnforceEvictionGate=false starts, already existing HostingLifecycle test).
-- [ ] **Step 2: Run Hosting suite, watch fail.**
-- [ ] **Step 3: Implement options + CreateEngine mapping.**
-- [ ] **Step 4: Run Hosting + Management tests green.**
-- [ ] **Step 5: Commit** `feat: bind Redis profile and durability policy in hosting`
+- [x] **Step 1: Add failing binding assertions**: `RedisMQ:Redis:Profile=Serverless`, `RedisMQ:Redis:DurabilityPolicy=Warn` bind; defaults `Profile==null`, `DurabilityPolicy==Refuse`; config with `EnforceEvictionGate=false` still binds false (engine mapping covered in Task 2 by inspecting/creating? add a DI test asserting `IRouteEngine` created with unreachable Redis and EnforceEvictionGate=false starts, already existing HostingLifecycle test).
+- [x] **Step 2: Run Hosting suite, watch fail.**
+- [x] **Step 3: Implement options + CreateEngine mapping.**
+- [x] **Step 4: Run Hosting + Management tests green.**
+- [x] **Step 5: Commit** `feat: bind Redis profile and durability policy in hosting`
 
 ---
 
@@ -141,14 +141,14 @@
 - Modify: `docs/DEVELOPMENT.md`, `docs/index.md` (milestone status, test counts from real run)
 - Ensure: no stale "profiles remaining" text.
 
-- [ ] **Step 1: Write docs**
-- [ ] **Step 2: Full Release build + all suites + client matrix (or at least dotnet test) and update counts from actual output**
-- [ ] **Step 3: Commit** `docs: document Redis capability profiles and durability contract`
+- [x] **Step 1: Write docs**
+- [x] **Step 2: Full Release build + all suites + client matrix (or at least dotnet test) and update counts from actual output**
+- [x] **Step 3: Commit** `docs: document Redis capability profiles and durability contract`
 
 ---
 
 ### Task 5: Final verification and push
 
-- [ ] Release build 0 warnings/errors; run Broker, Conformance, Redis, Hosting, Management suites; run client matrix if feasible.
-- [ ] Fresh-context review against design spec; fix any real blocker/major with RED->GREEN tests.
-- [ ] Update ledger, push to `origin/main` (user requested no confirmations), watch CI all jobs, report.
+- [x] Release build 0 warnings/errors; run Broker, Conformance, Redis, Hosting, Management suites; run client matrix if feasible.
+- [x] Fresh-context review against design spec; fix any real blocker/major with RED->GREEN tests.
+- [x] Update ledger, push to `origin/main` (user requested no confirmations), watch CI all jobs, report.
