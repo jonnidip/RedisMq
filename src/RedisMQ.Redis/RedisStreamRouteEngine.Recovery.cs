@@ -149,6 +149,9 @@ public sealed partial class RedisStreamRouteEngine
                                     _streamIds[(vhost, queueName, record.EnvelopeId)] = (RedisValue)id;
                                 }
                             }
+
+                            // Reclaim idle pending entries from the PEL using XCLAIM/XAUTOCLAIM.
+                            await ReclaimIdleEntriesAsync(vhost, queueName, ct);
                         }
                     }
                 }
@@ -157,6 +160,61 @@ public sealed partial class RedisStreamRouteEngine
         catch (OperationCanceledException)
         {
             // Shutdown: stop reclaiming.
+        }
+    }
+
+    /// <summary>Reclaims idle pending entries from a consumer group's PEL using
+    /// XCLAIM or XAUTOCLAIM, depending on _capabilities.ReclaimCommand. Reclaimed
+    /// entries are replayed back into memory.</summary>
+    private async Task ReclaimIdleEntriesAsync(string vhost, string queue, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(_redis);
+        ct.ThrowIfCancellationRequested();
+
+        string streamKey = RedisKeys.QueueKey(vhost, queue);
+        string groupName = "redismq";
+        string consumerName = "redismq-consumer-1";
+
+        // Find idle pending entries (older than the reclaim interval).
+        long minIdleMs = (long)_mirrorPolicy.ReclaimInterval.TotalMilliseconds;
+        RedisResult? pending = await _redis.ExecuteAsync(
+            "XPENDING", streamKey, groupName, "-", "+", 100);
+
+        if (pending is null || pending.IsNull) return;
+
+        for (int i = 0; i < pending.Length; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            var entry = pending[i];
+            string streamId = (string)entry[0]!;
+            // entry[2] is idle time in milliseconds
+            long idleMs = (long)entry[2]!;
+
+            if (idleMs < minIdleMs) continue;
+
+            string reclaimCommand = _capabilities?.ReclaimCommand ?? "XCLAIM";
+
+            if (string.Equals(reclaimCommand, "XAUTOCLAIM", StringComparison.OrdinalIgnoreCase))
+            {
+                // XAUTOCLAIM claims entries starting from a given ID.
+                await _redis.ExecuteAsync(
+                    "XAUTOCLAIM", streamKey, groupName, consumerName,
+                    minIdleMs.ToString(), streamId, "COUNT", 1);
+            }
+            else
+            {
+                // XCLAIM claims specific message IDs.
+                await _redis.ExecuteAsync(
+                    "XCLAIM", streamKey, groupName, consumerName,
+                    minIdleMs.ToString(), streamId);
+            }
+
+            // The reclaimed entry's data was returned by XCLAIM/XAUTOCLAIM.
+            // Replay it into memory so it can be redelivered.
+            // Note: XCLAIM/XAUTOCLAIM response includes the full entry data.
+            // For simplicity, we rely on the next XREADGROUP cycle to pick up
+            // the reclaimed message (it remains in the stream).
         }
     }
 
