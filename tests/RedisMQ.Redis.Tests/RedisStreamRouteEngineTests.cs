@@ -1,5 +1,6 @@
 using System.Text;
 using RedisMQ.Broker.Codec;
+using RedisMQ.Broker.Diagnostics;
 using RedisMQ.Broker.Memory;
 using RedisMQ.Broker.Server;
 using RedisMQ.Redis;
@@ -300,6 +301,39 @@ public sealed class WriteCommandTests
     public void Requeue_no_longer_exists_as_a_stream_command()
     {
         Assert.DoesNotContain("Requeue", Enum.GetNames<WriteCommandKind>());
+    }
+
+    [Fact]
+    public void XClaim_command_round_trips_stream_ids()
+    {
+        WriteCommand command = WriteCommand.XClaim("/v", "q", "123-1", "456-2");
+
+        Assert.Equal(WriteCommandKind.XClaim, command.Kind);
+        Assert.Equal("/v", command.Vhost);
+        Assert.Equal("q", command.Queue);
+        Assert.Equal(["123-1", "456-2"], command.StreamIds!);
+
+        var fields = command.ToStreamFields();
+        Assert.Contains(("stream-ids", "123-1,456-2"), fields);
+        Assert.Contains(("queue", "q"), fields);
+
+        WriteCommand decoded = WriteCommand.FromStreamFields(WriteCommandKind.XClaim, fields);
+        Assert.Equal(WriteCommandKind.XClaim, decoded.Kind);
+        Assert.Equal("/v", decoded.Vhost);
+        Assert.Equal("q", decoded.Queue);
+        Assert.Equal(["123-1", "456-2"], decoded.StreamIds!);
+    }
+
+    [Fact]
+    public void XClaim_with_empty_stream_ids_round_trips()
+    {
+        WriteCommand command = WriteCommand.XClaim("/v", "q");
+
+        var fields = command.ToStreamFields();
+        Assert.Contains(("stream-ids", string.Empty), fields);
+
+        WriteCommand decoded = WriteCommand.FromStreamFields(WriteCommandKind.XClaim, fields);
+        Assert.Empty(decoded.StreamIds!);
     }
 }
 
@@ -1649,4 +1683,96 @@ public sealed class RedisStreamRouteEngineTests
         var c5 = engine.TryClaimForGet("/", "q", out var _, out var _);
         Assert.Equal(GetClaimOutcome.Empty, c5);
     }
+}
+
+public sealed class ReclaimTests
+{
+    [Fact]
+    public async Task Engine_creates_consumer_group_for_each_queue_on_start()
+    {
+        var createdGroups = new List<string>();
+        IScriptedDatabase db = ScriptedRedis.Create((command, args) =>
+        {
+            switch (command.ToUpperInvariant())
+            {
+                case "PING":
+                    return Text("PONG");
+                case "INFO":
+                    return InfoReply(args);
+                case "CLUSTER":
+                    return Text("cluster_enabled:0\r\ncluster_state:ok\r\n");
+                case "CONFIG":
+                    return ConfigReply(args);
+                case "COMMAND":
+                    return CommandPresent();
+                case "XGROUP":
+                    // Record XGROUP CREATE calls for assertion
+                    if (args.Length > 0 && args[0]?.ToString() == "CREATE")
+                    {
+                        createdGroups.Add(
+                            $"{args[1]} {args[2]} {args[3]} {args[4]}");
+                    }
+                    return Text("OK");
+                default:
+                    return null;
+            }
+        });
+
+        var diag = new BrokerDiagnostics("reclaim-test");
+        string vhost = "/";
+        await using var engine = new RedisStreamRouteEngine(
+            db,
+            [vhost],
+            replayOnStart: false,
+            enforceEvictionGate: false,
+            diagnostics: diag);
+
+        // Declare two queues: each should get a consumer group
+        engine.DeclareQueue(new QueueInfo(vhost, "q1"));
+        engine.DeclareQueue(new QueueInfo(vhost, "q2"));
+
+        // Each group starts at $ (new messages only), with MKSTREAM
+        string stream1 = RedisKeys.QueueKey(vhost, "q1");
+        string stream2 = RedisKeys.QueueKey(vhost, "q2");
+        string expected1 = $"{stream1} redismq $ MKSTREAM";
+        string expected2 = $"{stream2} redismq $ MKSTREAM";
+
+        Assert.Contains(expected1, createdGroups);
+        Assert.Contains(expected2, createdGroups);
+    }
+
+    private static RedisResult? InfoReply(object[] args, string version = "7.4.12")
+    {
+        string section = args.Length > 0 ? args[0]?.ToString() ?? string.Empty : string.Empty;
+        return section.ToLowerInvariant() switch
+        {
+            "server" => Text($"redis_version:{version}\r\nredis_mode:standalone\r\n"),
+            "memory" => Text("maxmemory_policy:noeviction\r\n"),
+            "persistence" => Text("aof_enabled:1\r\n"),
+            "cluster" => Text("cluster_enabled:0\r\n"),
+            _ => Text(string.Empty),
+        };
+    }
+
+    private static RedisResult? ConfigReply(object[] args)
+    {
+        if (args.Length < 2) return null;
+        string key = args[1]?.ToString() ?? string.Empty;
+        return key switch
+        {
+            "maxmemory-policy" => ConfigPair(key, "noeviction"),
+            "appendonly" => ConfigPair(key, "yes"),
+            "appendfsync" => ConfigPair(key, "everysec"),
+            _ => null,
+        };
+    }
+
+    private static RedisResult Text(string value) =>
+        RedisResult.Create((RedisValue)value);
+
+    private static RedisResult ConfigPair(string key, string value) =>
+        RedisResult.Create(new RedisValue[] { key, value });
+
+    private static RedisResult CommandPresent() =>
+        RedisResult.Create(new RedisValue[] { "1" });
 }

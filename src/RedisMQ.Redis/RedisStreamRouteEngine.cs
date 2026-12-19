@@ -55,6 +55,10 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
     private readonly Dictionary<(string Vhost, string Queue, ulong EnvelopeId), RedisValue> _streamIds = [];
     private readonly object _streamIdsLock = new();
 
+    // Consumer groups created for queue streams, so reclaimed messages can be read
+    // back via XREADGROUP and idle PEL entries reclaimed with XCLAIM/XAUTOCLAIM.
+    private readonly HashSet<(string Vhost, string Queue)> _consumerGroups = [];
+
     /// <summary>
     /// Creates the engine. <paramref name="redis"/> may be null (e.g. Redis
     /// unavailable); in that case all writes go to memory only and no drainer
@@ -333,6 +337,15 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
     public QueueInfo? DeclareQueue(QueueInfo queue)
     {
         var prior = _memory.DeclareQueue(queue);
+
+        // Create a consumer group for new queues so the reclaim reader can track
+        // their pending entries. Existing queues (replayed on startup) get groups
+        // created by ReplayAsync instead.
+        if (prior is null && _redis is not null)
+        {
+            _ = CreateConsumerGroupAsync(queue.Vhost, queue.Name, _stopCts.Token);
+        }
+
         EnqueueCommand(WriteCommand.DeclareQueue(
             queue.Vhost,
             queue.Name,
@@ -1071,6 +1084,17 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
                 string queueKey = RedisKeys.QueueKey(vhost, queueName);
                 var queueResult = await _redis.ExecuteAsync("XRANGE", queueKey, "-", "+");
                 await ReplayQueueEntriesAsync(vhost, queueName, queueResult);
+            }
+        }
+
+        // Create consumer groups for all replayed queues so the reclaim reader can
+        // track their pending entries. Groups start at $ so only new messages after
+        // group creation are tracked; replayed entries are already in memory.
+        foreach (string vhost in VhostsSnapshot())
+        {
+            foreach (string queueName in _memory.QueueNamesOfVhost(vhost))
+            {
+                _ = CreateConsumerGroupAsync(vhost, queueName, _stopCts.Token);
             }
         }
     }

@@ -61,6 +61,29 @@ public sealed partial class RedisStreamRouteEngine
             Math.Clamp(policy.ResyncInterval.TotalMilliseconds, 100, 60_000)),
     };
 
+    /// <summary>Creates a consumer group for a queue stream, starting at $ so only
+    /// messages appended after group creation are tracked by the PEL. Existing entries
+    /// are recovered by replay instead. Ignores BUSYGROUP if the group already exists.</summary>
+    private Task CreateConsumerGroupAsync(string vhost, string queue, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(_redis);
+        ct.ThrowIfCancellationRequested();
+
+        string streamKey = RedisKeys.QueueKey(vhost, queue);
+        string groupName = "redismq";
+
+        try
+        {
+            _redis.Execute("XGROUP", "CREATE", streamKey, groupName, "$", "MKSTREAM");
+        }
+        catch (RedisServerException ex) when (ex.Message.Contains("BUSYGROUP", StringComparison.OrdinalIgnoreCase))
+        {
+            // Group already exists: nothing to do.
+        }
+
+        return Task.CompletedTask;
+    }
+
     /// <summary>Wakes on the resync interval and, while a rebuild is owed and Redis
     /// is connected, enqueues one <see cref="WriteCommandKind.ResyncTopology"/>
     /// command into the drainer. Running it through the channel preserves ordering
