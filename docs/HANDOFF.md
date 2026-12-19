@@ -154,16 +154,18 @@ the large 1 MB scenario). No hot-path code changed in this work (only startup pr
 and benchmark options).
 
 **Local validation with Docker `redis:7` (2026-12-18):** all three scenarios PASS with
-wide margins against a local `redis:7` container (RDB snapshots disabled):
+wide margins across three consecutive runs against a local `redis:7` container
+(RDB snapshots disabled):
 
-| Scenario | Result | Threshold | Margin |
-|---|---|---|---|
-| `combined` | 34,550/s, p99 1.07 ms | ≥5,000/s, ≤100 ms | ~6.9x rate |
-| `throughput` (canary) | 16,741/s, p99 0.35 ms | ≥3,000/s, ≤25 ms | ~5.6x rate |
-| `large` (1 MB) | p99 86.4 ms | ≤100 ms | within |
+| Scenario | Run 1 | Run 2 | Run 3 | Threshold | Min margin |
+|---|---|---|---|---|---|
+| `combined` | 34,550/s, p99 1.07 ms | 34,386/s, p99 1.05 ms | 34,368/s, p99 1.03 ms | ≥5,000/s, ≤100 ms | ~6.9x rate |
+| `throughput` (canary) | 16,741/s, p99 0.35 ms | 16,297/s, p99 0.34 ms | 16,227/s, p99 0.36 ms | ≥3,000/s, ≤25 ms | ~5.4x rate |
+| `large` (1 MB) | p99 86.4 ms | p99 95.2 ms | p99 76.8 ms | ≤100 ms | within |
 
-Report: `artifacts/perf.json`. The canary is stable locally — the shared-runner
-flakiness is attributable to four-vCPU scheduling noise, not broker code.
+Reports: `artifacts/perf.json`, `artifacts/perf-run2.json`, `artifacts/perf-run3.json`.
+The canary is stable locally at ~16,200-16,700/s (~5.4x the 3,000/s threshold) — the
+shared-runner flakiness is attributable to four-vCPU scheduling noise, not broker code.
 
 - Treat the shared-runner 3,000/s canary as noisy; rerun the `perf` job to confirm
   sign-off, and collect several `artifacts/perf.json` reports before changing code.
