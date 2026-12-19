@@ -165,6 +165,16 @@ public sealed record WriteCommand
         StreamIds = streamIds,
     };
 
+    /// <summary>Reclaims idle pending entries from a consumer group's PEL using
+    /// XCLAIM or XAUTOCLAIM, depending on the probed server capabilities.</summary>
+    public static WriteCommand XClaim(string vhost, string queue, params string[] streamIds) => new()
+    {
+        Kind = WriteCommandKind.XClaim,
+        Vhost = vhost,
+        Queue = queue,
+        StreamIds = streamIds,
+    };
+
     /// <summary>One ordered batch the drainer applies in a single iteration.</summary>
     public static WriteCommand Delta(params WriteCommand[] batch) => new()
     {
@@ -301,6 +311,11 @@ public sealed record WriteCommand
                 fields.Add(("queue", Queue ?? string.Empty));
                 fields.Add(("stream-ids", string.Join(',', StreamIds ?? [])));
                 break;
+
+            case WriteCommandKind.XClaim:
+                fields.Add(("queue", Queue ?? string.Empty));
+                fields.Add(("stream-ids", string.Join(',', StreamIds ?? [])));
+                break;
         }
 
         return fields.ToArray();
@@ -391,6 +406,11 @@ public sealed record WriteCommand
                 dict.GetValueOrDefault("queue") ?? string.Empty,
                 ParseStreamIds(dict.GetValueOrDefault("stream-ids"))),
 
+            WriteCommandKind.XClaim => XClaim(
+                vhost,
+                dict.GetValueOrDefault("queue") ?? string.Empty,
+                ParseStreamIds(dict.GetValueOrDefault("stream-ids"))),
+
             WriteCommandKind.Delta => throw new InvalidOperationException("delta commands are not replayed"),
 
             WriteCommandKind.ResyncTopology => throw new InvalidOperationException("resync commands are not replayed"),
@@ -452,6 +472,7 @@ public enum WriteCommandKind
     DeleteQueue,
     Remove,
     RemoveStreamIds,
+    XClaim,
     Delta,
     ResyncTopology,
 }

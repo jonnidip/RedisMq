@@ -743,6 +743,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
     private static bool IsBarrier(WriteCommand command) =>
         command.Kind is WriteCommandKind.Delta
             or WriteCommandKind.Remove
+            or WriteCommandKind.XClaim
             or WriteCommandKind.DeleteQueue
             or WriteCommandKind.ResyncTopology
             or WriteCommandKind.DeclareExchange
