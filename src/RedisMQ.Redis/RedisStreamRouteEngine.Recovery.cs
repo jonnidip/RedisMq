@@ -59,6 +59,8 @@ public sealed partial class RedisStreamRouteEngine
             Math.Clamp(policy.RetryDelay.TotalMilliseconds, 0, 1000)),
         ResyncInterval = TimeSpan.FromMilliseconds(
             Math.Clamp(policy.ResyncInterval.TotalMilliseconds, 100, 60_000)),
+        ReclaimInterval = TimeSpan.FromMilliseconds(
+            Math.Clamp(policy.ReclaimInterval.TotalMilliseconds, 10_000, 3_600_000)),
     };
 
     /// <summary>Creates a consumer group for a queue stream, starting at $ so only
@@ -82,6 +84,80 @@ public sealed partial class RedisStreamRouteEngine
         }
 
         return Task.CompletedTask;
+    }
+
+    /// <summary>Periodically reads new messages via XREADGROUP (adding them to the PEL)
+    /// and replays them into memory. Runs alongside the drainer as a background task.</summary>
+    private async Task ReclaimSchedulerAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(_mirrorPolicy.ReclaimInterval);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct))
+            {
+                if (!IsRedisConnected) continue;
+
+                foreach (string vhost in VhostsSnapshot())
+                {
+                    ct.ThrowIfCancellationRequested();
+
+                    foreach (string queueName in _memory.QueueNamesOfVhost(vhost))
+                    {
+                        ct.ThrowIfCancellationRequested();
+
+                        if (_redis is null) continue;
+
+                        string streamKey = RedisKeys.QueueKey(vhost, queueName);
+                        string groupName = "redismq";
+                        string consumerName = "redismq-consumer-1";
+
+                        // Read new messages via XREADGROUP (adds them to the PEL).
+                        RedisResult? result = await _redis.ExecuteAsync(
+                            "XREADGROUP", "GROUP", groupName, consumerName,
+                            "COUNT", 16, "BLOCK", 5000, "STREAMS", streamKey, ">");
+
+                        if (result is null || result.IsNull) continue;
+
+                        for (int i = 0; i < result.Length; i++)
+                        {
+                            var streamEntry = result[i];
+                            var entries = streamEntry[1]!;
+
+                            for (int j = 0; j < entries.Length; j++)
+                            {
+                                var entry = entries[j];
+                                string id = (string)entry[0]!;
+                                var fields = (string[])entry[1]!;
+
+                                var dict = new Dictionary<string, string>(StringComparer.Ordinal);
+                                for (int k = 0; k < fields.Length; k += 2)
+                                {
+                                    dict[fields[k]!] = fields[k + 1]!;
+                                }
+
+                                var record = StreamCodec.DecodeEnqueue(
+                                    dict.Select(kv => (kv.Key, kv.Value)).ToList());
+                                var message = new InMemoryMessage(
+                                    record.Properties, record.Body, record.Exchange,
+                                    record.RoutingKey, record.EnvelopeId, record.Redelivered,
+                                    record.ExpiresAt, record.DeliveryCount);
+
+                                _memory.ReplayEnqueue(vhost, queueName, message);
+
+                                lock (_streamIdsLock)
+                                {
+                                    _streamIds[(vhost, queueName, record.EnvelopeId)] = (RedisValue)id;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Shutdown: stop reclaiming.
+        }
     }
 
     /// <summary>Wakes on the resync interval and, while a rebuild is owed and Redis

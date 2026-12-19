@@ -32,6 +32,10 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
     private readonly CancellationTokenSource _stopCts = new();
     private readonly RedisCapabilities? _capabilities;
 
+    // Reclaim task: reads new messages via XREADGROUP (adding them to the PEL) and
+    // periodically sweeps idle pending entries with XCLAIM/XAUTOCLAIM.
+    private readonly Task? _reclaimTask;
+
     // Mirror health: written by the drainer and the protocol path, read under
     // _healthLock by GetEngineHealth.
     private readonly object _healthLock = new();
@@ -109,6 +113,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
                 {
                     _resyncSchedulerTask = Task.Run(() => ResyncSchedulerAsync(_stopCts.Token));
                 }
+                _reclaimTask = Task.Run(() => ReclaimSchedulerAsync(_stopCts.Token));
             }
 
             if (replayOnStart && redis is not null)

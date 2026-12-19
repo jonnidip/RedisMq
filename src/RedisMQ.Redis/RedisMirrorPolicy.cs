@@ -29,4 +29,8 @@ public sealed record RedisMirrorPolicy
     /// <summary>How often the recovery scheduler checks for pending work, clamped
     /// to 100 ms..1 min.</summary>
     public TimeSpan ResyncInterval { get; init; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>How often the reclaim scheduler sweeps the PEL for idle entries,
+    /// clamped to 10 s..1 h.</summary>
+    public TimeSpan ReclaimInterval { get; init; } = TimeSpan.FromSeconds(30);
 }
