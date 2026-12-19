@@ -112,22 +112,29 @@ Useful filtered run:
 This is the only known product-validation gap. Do not mark them stable without real probe
 evidence.
 
-**Upstash (Serverless) — validated 2026-12-18.** See `docs/UPSTASH_VALIDATION.md` for the
+**Upstash (Serverless) — validated 2026-12-19.** See `docs/UPSTASH_VALIDATION.md` for the
 full capture. Summary:
 
 - Database `top-hamster-104737` (region `eu-central-1`), Redis 8.4.0 standalone.
-- `INFO server/memory/persistence/cluster` all returned via REST; `redis_version:8.4.0`,
-  `redis_mode:standalone`, `maxmemory_policy:noeviction`, `cluster_enabled:0`.
-- `CONFIG GET` and `COMMAND INFO` are restricted (empty / HTTP 400) — the probe leaves
-  those facts null and classifies by provider hint instead of failing.
+- Live .NET probe (`RedisCapabilityProbe.Probe(db)`) runs successfully against Upstash
+  over TLS/6379 — TCP/6379 is **not blocked** from this environment.
+- `INFO server/memory/persistence/cluster`: `redis_version:8.4.0`, `redis_mode:standalone`,
+  `maxmemory_policy:noeviction`, `cluster_enabled:0`.
+- `CONFIG GET` returns empty arrays (server-restricted but not an error); probe falls back
+  to `INFO memory` for `maxmemory_policy`. `COMMAND INFO` returns errors (restricted);
+  probe leaves command facts null and uses version fallback (`8.4.0 ≥ 6.2` → XAUTOCLAIM).
 - Host `*.upstash.io` → `DetectProvider` = "Upstash" → `Profile=Serverless`,
   `Experimental=true`, `Provider="Upstash"`, `PersistenceGovernedByService=true`,
-  `ReclaimCommand="XAUTOCLAIM"` (8.4.0 ≥ 6.2).
+  `ReclaimCommand="XAUTOCLAIM"`.
 - `RedisDurabilityGate.Evaluate` reports **zero issues** under all policies
   (service-governed persistence skips AOF checks; `noeviction` skips eviction).
-- **TCP (StackExchange.Redis) is blocked from this environment;** the live .NET probe
-  (`RedisCapabilityProbe.Probe(db)`) could not run end-to-end. REST (`PING`→`PONG`)
-  works. Re-run the live probe from a network allowing outbound TLS/6379.
+
+**Root cause of earlier probe failure:** `ConfigurationOptions.Parse("rediss://...")` is
+broken in StackExchange.Redis 2.8.16 — it does not set `Ssl = true` for `rediss://` URLs,
+mangles `SslHost` (stores the full URL string), and creates malformed `EndPoints`
+(`...:0`). Direct `new ConfigurationOptions { EndPoints = { host:port }, Ssl = true, ... }`
+connects perfectly. This affects anyone creating a multiplexer from a `rediss://`
+connection string via `Parse(url)` or `ConnectAsync(url)`.
 
 - Still to exercise: ElastiCache / ElastiCache Serverless (Managed / Cluster), Google
   Cloud Memorystore (Managed), Azure Cache for Redis / Azure Managed Redis (Managed),

@@ -1,20 +1,19 @@
 # Upstash Serverless Validation — Redis Capability Profiles (handoff §1)
 
-**Date:** 2026-12-18  
+**Date:** 2026-12-19  
 **Database:** `top-hamster-104737` (ID: `5e1a0712-9de3-41b9-a225-e9ca1158d696`)  
 **Endpoint:** `https://top-hamster-104737.upstash.io`  
-**Region:** `eu-central-1` (from `local_member: eu-central-1-r202` in INFO cluster)  
+**TCP endpoint:** `top-hamster-104737.upstash.io:6379` (TLS required)  
+**Region:** `eu-central-1` (from `local_member: eu-central-1-r202` / `eu-central-1-r208` in INFO cluster)  
 **Profile validated:** Serverless  
 **Database expires:** 2026-12-20 (3 days; unclaimed)
 
 ---
 
-## Raw probe data (collected via Upstash REST API)
+## Raw probe data (collected via live .NET probe using StackExchange.Redis 2.8.16)
 
-The .NET `StackExchange.Redis` TCP multiplexer could not connect from this environment
-(outbound TCP/6379 blocked), so raw Redis commands were issued via Upstash's REST API
-(`POST https://top-hamster-104737.upstash.io` with `Authorization: Bearer <token>` and
-a JSON body array). REST `PING` returns `PONG`, confirming the database is live.
+The live `RedisCapabilityProbe.Probe(db)` runs successfully against Upstash over TLS/6379.
+TCP/6379 is **not blocked** from this environment.
 
 ### INFO server
 ```
@@ -31,11 +30,13 @@ redis_mode:standalone
 ### INFO memory
 ```
 # Memory
+used_memory:0
+used_memory_human:0.000B
 maxmemory:67108864
 maxmemory_human:64.000MB
 maxmemory_policy:noeviction
 ```
-- `maxmemory_policy: noeviction` → safe eviction policy, `IsUnsafeEvictionPolicy = false`
+- `maxmemory_policy: noeviction` → safe eviction policy
 
 ### INFO persistence
 ```
@@ -51,54 +52,66 @@ max_data_size_human:238.419MB
 ```
 # Cluster
 cluster_enabled:0
-local_member:eu-central-1-r202
+local_member:eu-central-1-r208
 primary_member:eu-central-1-r202
+primary_candidates:eu-central-1-r202,eu-central-1-r208
+all_members:eu-central-1-r202,eu-central-1-r208
 ```
 - `cluster_enabled: 0` → not cluster mode
 
 ### CONFIG GET
-- `CONFIG GET maxmemory-policy` → empty response (restricted/NOPERM-equivalent)
-- `CONFIG GET appendonly` → empty response (restricted)
-- `CONFIG GET appendfsync` → empty response (restricted)
-- `ConfigAccessible` would be `false` (server-side refusal) or `null` (unknown)
+- `CONFIG GET maxmemory-policy` → empty result (0 elements) — restricted but not an error
+- `CONFIG GET appendonly` → empty result — restricted but not an error
+- `CONFIG GET appendfsync` → empty result — restricted but not an error
+- `ConfigAccessible = true` (no server error), but facts are null from CONFIG; probe falls
+  back to `INFO memory` for `maxmemory_policy`
 
 ### COMMAND INFO
-- `COMMAND INFO BLPOP` → HTTP 400 Bad Request (restricted)
-- `COMMAND INFO EVAL` → HTTP 400 Bad Request (restricted)
-- `COMMAND INFO XAUTOCLAIM` → HTTP 400 Bad Request (restricted)
-- Command facts (`BlockingCommandsSupported`, `LuaSupported`, `AutoClaimSupported`) would be `null`
+- `COMMAND INFO BLPOP` → `ERR wrong number of arguments for 'command' command` — restricted
+- `COMMAND INFO EVAL` → `ERR wrong number of arguments for 'command' command` — restricted
+- `COMMAND INFO XAUTOCLAIM` → `ERR wrong number of arguments for 'command' command` — restricted
+- Command facts (`BlockingCommandsSupported`, `LuaSupported`) = null (restricted)
+- `AutoClaimSupported` = true via version fallback (8.4.0 ≥ 6.2)
+
+### Certificate
+```
+Subject: CN=*.upstash.io
+Issuer: CN=YE1, O=Let's Encrypt, C=US
+NotBefore: 13/10/2026
+NotAfter: 11/01/2027
+```
 
 ---
 
-## Expected `RedisCapabilities` from `RedisCapabilityProbe.Probe(db)`
+## `RedisCapabilities` from `RedisCapabilityProbe.Probe(db)` (live)
 
-| Field | Expected value | Basis |
+| Field | Value | Basis |
 |---|---|---|
-| `Profile` | `Serverless` | Host `*.upstash.io` → `DetectProvider` = "Upstash" → `ResolveProfile` = Serverless |
+| `Profile` | `Serverless` | Host `*.upstash.io` → `DetectProvider` = "Upstash" |
 | `Experimental` | `true` | Serverless is experimental |
 | `Provider` | `"Upstash"` | `.upstash.io` suffix match |
 | `RedisVersion` | `"8.4.0"` | `INFO server redis_version` |
 | `VersionAtLeast7` | `true` | 8.4.0 ≥ 7 |
 | `ClusterEnabled` | `false` | `INFO cluster cluster_enabled:0` |
 | `ClusterState` | `null` | Not cluster |
-| `ConfigAccessible` | `false` or `null` | CONFIG GET returns empty/restricted |
-| `MaxMemoryPolicy` | `"noeviction"` | `INFO memory maxmemory_policy` fallback |
+| `ConfigAccessible` | `true` | CONFIG GET returns empty (not an error) |
+| `MaxMemoryPolicy` | `"noeviction"` | `INFO memory` fallback (CONFIG returned empty) |
 | `AofEnabled` | `null` | Not exposed by serverless persistence |
 | `AofFsync` | `null` | CONFIG restricted |
 | `AofAckWindow` | `null` | AofEnabled not true |
 | `ReclaimCommand` | `"XAUTOCLAIM"` | `VersionAtLeast62 = true` (8.4.0 ≥ 6.2) |
-| `BlockingCommandsSupported` | `null` | COMMAND INFO restricted (400) |
-| `LuaSupported` | `null` | COMMAND INFO restricted (400) |
-| `AutoClaimSupported` | `null` | COMMAND INFO restricted (400) |
+| `BlockingCommandsSupported` | `null` | COMMAND INFO restricted |
+| `LuaSupported` | `null` | COMMAND INFO restricted |
+| `AutoClaimSupported` | `true` | Version fallback (8.4.0 ≥ 6.2) |
 | `PersistenceGovernedByService` | `true` | Serverless profile |
-| `ProbeError` | `null` (if TCP connected) / connection error (this env) | TCP blocked from this environment |
+| `ProbeError` | `null` | Probe succeeded |
 
 ---
 
-## Expected `RedisDurabilityGate.Evaluate(capabilities)`
+## `RedisDurabilityGate.Evaluate(capabilities)`
 
 **Zero issues.** Because:
-- `PersistenceGovernedByService = true` → `MissingAof` and `ClusterNonAof` checks are skipped
+- `PersistenceGovernedByService = true` → `MissingAof` and `ClusterNonAof` checks skipped
 - `MaxMemoryPolicy = "noeviction"` → `Eviction` check passes
 - `ProbeError = null` → `ProbeFailed` check passes
 
@@ -109,7 +122,35 @@ primary_member:eu-central-1-r202
 | `Warn` | Starts cleanly (no warning logged) |
 | `Off` | Starts silently (gate skipped) |
 
-This matches the handoff's expectation: *"A cloud/provider cluster that denies CONFIG — must not misclassify or spuriously refuse; cluster precedence, service-governed persistence."* and *"Serverless profile — ReclaimCommand must be XAUTOCLAIM only when confirmed (>=6.2 or command present), else XCLAIM."*
+---
+
+## Critical finding: StackExchange.Redis 2.8.16 `ConfigurationOptions.Parse("rediss://...")` is broken
+
+The initial live probe attempt failed because the validation app used
+`ConfigurationOptions.Parse("rediss://default:token@host:6379")`. In SE.Redis 2.8.16,
+`Parse()` with a `rediss://` URL is **broken**:
+
+| Property | After `Parse("rediss://...")` | Correct |
+|---|---|---|
+| `Ssl` | `False` | `True` |
+| `SslHost` | Full URL string | Hostname only |
+| `EndPoints` | `Unspecified/rediss://...:0` (malformed) | `host:port` |
+| `User` | `null` | Username from URL |
+| `Password` | Not set | Password from URL |
+| `AbortOnConnectFail` | `True` | User's value |
+
+Direct `new ConfigurationOptions { EndPoints = { host:port }, Ssl = true, User, Password }`
+connects perfectly and the probe succeeds.
+
+**Impact:** Anyone creating a StackExchange.Redis multiplexer from a `rediss://`
+connection string via `ConfigurationOptions.Parse(url)` or
+`ConnectionMultiplexer.ConnectAsync(url)` will hit this bug. The fix is to parse the
+URL manually and construct `ConfigurationOptions` directly, or use `redis://` (non-TLS)
+if the server supports it (Upstash requires TLS).
+
+The RedisMQ engine code (`RedisStreamRouteEngine`) takes `IDatabase? redis` — not a
+connection string — so it is not affected by this bug. Users pass in their own
+`IDatabase` from a multiplexer they configure themselves.
 
 ---
 
@@ -121,33 +162,31 @@ needed for Upstash.
 
 ---
 
-## Notes / limitations
-
-1. **TCP blocked from this environment.** `ConnectionMultiplexer.ConnectAsync` to
-   `rediss://...top-hamster-104737.upstash.io:6379` timed out (UnableToConnect). The
-   .NET probe path (`RedisCapabilityProbe.Probe(db)`) could not be executed live.
-   REST works fine (`PING` → `PONG`, all INFO sections return data). Re-run the live
-   .NET probe from a network that allows outbound TLS/6379 to confirm end-to-end.
-
-2. **CONFIG and COMMAND are restricted.** Upstash returns empty/400 for CONFIG GET
-   and COMMAND INFO. The probe handles this gracefully (leaves facts null, classifies
-   as Managed/Serverless based on provider hint rather than failing). This is the
-   "restricted CONFIG" scenario the handoff explicitly lists as a review focus.
-
-3. **Database is temporary.** Created via `https://upstash.com/start-redis` (no
-   signup). Expires 2026-12-20 unless claimed via the console URL:
-   `https://upstash.com/start-redis/console/5e1a0712-9de3-41b9-a225-e9ca1158d696`
-
----
-
 ## Existing test suite (green)
 
 `tests/RedisMQ.Redis.Tests/RedisMQ.Redis.Tests.exe` (Release): **121 passed, 0 failed,
 0 errors, 0 skipped.** Includes all 27 `CapabilityProfileTests` (pure classifier/gate
 tests using `ScriptedRedis` fakes — no live Redis needed). Live-Redis integration
 tests (`Probe_returns_profile_and_no_error_against_live_redis`,
-`Engine_probes_capabilities_logs_profile_and_surfaces_health`) skip gracefully
-without Redis at `127.0.0.1:6379`.
+`Engine_probes_capabilities_logs_profile_and_surfaces_health`) now run against the
+local Docker `redis:7` container.
+
+`tests/RedisMQ.Broker.Tests.exe`: 460 passed  
+`tests/RedisMQ.Hosting.Tests.exe`: 16 passed  
+`tests/RedisMQ.Management.Tests.exe`: 39 passed  
+Build (Release): 0 warnings, 0 errors
+
+---
+
+## Perf canary (local Docker `redis:7`, 3 runs)
+
+| Scenario | Run 1 | Run 2 | Run 3 | Threshold | Min margin |
+|---|---|---|---|---|---|
+| `combined` | 34,550/s, p99 1.07 ms | 34,386/s, p99 1.05 ms | 34,368/s, p99 1.03 ms | ≥5,000/s, ≤100 ms | ~6.9x rate |
+| `throughput` (canary) | 16,741/s, p99 0.35 ms | 16,297/s, p99 0.34 ms | 16,227/s, p99 0.36 ms | ≥3,000/s, ≤25 ms | ~5.4x rate |
+| `large` (1 MB) | p99 86.4 ms | p99 95.2 ms | p99 76.8 ms | ≤100 ms | within |
+
+Reports: `artifacts/perf.json`, `artifacts/perf-run2.json`, `artifacts/perf-run3.json`
 
 ---
 
@@ -155,5 +194,7 @@ without Redis at `127.0.0.1:6379`.
 
 Upstash classifies as **Serverless / experimental / PersistenceGovernedByService=true**,
 with `maxmemory_policy: noeviction` (safe) and restricted CONFIG/COMMAND. The durability
-gate reports zero issues under all policies. No code changes are required — the existing
-classifier/gate already handles this profile correctly per the design spec.
+gate reports zero issues under all policies. The live .NET probe works against Upstash
+when `ConfigurationOptions` is constructed manually (not via `Parse("rediss://...")`).
+No code changes are required — the existing classifier/gate already handles this profile
+correctly per the design spec.

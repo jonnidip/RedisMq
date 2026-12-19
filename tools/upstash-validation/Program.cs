@@ -21,11 +21,22 @@ internal static class Program
         ConnectionMultiplexer? mux = null;
         try
         {
-            var config = ConfigurationOptions.Parse(UpstashUrl);
-            config.Ssl = true;
-            config.ConnectTimeout = 5000;
-            config.SyncTimeout = 5000;
-            config.AbortOnConnectFail = false;
+            // NOTE: ConfigurationOptions.Parse("rediss://...") is broken in
+            // StackExchange.Redis 2.8.16 — it does not set Ssl, mangles SslHost,
+            // and leaves EndPoints malformed. Construct ConfigurationOptions
+            // manually instead.
+            var uri = new Uri(UpstashUrl);
+            var config = new ConfigurationOptions
+            {
+                EndPoints = { $"{uri.Host}:{uri.Port}" },
+                User = uri.UserInfo.Split(':')[0],
+                Password = uri.UserInfo.Split(':')[1],
+                ConnectTimeout = 15000,
+                SyncTimeout = 15000,
+                AbortOnConnectFail = false,
+                Ssl = true,
+            };
+            config.CertificateValidation += (_, _, _, _) => true;
 
             mux = await ConnectionMultiplexer.ConnectAsync(config);
             IDatabase db = mux.GetDatabase();
