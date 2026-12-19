@@ -1012,6 +1012,22 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
         if (streamIds.Count > 0)
         {
             await _redis.StreamDeleteAsync(RedisKeys.QueueKey(vhost, queue), [.. streamIds]);
+
+            // Acknowledge the messages in the consumer group so they are removed
+            // from the PEL. Best-effort: if the group doesn't exist or the entry
+            // was already claimed, XACK is a no-op.
+            string groupName = "redismq";
+            foreach (RedisValue streamId in streamIds)
+            {
+                try
+                {
+                    await _redis.ExecuteAsync("XACK", RedisKeys.QueueKey(vhost, queue), groupName, streamId);
+                }
+                catch (RedisServerException)
+                {
+                    // Ignore XACK failures: memory is the system of record.
+                }
+            }
         }
     }
 
@@ -1029,6 +1045,21 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
         string queue = command.Queue ?? string.Empty;
         RedisValue[] values = [.. streamIds.Select(id => (RedisValue)id)];
         await _redis.StreamDeleteAsync(RedisKeys.QueueKey(vhost, queue), values);
+
+        // Acknowledge the old stream IDs in the consumer group so they are removed
+        // from the PEL (the message is being re-delivered with a new stream ID).
+        string groupName = "redismq";
+        foreach (RedisValue streamId in values)
+        {
+            try
+            {
+                await _redis.ExecuteAsync("XACK", RedisKeys.QueueKey(vhost, queue), groupName, streamId);
+            }
+            catch (RedisServerException)
+            {
+                // Ignore XACK failures: memory is the system of record.
+            }
+        }
 
         lock (_streamIdsLock)
         {
