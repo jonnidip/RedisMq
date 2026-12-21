@@ -1775,4 +1775,96 @@ public sealed class ReclaimTests
 
     private static RedisResult CommandPresent() =>
         RedisResult.Create(new RedisValue[] { "1" });
+
+    private static IDatabase? TryConnectRedis()
+    {
+        try
+        {
+            var connectTask = ConnectionMultiplexer.ConnectAsync("127.0.0.1:6379");
+            if (connectTask.Wait(TimeSpan.FromSeconds(2)))
+            {
+                return connectTask.Result.GetDatabase();
+            }
+        }
+        catch
+        {
+            // Redis unavailable
+        }
+
+        return null;
+    }
+
+    [Fact]
+    public async Task Consumer_group_created_on_engine_start()
+    {
+        IDatabase? db = TryConnectRedis();
+        if (db is null)
+        {
+            return; // Redis unavailable: skip gracefully
+        }
+
+        string vhost = $"/reclaim-{Guid.NewGuid():N}";
+        await using var engine = new RedisStreamRouteEngine(
+            db,
+            [vhost],
+            replayOnStart: false,
+            enforceEvictionGate: false);
+
+        engine.DeclareQueue(new QueueInfo(vhost, "q1"));
+        engine.DeclareQueue(new QueueInfo(vhost, "q2"));
+
+        string stream1 = RedisKeys.QueueKey(vhost, "q1");
+        string stream2 = RedisKeys.QueueKey(vhost, "q2");
+
+        var groups1 = (RedisResult[])db.Execute("XINFO", "GROUPS", stream1)!;
+        var groups2 = (RedisResult[])db.Execute("XINFO", "GROUPS", stream2)!;
+
+        Assert.Contains("redismq", groups1.Select(g => (string)g[0]!));
+        Assert.Contains("redismq", groups2.Select(g => (string)g[0]!));
+    }
+
+    [Fact]
+    public async Task Xack_removes_from_consumer_group_pel()
+    {
+        IDatabase? db = TryConnectRedis();
+        if (db is null)
+        {
+            return; // Redis unavailable: skip gracefully
+        }
+
+        string vhost = $"/reclaim-ack-{Guid.NewGuid():N}";
+        await using var engine = new RedisStreamRouteEngine(
+            db,
+            [vhost],
+            replayOnStart: false,
+            enforceEvictionGate: false);
+
+        engine.DeclareQueue(new QueueInfo(vhost, "q"));
+
+        // Enqueue a message: this XADDs it to the stream and the reclaim reader
+        // XREADGROUPs it into the PEL.
+        EnqueueReceipt receipt = engine.Enqueue(
+            vhost, "q", new ContentProperties(), [1, 2, 3], "ex", "rk");
+        Assert.True(await receipt.Durable);
+
+        string streamKey = RedisKeys.QueueKey(vhost, "q");
+
+        // The message should be in the PEL (pending) after XREADGROUP picks it up.
+        // Wait briefly for the reclaim reader to process it.
+        await Task.Delay(1000);
+
+        var pending = (RedisResult[])db.Execute("XPENDING", streamKey, "redismq", "-", "+", 1)!;
+        Assert.NotEmpty(pending);
+
+        // Acknowledge the message: this should XACK it, removing it from the PEL.
+        var message = engine.TryClaimForGet(vhost, "q", out InMemoryMessage? claimed, out _);
+        Assert.Equal(GetClaimOutcome.Claimed, message);
+        var ackDelta = engine.Acknowledge(vhost, "q", claimed!);
+
+        // Wait briefly for the ack to be mirrored (XDEL + XACK).
+        await Task.Delay(1000);
+
+        var pendingAfter = (RedisResult[])db.Execute("XPENDING", streamKey, "redismq", "-", "+", 1)!;
+        Assert.Empty(pendingAfter);
+    }
 }
