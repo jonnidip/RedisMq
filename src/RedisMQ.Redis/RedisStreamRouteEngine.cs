@@ -348,7 +348,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
         // created by ReplayAsync instead.
         if (prior is null && _redis is not null)
         {
-            _ = CreateConsumerGroupAsync(queue.Vhost, queue.Name, _stopCts.Token);
+            CreateConsumerGroup(queue.Vhost, queue.Name);
         }
 
         EnqueueCommand(WriteCommand.DeclareQueue(
@@ -1130,7 +1130,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
         {
             foreach (string queueName in _memory.QueueNamesOfVhost(vhost))
             {
-                _ = CreateConsumerGroupAsync(vhost, queueName, _stopCts.Token);
+                CreateConsumerGroup(vhost, queueName);
             }
         }
     }

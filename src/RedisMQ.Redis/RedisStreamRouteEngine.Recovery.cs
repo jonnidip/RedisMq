@@ -66,10 +66,9 @@ public sealed partial class RedisStreamRouteEngine
     /// <summary>Creates a consumer group for a queue stream, starting at $ so only
     /// messages appended after group creation are tracked by the PEL. Existing entries
     /// are recovered by replay instead. Ignores BUSYGROUP if the group already exists.</summary>
-    private Task CreateConsumerGroupAsync(string vhost, string queue, CancellationToken ct)
+    private void CreateConsumerGroup(string vhost, string queue)
     {
         ArgumentNullException.ThrowIfNull(_redis);
-        ct.ThrowIfCancellationRequested();
 
         string streamKey = RedisKeys.QueueKey(vhost, queue);
         string groupName = "redismq";
@@ -82,8 +81,6 @@ public sealed partial class RedisStreamRouteEngine
         {
             // Group already exists: nothing to do.
         }
-
-        return Task.CompletedTask;
     }
 
     /// <summary>Periodically reads new messages via XREADGROUP (adding them to the PEL)

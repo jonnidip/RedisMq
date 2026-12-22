@@ -1816,8 +1816,10 @@ public sealed class ReclaimTests
         string stream1 = RedisKeys.QueueKey(vhost, "q1");
         string stream2 = RedisKeys.QueueKey(vhost, "q2");
 
-        var groups1 = (RedisResult[])db.Execute("XINFO", "GROUPS", stream1)!;
-        var groups2 = (RedisResult[])db.Execute("XINFO", "GROUPS", stream2)!;
+        // Poll briefly for the consumer group to appear (engine creates it
+        // synchronously on DeclareQueue, but allow for Redis propagation).
+        var groups1 = WaitForGroup(db, stream1, "redismq");
+        var groups2 = WaitForGroup(db, stream2, "redismq");
 
         Assert.Contains("redismq", groups1.Select(g => (string)g[0]!));
         Assert.Contains("redismq", groups2.Select(g => (string)g[0]!));
@@ -1841,30 +1843,54 @@ public sealed class ReclaimTests
 
         engine.DeclareQueue(new QueueInfo(vhost, "q"));
 
-        // Enqueue a message: this XADDs it to the stream and the reclaim reader
-        // XREADGROUPs it into the PEL.
+        // Enqueue a message: this XADDs it to the stream. The stream ID is
+        // recorded in the engine's stream-id map.
         EnqueueReceipt receipt = engine.Enqueue(
             vhost, "q", new ContentProperties(), [1, 2, 3], "ex", "rk");
         Assert.True(await receipt.Durable);
 
         string streamKey = RedisKeys.QueueKey(vhost, "q");
 
-        // The message should be in the PEL (pending) after XREADGROUP picks it up.
-        // Wait briefly for the reclaim reader to process it.
-        await Task.Delay(1000);
+        // Read the message via XREADGROUP to add it to the PEL (the reclaim
+        // reader normally does this, but it runs on a 30s interval so we do
+        // it directly in the test).
+        var readResult = (RedisResult[])db.Execute(
+            "XREADGROUP", "GROUP", "redismq", "redismq-consumer-1",
+            "COUNT", 1, "BLOCK", 5000, "STREAMS", streamKey, ">")!;
+        var entries = (RedisResult[])readResult[1]!;
+        Assert.NotEmpty(entries);
+        string streamId = (string)entries[0][0]!;
 
+        // Verify the message is in the PEL.
         var pending = (RedisResult[])db.Execute("XPENDING", streamKey, "redismq", "-", "+", 1)!;
         Assert.NotEmpty(pending);
 
-        // Acknowledge the message: this should XACK it, removing it from the PEL.
+        // Acknowledge the message: this triggers XACK via the engine's
+        // drainer path (RemoveEnvelopeIdsAsync), removing it from the PEL.
         var message = engine.TryClaimForGet(vhost, "q", out InMemoryMessage? claimed, out _);
         Assert.Equal(GetClaimOutcome.Claimed, message);
         var ackDelta = engine.Acknowledge(vhost, "q", claimed!);
 
-        // Wait briefly for the ack to be mirrored (XDEL + XACK).
+        // Wait briefly for the drainer to process the XACK.
         await Task.Delay(1000);
 
+        // Verify the message is removed from the PEL.
         var pendingAfter = (RedisResult[])db.Execute("XPENDING", streamKey, "redismq", "-", "+", 1)!;
         Assert.Empty(pendingAfter);
+    }
+
+    /// <summary>Polls <see cref="RedisCapabilityProbe"/> for a consumer group on a stream.</summary>
+    private static RedisResult[] WaitForGroup(IDatabase db, string streamKey, string groupName)
+    {
+        for (int i = 0; i < 10; i++)
+        {
+            var groups = (RedisResult[])db.Execute("XINFO", "GROUPS", streamKey)!;
+            if (groups.Any(g => (string)g[0]! == groupName))
+            {
+                return groups;
+            }
+            Thread.Sleep(100);
+        }
+        return Array.Empty<RedisResult>();
     }
 }
