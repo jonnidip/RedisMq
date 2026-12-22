@@ -49,7 +49,7 @@ These are the inputs/conditions most likely to bite a user; each has a test in t
 - Consumes: nothing.
 - Produces: shared MSBuild metadata (`Version`, `Authors`, `PackageLicenseExpression`, `PackageTags`, `PackageReadmeFile`, `PackageProjectUrl`, `RepositoryType`, `RepositoryUrl`, `IncludeSymbols`, `SymbolPackageFormat`, `Deterministic`) applied to every project.
 
-- [ ] **Step 1: Create `Directory.Build.props` at the repo root**
+- [x] **Step 1: Create `Directory.Build.props` at the repo root**
 
 ```xml
 <Project>
@@ -75,15 +75,15 @@ These are the inputs/conditions most likely to bite a user; each has a test in t
 </Project>
 ```
 
-- [ ] **Step 2: Create `LICENSE` with the MIT text**
+- [x] **Step 2: Create `LICENSE` with the MIT text**
 
 Copyright line: `Copyright (c) 2026 RedisMQ contributors`. Use the standard SPDX MIT text.
 
-- [ ] **Step 3: Mark the three existing test projects non-packable**
+- [x] **Step 3: Mark the three existing test projects non-packable**
 
 Add `<IsPackable>false</IsPackable>` inside each `<PropertyGroup>` in the three test csproj files.
 
-- [ ] **Step 4: Ignore pack output**
+- [x] **Step 4: Ignore pack output**
 
 Append to `.gitignore`:
 
@@ -92,7 +92,7 @@ Append to `.gitignore`:
 artifacts/
 ```
 
-- [ ] **Step 5: Verify the package contents**
+- [x] **Step 5: Verify the package contents**
 
 Run:
 
@@ -115,7 +115,7 @@ $zip.Dispose()
 
 Expected entries include `README.md`, `lib/net10.0/RedisMQ.Broker.dll`, `RedisMQ.Broker.nuspec`. The nuspec contains `<license type="expression">MIT</license>`, `<readme>README.md</readme>`, and `<repository type="git" url="https://github.com/jonnidip/RedisMq" />`.
 
-- [ ] **Step 6: Verify the core still has no package references**
+- [x] **Step 6: Verify the core still has no package references**
 
 Run:
 
@@ -125,7 +125,7 @@ dotnet list src\RedisMQ.Broker\RedisMQ.Broker.csproj package --include-transitiv
 
 Expected: a "no packages" message for the project. If any package appears, stop and remove it.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```powershell
 git add Directory.Build.props LICENSE .gitignore tests/RedisMQ.Broker.Tests/RedisMQ.Broker.Tests.csproj tests/RedisMQ.Conformance/RedisMQ.Conformance.csproj tests/RedisMQ.Redis.Tests/RedisMQ.Redis.Tests.csproj
@@ -152,7 +152,7 @@ git commit -m "build: add package metadata and licence"
   - `public sealed class RedisEngineOptions { string? ConnectionString; bool ReplayOnStart = true; int DrainerCapacity = 1024; bool EnforceEvictionGate = true; }`
   - `public static IServiceCollection AddRedisMQBroker(this IServiceCollection services, IConfiguration configuration, string sectionName = "RedisMQ", Action<RedisMqOptions>? configure = null)` — in this task it binds and registers `RedisMqOptions` and `BrokerServerOptions` only; later tasks extend it.
 
-- [ ] **Step 1: Create the two projects and add them to the solution**
+- [x] **Step 1: Create the two projects and add them to the solution**
 
 `src/RedisMQ.Hosting/RedisMQ.Hosting.csproj`:
 
@@ -216,7 +216,7 @@ Run:
 dotnet sln RedisMQ.sln add src\RedisMQ.Hosting\RedisMQ.Hosting.csproj tests\RedisMQ.Hosting.Tests\RedisMQ.Hosting.Tests.csproj
 ```
 
-- [ ] **Step 2: Write the failing binding tests**
+- [x] **Step 2: Write the failing binding tests**
 
 `tests/RedisMQ.Hosting.Tests/ConfigurationBindingTests.cs`:
 
@@ -300,7 +300,7 @@ public sealed class ConfigurationBindingTests
 }
 ```
 
-- [ ] **Step 3: Run the tests to verify they fail**
+- [x] **Step 3: Run the tests to verify they fail**
 
 ```powershell
 dotnet build tests\RedisMQ.Hosting.Tests\RedisMQ.Hosting.Tests.csproj
@@ -308,7 +308,7 @@ dotnet build tests\RedisMQ.Hosting.Tests\RedisMQ.Hosting.Tests.csproj
 
 Expected: compile errors for missing `RedisMqOptions`, `RedisEngineOptions` and `AddRedisMQBroker`.
 
-- [ ] **Step 4: Implement the options and the binding extension**
+- [x] **Step 4: Implement the options and the binding extension**
 
 `src/RedisMQ.Hosting/RedisMqOptions.cs`:
 
@@ -378,7 +378,7 @@ public static class RedisMqServiceCollectionExtensions
 
 If `Get<T>()` cannot construct the positional `BrokerUser`/`BrokerPermission` records, add internal DTO classes `BrokerUserConfiguration`/`BrokerPermissionConfiguration` and map them in `AddRedisMQBroker`; keep the JSON shape above unchanged. Do not change the records' public shape.
 
-- [ ] **Step 5: Run the binding tests to verify they pass**
+- [x] **Step 5: Run the binding tests to verify they pass**
 
 ```powershell
 dotnet build tests\RedisMQ.Hosting.Tests\RedisMQ.Hosting.Tests.csproj
@@ -387,7 +387,7 @@ dotnet exec tests\RedisMQ.Hosting.Tests\bin\Debug\net10.0\RedisMQ.Hosting.Tests.
 
 Expected: Total: 2, Failed: 0.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```powershell
 git add src/RedisMQ.Hosting tests/RedisMQ.Hosting.Tests RedisMQ.sln
@@ -409,7 +409,7 @@ git commit -m "feat(hosting): bind broker options and redis settings"
   - `public sealed class BrokerServerHostedService : IHostedService, IDisposable, IAsyncDisposable` with ctor `(RedisMqOptions options, AmqpBrokerServer server, IReadOnlyList<IListenerTransport> listeners, ILoggerFactory? loggerFactory = null)`.
   - Registered singletons: `RedisMqOptions`, `BrokerServerOptions`, `BrokerDiagnostics`, `IRouteEngine`, `IReadOnlyList<IListenerTransport>`, `IConnectionMultiplexer` (only when configured), `AmqpBrokerServer`, and exactly one `IHostedService` (the concrete `BrokerServerHostedService` is not separately registered).
 
-- [ ] **Step 1: Write the failing lifecycle tests**
+- [x] **Step 1: Write the failing lifecycle tests**
 
 `tests/RedisMQ.Hosting.Tests/HostingLifecycleTests.cs`:
 
@@ -647,7 +647,7 @@ public sealed class HostingLifecycleTests
 }
 ```
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 ```powershell
 dotnet build tests\RedisMQ.Hosting.Tests\RedisMQ.Hosting.Tests.csproj
@@ -655,7 +655,7 @@ dotnet build tests\RedisMQ.Hosting.Tests\RedisMQ.Hosting.Tests.csproj
 
 Expected: the lifecycle tests fail at run time because `AmqpBrokerServer`, `IRouteEngine` and `IHostedService` are not registered; `No_enabled_listener_fails_startup` gets no exception.
 
-- [ ] **Step 3: Implement `BrokerServerHostedService`**
+- [x] **Step 3: Implement `BrokerServerHostedService`**
 
 `src/RedisMQ.Hosting/BrokerServerHostedService.cs`:
 
@@ -742,7 +742,7 @@ public sealed class BrokerServerHostedService : IHostedService, IDisposable, IAs
 
 Note: `StopAsync` must also be safe when `StartAsync` never ran (the `_server.StopAsync()` is a no-op when not started).
 
-- [ ] **Step 4: Extend `AddRedisMQBroker` with diagnostics, engine, listeners, server and hosted service**
+- [x] **Step 4: Extend `AddRedisMQBroker` with diagnostics, engine, listeners, server and hosted service**
 
 Add to the extension file:
 
@@ -819,7 +819,7 @@ if (!string.IsNullOrWhiteSpace(options.Redis.ConnectionString))
 
 Do not add the `LoggerBrokerLogSink` yet; that is Task 4. `CreateDiagnostics` uses the null sink for now.
 
-- [ ] **Step 5: Run the full hosting test suite**
+- [x] **Step 5: Run the full hosting test suite**
 
 ```powershell
 dotnet build tests\RedisMQ.Hosting.Tests\RedisMQ.Hosting.Tests.csproj
@@ -828,7 +828,7 @@ dotnet exec tests\RedisMQ.Hosting.Tests\bin\Debug\net10.0\RedisMQ.Hosting.Tests.
 
 Expected: Total: 9, Failed: 0 (2 binding + 7 lifecycle). The unreachable-Redis test may take about a second.
 
-- [ ] **Step 6: Run the existing suites to prove no regression**
+- [x] **Step 6: Run the existing suites to prove no regression**
 
 ```powershell
 dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dll -noColor
@@ -838,7 +838,7 @@ dotnet exec tests\RedisMQ.Redis.Tests\bin\Debug\net10.0\RedisMQ.Redis.Tests.dll 
 
 Expected: 359/0, 19/0, 67/0.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```powershell
 git add src/RedisMQ.Hosting tests/RedisMQ.Hosting.Tests
@@ -858,7 +858,7 @@ git commit -m "feat(hosting): register and run the broker in a generic host"
 - Consumes: `IBrokerLogSink`, `BrokerLogEntry`, `BrokerLogLevel`, `BrokerLogEvent`.
 - Produces: `public sealed class LoggerBrokerLogSink : IBrokerLogSink` with ctor `(ILoggerFactory loggerFactory)`.
 
-- [ ] **Step 1: Write the failing log-sink tests**
+- [x] **Step 1: Write the failing log-sink tests**
 
 `tests/RedisMQ.Hosting.Tests/LogSinkTests.cs`:
 
@@ -937,7 +937,7 @@ public sealed class LogSinkTests
 }
 ```
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 ```powershell
 dotnet build tests\RedisMQ.Hosting.Tests\RedisMQ.Hosting.Tests.csproj
@@ -945,7 +945,7 @@ dotnet build tests\RedisMQ.Hosting.Tests\RedisMQ.Hosting.Tests.csproj
 
 Expected: compile error for missing `LoggerBrokerLogSink`.
 
-- [ ] **Step 3: Implement the sink**
+- [x] **Step 3: Implement the sink**
 
 `src/RedisMQ.Hosting/LoggerBrokerLogSink.cs`:
 
@@ -994,7 +994,7 @@ public sealed class LoggerBrokerLogSink : IBrokerLogSink
 }
 ```
 
-- [ ] **Step 4: Wire the sink into the diagnostics factory**
+- [x] **Step 4: Wire the sink into the diagnostics factory**
 
 Change `CreateDiagnostics` to use `ILoggerFactory` when present:
 
@@ -1010,7 +1010,7 @@ private static BrokerDiagnostics CreateDiagnostics(IServiceProvider provider)
 }
 ```
 
-- [ ] **Step 5: Run the hosting suite**
+- [x] **Step 5: Run the hosting suite**
 
 ```powershell
 dotnet build tests\RedisMQ.Hosting.Tests\RedisMQ.Hosting.Tests.csproj
@@ -1019,7 +1019,7 @@ dotnet exec tests\RedisMQ.Hosting.Tests\bin\Debug\net10.0\RedisMQ.Hosting.Tests.
 
 Expected: Total: 11, Failed: 0.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```powershell
 git add src/RedisMQ.Hosting tests/RedisMQ.Hosting.Tests
@@ -1040,7 +1040,7 @@ git commit -m "feat(hosting): forward broker logs to ILogger"
 - Consumes: `AddRedisMQBroker`, `AmqpBrokerServer.GetHealth()`, `BrokerHealth`.
 - Produces: a runnable host that binds AMQP on 5672 and HTTP on 8080, with `GET /`, `GET /livez`, `GET /healthz`.
 
-- [ ] **Step 1: Create the sample project and add it to the solution**
+- [x] **Step 1: Create the sample project and add it to the solution**
 
 `RedisMQ.Host.csproj`:
 
@@ -1066,7 +1066,7 @@ Run:
 dotnet sln RedisMQ.sln add samples\RedisMQ.Host\RedisMQ.Host.csproj
 ```
 
-- [ ] **Step 2: Write the host**
+- [x] **Step 2: Write the host**
 
 `Program.cs`:
 
@@ -1132,7 +1132,7 @@ await app.RunAsync();
 }
 ```
 
-- [ ] **Step 3: Verify the host starts, serves health, and honours an environment override**
+- [x] **Step 3: Verify the host starts, serves health, and honours an environment override**
 
 ```powershell
 dotnet build samples\RedisMQ.Host\RedisMQ.Host.csproj
@@ -1156,7 +1156,7 @@ Remove-Item Env:\RedisMQ__Broker__Port
 
 Expected: `True` on 5673.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```powershell
 git add samples/RedisMQ.Host RedisMQ.sln
@@ -1176,7 +1176,7 @@ git commit -m "feat(samples): add a container-ready broker host"
 - Consumes: the sample host and its default configuration.
 - Produces: `redismq:dev` image (AMQP 5672, HTTP 8080) and a compose stack with Redis.
 
-- [ ] **Step 1: Write `.dockerignore`**
+- [x] **Step 1: Write `.dockerignore`**
 
 ```text
 **/bin
@@ -1192,7 +1192,7 @@ tests
 *.user
 ```
 
-- [ ] **Step 2: Write the multi-stage `Dockerfile`**
+- [x] **Step 2: Write the multi-stage `Dockerfile`**
 
 ```dockerfile
 # syntax=docker/dockerfile:1
@@ -1219,7 +1219,7 @@ USER $APP_UID
 ENTRYPOINT ["dotnet", "RedisMQ.Host.dll"]
 ```
 
-- [ ] **Step 3: Write `docker-compose.yml`**
+- [x] **Step 3: Write `docker-compose.yml`**
 
 ```yaml
 services:
@@ -1254,7 +1254,7 @@ volumes:
   redis-data:
 ```
 
-- [ ] **Step 4: Verify the image starts memory-only without Redis**
+- [x] **Step 4: Verify the image starts memory-only without Redis**
 
 ```powershell
 docker build -t redismq:dev .
@@ -1266,7 +1266,7 @@ docker rm -f redismq-dev
 
 Expected: `ready: true` and `engine.kind: "memory"`; no Redis container running.
 
-- [ ] **Step 5: Verify the compose stack uses Redis and reports ready**
+- [x] **Step 5: Verify the compose stack uses Redis and reports ready**
 
 ```powershell
 docker compose up -d --build
@@ -1277,7 +1277,7 @@ docker compose down
 
 Expected: `ready: true` and `engine.kind: "redis"`. If local ports 5672/8080 are occupied, temporarily change the compose host ports and note it; the container ports stay the same.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```powershell
 git add Dockerfile .dockerignore docker-compose.yml
@@ -1295,7 +1295,7 @@ git commit -m "build: add container image and compose example"
 - Consumes: Task 1 metadata and Task 6 Dockerfile.
 - Produces: CI artifacts (`artifacts/*.nupkg`, `*.snupkg`) and a `docker build` gate.
 
-- [ ] **Step 1: Add the `pack` and `docker` jobs**
+- [x] **Step 1: Add the `pack` and `docker` jobs**
 
 Append after the existing `test` job:
 
@@ -1343,7 +1343,7 @@ Append after the existing `test` job:
         run: docker build -t redismq:ci .
 ```
 
-- [ ] **Step 2: Verify the pack and image commands locally**
+- [x] **Step 2: Verify the pack and image commands locally**
 
 ```powershell
 dotnet build RedisMQ.sln -c Release
@@ -1353,7 +1353,7 @@ docker build -t redismq:ci .
 
 Expected: three `.nupkg` files (`RedisMQ.Broker`, `RedisMQ.Redis`, `RedisMQ.Hosting`) plus symbols, and a successful image build.
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```powershell
 git add .github/workflows/ci.yml
@@ -1373,7 +1373,7 @@ git commit -m "ci: pack packages and build the container"
 - Consumes: the final API and commands from Tasks 1–7.
 - Produces: user-facing install/config/run documentation.
 
-- [ ] **Step 1: Write `docs/PACKAGING.md`**
+- [x] **Step 1: Write `docs/PACKAGING.md`**
 
 Include, with the exact values from the spec:
 
@@ -1404,7 +1404,7 @@ Include, with the exact values from the spec:
 - A security warning that `guest`/`guest` is a local demo only.
 - "Not published": packages are built locally/in CI only; no nuget.org push.
 
-- [ ] **Step 2: Add the Docker and package blocks to `README.md`**
+- [x] **Step 2: Add the Docker and package blocks to `README.md`**
 
 - In the Quick Start, add a "Run in Docker" block with the two commands above and a link to
   `docs/PACKAGING.md`.
@@ -1418,13 +1418,13 @@ Include, with the exact values from the spec:
   in the direct-runner comments.
 - Leave the rest of the README structure intact.
 
-- [ ] **Step 3: Update `docs/DEVELOPMENT.md`**
+- [x] **Step 3: Update `docs/DEVELOPMENT.md`**
 
 - Add the hosting suite to the test targets and the direct-runner list.
 - Remove the "Packaging" bullet from "Remaining work toward production v1" and replace it
   with a link to `docs/PACKAGING.md` under a "Packaging" heading.
 
-- [ ] **Step 4: Verify links and commands**
+- [x] **Step 4: Verify links and commands**
 
 ```powershell
 Select-String -Path README.md,docs\DEVELOPMENT.md,docs\PACKAGING.md -Pattern "docs/PACKAGING.md"
@@ -1433,7 +1433,7 @@ dotnet exec tests\RedisMQ.Hosting.Tests\bin\Debug\net10.0\RedisMQ.Hosting.Tests.
 
 Expected: every reference resolves to an existing file; hosting suite Total: 11, Failed: 0.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```powershell
 git add docs/PACKAGING.md README.md docs/DEVELOPMENT.md
@@ -1444,8 +1444,8 @@ git commit -m "docs: add packaging and container guide"
 
 ## Final verification
 
-- [ ] `dotnet build RedisMQ.sln --no-incremental` → 0 errors, 86 analyzer warnings.
-- [ ] Broker 359/0, Conformance 19/0, Redis 67/0, Hosting 11/0.
-- [ ] `dotnet pack RedisMQ.sln -c Release -o artifacts` produces three packages + symbols.
-- [ ] `docker build` and both container smoke checks pass.
-- [ ] `git status` is clean.
+- [x] `dotnet build RedisMQ.sln --no-incremental` → 0 errors, 86 analyzer warnings.
+- [x] Broker 359/0, Conformance 19/0, Redis 67/0, Hosting 11/0.
+- [x] `dotnet pack RedisMQ.sln -c Release -o artifacts` produces three packages + symbols.
+- [x] `docker build` and both container smoke checks pass.
+- [x] `git status` is clean.
