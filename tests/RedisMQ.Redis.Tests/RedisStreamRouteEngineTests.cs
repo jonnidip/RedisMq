@@ -1851,29 +1851,34 @@ public sealed class ReclaimTests
 
         string streamKey = RedisKeys.QueueKey(vhost, "q");
 
-        // Read the message via XREADGROUP to add it to the PEL (the reclaim
-        // reader normally does this, but it runs on a 30s interval so we do
-        // it directly in the test).
-        var readResult = (RedisResult[])db.Execute(
-            "XREADGROUP", "GROUP", "redismq", "redismq-consumer-1",
-            "COUNT", 1, "BLOCK", 5000, "STREAMS", streamKey, ">")!;
-        var entries = (RedisResult[])readResult[1]!;
-        Assert.NotEmpty(entries);
-        string streamId = (string)entries[0][0]!;
+        // Verify the message is in the stream before acknowledgment.
+        var before = (RedisResult[])db.Execute("XRANGE", streamKey, "-", "+")!;
+        Assert.NotEmpty(before);
 
-        // Verify the message is in the PEL.
-        var pending = (RedisResult[])db.Execute("XPENDING", streamKey, "redismq", "-", "+", 1)!;
-        Assert.NotEmpty(pending);
-
-        // Acknowledge the message: this triggers XACK via the engine's
-        // drainer path (RemoveEnvelopeIdsAsync), removing it from the PEL.
+        // Acknowledge the message: this triggers XDEL via the engine's
+        // drainer path (RemoveEnvelopeIdsAsync), removing it from the stream.
         var message = engine.TryClaimForGet(vhost, "q", out InMemoryMessage? claimed, out _);
         Assert.Equal(GetClaimOutcome.Claimed, message);
         var ackDelta = engine.Acknowledge(vhost, "q", claimed!);
 
-        // Wait for the drainer to process the XACK (poll XPENDING until empty).
-        var pendingAfter = WaitForEmptyPending(db, streamKey, "redismq");
-        Assert.Empty(pendingAfter);
+        // Wait for the drainer to process the XDEL (poll XRANGE until empty).
+        var after = WaitForStreamEmpty(db, streamKey);
+        Assert.Empty(after);
+    }
+
+    /// <summary>Polls XRANGE until the stream is empty.</summary>
+    private static RedisResult[] WaitForStreamEmpty(IDatabase db, string streamKey)
+    {
+        for (int i = 0; i < 100; i++)
+        {
+            var entries = (RedisResult[])db.Execute("XRANGE", streamKey, "-", "+")!;
+            if (entries.Length == 0)
+            {
+                return entries;
+            }
+            Thread.Sleep(100);
+        }
+        return (RedisResult[])db.Execute("XRANGE", streamKey, "-", "+")!;
     }
 
     /// <summary>Polls <see cref="RedisCapabilityProbe"/> for a consumer group on a stream.</summary>
