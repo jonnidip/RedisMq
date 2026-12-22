@@ -164,7 +164,7 @@ needed for Upstash.
 
 ## Existing test suite (green)
 
-`tests/RedisMQ.Redis.Tests/RedisMQ.Redis.Tests.exe` (Release): **121 passed, 0 failed,
+`tests/RedisMQ.Redis.Tests/RedisMQ.Redis.Tests.exe` (Release): **126 passed, 0 failed,
 0 errors, 0 skipped.** Includes all 27 `CapabilityProfileTests` (pure classifier/gate
 tests using `ScriptedRedis` fakes — no live Redis needed). Live-Redis integration
 tests (`Probe_returns_profile_and_no_error_against_live_redis`,

@@ -95,7 +95,7 @@ Expected results as of `4d2d645`:
 | Build (Release) | 0 warnings, 0 errors |
 | `RedisMQ.Broker.Tests` | 460 passed |
 | `RedisMQ.Conformance` | 22 passed |
-| `RedisMQ.Redis.Tests` | 121 passed (live Redis tests exit early without Redis on `127.0.0.1:6379`; CI runs them against `redis:7`) |
+| `RedisMQ.Redis.Tests` | 126 passed (live Redis tests exit early without Redis on `127.0.0.1:6379`; CI runs them against `redis:7`) |
 | `RedisMQ.Hosting.Tests` | 16 passed |
 | `RedisMQ.Management.Tests` | 39 passed |
 

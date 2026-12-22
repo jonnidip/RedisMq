@@ -71,7 +71,7 @@ Expected results:
 |-------|-------|--------|----------|
 | `RedisMQ.Broker.Tests` | 460 | 0 | 0 |
 | `RedisMQ.Conformance` | 22 | 0 | 0 |
-| `RedisMQ.Redis.Tests` | 121 | 0 | 0 |
+| `RedisMQ.Redis.Tests` | 126 | 0 | 0 |
 | `RedisMQ.Hosting.Tests` | 16 | 0 | 0 |
 | `RedisMQ.Management.Tests` | 39 | 0 | 0 |
 | `dotnet build RedisMQ.sln` | — | 0 | 0 |

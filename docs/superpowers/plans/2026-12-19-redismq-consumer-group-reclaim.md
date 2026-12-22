@@ -161,7 +161,7 @@
 
 - [ ] **Step 2: Full Release build → 0 warnings, 0 errors**.
 
-- [ ] **Step 3: Run all suites → green** (Broker 460, Redis 121, Conformance 22, Hosting 16, Management 39).
+- [ ] **Step 6: Run all suites → green** (Broker 460, Redis 126, Conformance 22, Hosting 16, Management 39).
 
 - [ ] **Step 4: Commit** `feat(redis): reclaim PEL entries via consumer groups using ReclaimCommand`.
 

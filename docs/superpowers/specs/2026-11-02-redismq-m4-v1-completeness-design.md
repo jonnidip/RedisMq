@@ -1,6 +1,6 @@
 # RedisMQ M4 (part 1) — v1 completeness: durable confirms, DLX/TTL, permissions, TLS
 
-Date: 2026-11-02 · Status: implemented — all tasks complete, verified green (Broker 460, Redis 121, Conformance 22, Hosting 16, Management 39; build 0 warnings/0 errors).
+Date: 2026-11-02 · Status: implemented — all tasks complete, verified green (Broker 460, Redis 126, Conformance 22, Hosting 16, Management 39; build 0 warnings/0 errors).
 Parent spec: `docs/superpowers/specs/2026-10-30-redismq-amqp-broker-design.md`
 Predecessors: M0 shell, M1 write-through engine, M2 durability/topology, M3 full exchanges.
 
