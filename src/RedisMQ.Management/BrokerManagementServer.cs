@@ -439,9 +439,13 @@ public sealed class BrokerManagementServer : IAsyncDisposable
         // PUT is a full replace, but a replacement that omits both credential forms
         // keeps the stored one: changing permissions must not silently rotate a
         // password. Creating a user still requires a credential (SetUser refuses it).
+        //
+        // Note: System.Text.Json deserializes missing string? properties as empty
+        // strings rather than null, so normalize empty strings to null before the
+        // null checks below.
+        string? password = string.IsNullOrEmpty(request.Password) ? null : request.Password;
+        string? passwordHash = string.IsNullOrEmpty(request.PasswordHash) ? null : request.PasswordHash;
         BrokerUser? existing = _broker.Accounts.FindUser(request.Name);
-        string? password = request.Password;
-        string? passwordHash = request.PasswordHash;
         if (existing is not null && password is null && passwordHash is null)
         {
             password = existing.Password;
