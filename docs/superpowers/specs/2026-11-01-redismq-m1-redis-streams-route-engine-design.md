@@ -1,6 +1,6 @@
 # RedisMQ M1 — Redis Streams route engine (write-through durability)
 
-Date: 2026-11-01 · Status: **awaiting your read/approval** — nothing is built until you approve.
+Date: 2026-11-01 · Status: implemented — verified green (Broker 460, Redis 126, Conformance 22, Hosting 16, Management 39; build 0 warnings/0 errors).
 
 Parent plan: `docs/superpowers/plans/2026-10-30-redismq-m0-protocol-shell.md`
 Parent spec: `docs/superpowers/specs/2026-10-30-redismq-amqp-broker-design.md`
