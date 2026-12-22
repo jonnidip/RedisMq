@@ -48,7 +48,7 @@
 - Consumes: `samples/RedisMQ.Host` (AMQP + HTTP host), configuration keys from the packaging slice.
 - Produces: `scenarios.json` with a `required` array; `run.ps1` accepting `-Client`, `-Port`, `-Configuration`, `-SkipPrepare`, `-SkipMissing`, `-KeepBroker`; child environment `REDISMQ_HOST`, `REDISMQ_PORT`, `REDISMQ_USER`, `REDISMQ_PASSWORD`, `REDISMQ_VHOST`. Later tasks add sibling directories only.
 
-- [ ] **Step 1: Write `tests/clients/scenarios.json`**
+- [x] **Step 1: Write `tests/clients/scenarios.json`**
 
 ```json
 {
@@ -77,7 +77,7 @@
 }
 ```
 
-- [ ] **Step 2: Write `tests/clients/run.ps1`**
+- [x] **Step 2: Write `tests/clients/run.ps1`**
 
 Parameter block:
 
@@ -131,11 +131,11 @@ Behaviour, in order:
 8. With `-KeepBroker`, print the port and connection settings, leave the broker running, and skip cleanup of the publish directory.
 9. Exit 0 only when every selected client passed every required id.
 
-- [ ] **Step 3: Write `tests/clients/README.md`**
+- [x] **Step 3: Write `tests/clients/README.md`**
 
 Document: prerequisites and pinned versions, the one-command local run, per-client runs, the environment contract, `-SkipPrepare`/`-SkipMissing`/`-KeepBroker`, and that TLS/Redis-engine runs are out of scope.
 
-- [ ] **Step 4: Write `tests/clients/pika/requirements.txt` and update `.gitignore`**
+- [x] **Step 4: Write `tests/clients/pika/requirements.txt` and update `.gitignore`**
 
 ```text
 pika==1.4.4
@@ -151,7 +151,7 @@ tests/clients/node/node_modules/
 tests/clients/java/target/
 ```
 
-- [ ] **Step 5: Write the Pika suite**
+- [x] **Step 5: Write the Pika suite**
 
 `tests/clients/pika/conformance.py`: a small runner with `scenario(id, fn)` that prints `PASS id` after `fn` returns and `FAIL id: <message>` then exits 1. Read the five environment variables with defaults (`127.0.0.1`, `5672`, `guest`, `guest`, `/`). Use a fresh `BlockingConnection` per scenario and close it in `finally`.
 
@@ -167,7 +167,7 @@ Implement each scenario with these assertions:
 - `confirms`: `channel.confirm_delivery()`, publish to a declared queue, assert the publish returns `True` and no exception; clean up.
 - `round-robin`: queue `conformance.roundrobin.queue`, two channels with `basic_qos(prefetch_count=1)`, one consumer each, publish 10 bodies; collect deliveries with `process_data_events` until 10 or 10 s; assert every body exactly once and ack each.
 
-- [ ] **Step 6: Run the Pika suite against a real broker**
+- [x] **Step 6: Run the Pika suite against a real broker**
 
 Run:
 
@@ -177,7 +177,7 @@ pwsh tests/clients/run.ps1 -Client pika
 
 Expected: the runner publishes the host, starts it, installs Pika, and the suite reports all nine ids. If a scenario fails, continue to Step 7.
 
-- [ ] **Step 7: Fix any broker gap, test-first**
+- [x] **Step 7: Fix any broker gap, test-first**
 
 For each failing scenario:
 
@@ -187,7 +187,7 @@ For each failing scenario:
 
 If all nine scenarios pass on the first run, skip this step and record that no broker change was needed.
 
-- [ ] **Step 8: Run the existing C# suites**
+- [x] **Step 8: Run the existing C# suites**
 
 ```powershell
 dotnet build RedisMQ.sln --no-incremental
@@ -199,7 +199,7 @@ dotnet exec tests\RedisMQ.Hosting.Tests\bin\Debug\net10.0\RedisMQ.Hosting.Tests.
 
 Expected: 0 errors, 86 warnings (or the stated new count if Step 7 added tests), Broker 359/0 plus any new tests, Conformance 19/0, Redis 67/0, Hosting 11/0.
 
-- [ ] **Step 9: Commit**
+- [x] **Step 9: Commit**
 
 ```powershell
 git add tests/clients .gitignore
@@ -222,7 +222,7 @@ If Step 7 changed the broker, include those files and use `fix(server): ...` in 
 - Consumes: the environment contract and PASS/FAIL protocol from Task 1; `amqplib@2.3.1`.
 - Produces: a Node suite the Task 1 runner can invoke unchanged.
 
-- [ ] **Step 1: Write `package.json`**
+- [x] **Step 1: Write `package.json`**
 
 ```json
 {
@@ -240,7 +240,7 @@ If Step 7 changed the broker, include those files and use `fix(server): ...` in 
 }
 ```
 
-- [ ] **Step 2: Write the suite**
+- [x] **Step 2: Write the suite**
 
 `tests/clients/node/conformance.js`: read the same five environment variables; one async `scenario(id, fn)` that prints `PASS id` or `FAIL id: message` and exits 1; connect with `amqp.connect({ hostname, port, username, password, vhost })`; close connections and channels in `finally`.
 
@@ -258,7 +258,7 @@ Mirror the nine Task 1 scenarios with amqplib's public API. Required assertions:
 
 Use a `withTimeout(promise, ms, id)` helper for bounded waits; do not use fixed waits for correctness.
 
-- [ ] **Step 3: Generate the lockfile**
+- [x] **Step 3: Generate the lockfile**
 
 Run from `tests/clients/node`:
 
@@ -268,7 +268,7 @@ npm install
 
 Expected: `package-lock.json` exists and `node_modules/` is ignored.
 
-- [ ] **Step 4: Run the Node suite**
+- [x] **Step 4: Run the Node suite**
 
 ```powershell
 pwsh tests/clients/run.ps1 -Client node
@@ -276,7 +276,7 @@ pwsh tests/clients/run.ps1 -Client node
 
 Expected: Task 1's runner prepares with `npm ci`, starts a fresh broker, and all nine ids pass. If a scenario fails, follow Task 1 Step 7 (C# test first, broker fix, rerun).
 
-- [ ] **Step 5: Run the existing C# suites and commit**
+- [x] **Step 5: Run the existing C# suites and commit**
 
 Run the four suites from Task 1 Step 8; expected counts unchanged unless Step 4 added tests.
 
@@ -298,7 +298,7 @@ git commit -m "test(conformance): add node amqplib suite"
 - Consumes: the environment contract and PASS/FAIL protocol from Task 1; `com.rabbitmq:amqp-client:5.25.0`.
 - Produces: `target/redismq-client-conformance.jar`, which the Task 1 runner invokes with `java -jar`.
 
-- [ ] **Step 1: Install Maven locally**
+- [x] **Step 1: Install Maven locally**
 
 ```powershell
 winget install --id Apache.Maven --accept-source-agreements --accept-package-agreements
@@ -306,7 +306,7 @@ winget install --id Apache.Maven --accept-source-agreements --accept-package-agr
 
 Expected: `mvn -version` works in a new shell. If the winget id differs, use `winget search maven` and record the exact id in `tests/clients/README.md`. CI already has Maven on `ubuntu-latest` and uses `setup-java` for the JDK.
 
-- [ ] **Step 2: Write `pom.xml`**
+- [x] **Step 2: Write `pom.xml`**
 
 - `groupId dev.redismq`, `artifactId redismq-client-conformance`, `version 1.0.0`
 - `maven.compiler.release` 21
@@ -314,7 +314,7 @@ Expected: `mvn -version` works in a new shell. If the winget id differs, use `wi
 - `maven-shade-plugin` with `Main-Class: dev.redismq.conformance.Conformance`
 - `<finalName>redismq-client-conformance</finalName>` so the jar path is fixed
 
-- [ ] **Step 3: Write `Conformance.java`**
+- [x] **Step 3: Write `Conformance.java`**
 
 Read the same five environment variables. One `scenario(String id, ThrowingRunnable)` helper prints `PASS id` or `FAIL id: message` and exits 1. Build a `ConnectionFactory` once per scenario; use `newConnection()` and a fresh channel; clean up in `finally`.
 
@@ -330,7 +330,7 @@ Mirror the nine scenarios with these Java APIs:
 - `confirms`: `confirmSelect()`, publish, `waitForConfirmsOrDie(10_000)`.
 - `round-robin`: two channels with `basicQos(1)` and `basicConsume`, publish 10, collect via `BlockingQueue` until 10 or 10 s, assert each body exactly once, ack each.
 
-- [ ] **Step 4: Build and run**
+- [x] **Step 4: Build and run**
 
 ```powershell
 cd tests/clients/java
@@ -341,7 +341,7 @@ pwsh tests/clients/run.ps1 -Client java
 
 Expected: the jar builds and all nine ids pass. If a scenario fails, follow Task 1 Step 7.
 
-- [ ] **Step 5: Run the existing C# suites and commit**
+- [x] **Step 5: Run the existing C# suites and commit**
 
 Run the four suites from Task 1 Step 8; expected counts unchanged unless Step 4 added tests.
 
@@ -363,7 +363,7 @@ git commit -m "test(conformance): add java rabbitmq client suite"
 - Consumes: the environment contract and PASS/FAIL protocol from Task 1; `github.com/rabbitmq/amqp091-go v1.16.0`.
 - Produces: a module the Task 1 runner invokes with `go run .`.
 
-- [ ] **Step 1: Install Go locally**
+- [x] **Step 1: Install Go locally**
 
 ```powershell
 winget install --id GoLang.Go --accept-source-agreements --accept-package-agreements
@@ -371,7 +371,7 @@ winget install --id GoLang.Go --accept-source-agreements --accept-package-agreem
 
 Expected: `go version` works in a new shell. If the winget id differs, record the exact id in `tests/clients/README.md`.
 
-- [ ] **Step 2: Write `go.mod` and fetch the dependency**
+- [x] **Step 2: Write `go.mod` and fetch the dependency**
 
 ```text
 module redismq/conformance
@@ -383,7 +383,7 @@ require github.com/rabbitmq/amqp091-go v1.16.0
 
 Run `go mod tidy` from `tests/clients/go`; expected: `go.sum` is created.
 
-- [ ] **Step 3: Write `main.go`**
+- [x] **Step 3: Write `main.go`**
 
 Read the same five environment variables. A `run(id string, fn func() error)` helper prints `PASS id` or `FAIL id: message` and exits 1. Dial with `amqp.DialConfig` or an `amqp://` URL built from the environment; open a fresh channel per scenario; close in `defer`.
 
@@ -401,7 +401,7 @@ Mirror the nine scenarios with these APIs:
 
 Use `context.WithTimeout` and channel receives in `select` for bounded waits.
 
-- [ ] **Step 4: Run the Go suite**
+- [x] **Step 4: Run the Go suite**
 
 ```powershell
 pwsh tests/clients/run.ps1 -Client go
@@ -409,7 +409,7 @@ pwsh tests/clients/run.ps1 -Client go
 
 Expected: all nine ids pass. If a scenario fails, follow Task 1 Step 7.
 
-- [ ] **Step 5: Run the existing C# suites and commit**
+- [x] **Step 5: Run the existing C# suites and commit**
 
 Run the four suites from Task 1 Step 8; expected counts unchanged unless Step 4 added tests.
 
@@ -434,7 +434,7 @@ git commit -m "test(conformance): add go amqp091 suite"
 - Consumes: `run.ps1` and all four suites from Tasks 1–4.
 - Produces: a `conformance` CI job matrix and user-facing instructions.
 
-- [ ] **Step 1: Add the CI `conformance` job**
+- [x] **Step 1: Add the CI `conformance` job**
 
 Append after `test` (before `pack`), with:
 
@@ -495,23 +495,23 @@ Append after `test` (before `pack`), with:
 
 Change `run.ps1` to write broker logs to `tests/clients/.logs/<client>.log` (create the directory; add `.logs/` to `.gitignore`) so the upload path exists. Keep the temp publish directory outside the repo.
 
-- [ ] **Step 2: Update `docs/CONFORMANCE.md`**
+- [x] **Step 2: Update `docs/CONFORMANCE.md`**
 
 Add a "Multi-client conformance" section: the nine scenario ids and what each proves, the four clients and pinned versions, local command, CI matrix, the C# reference mapping, and the TLS/Redis non-goals. State that the C# suite remains 19 tests.
 
-- [ ] **Step 3: Update `docs/DEVELOPMENT.md`**
+- [x] **Step 3: Update `docs/DEVELOPMENT.md`**
 
 Add a "Client conformance" subsection with prerequisites (Python 3, Node 22, Java 21 + Maven, Go) and `pwsh tests/clients/run.ps1 -Client all`; remove client compatibility from the remaining-work list.
 
-- [ ] **Step 4: Update `docs/index.md`**
+- [x] **Step 4: Update `docs/index.md`**
 
 Remove "Broader client compatibility (Pika and others)" from "What remains for production v1". Correct any other stale entries only if this slice changes them (packaging and observability are already done; remove them too if still listed).
 
-- [ ] **Step 5: Add one README line**
+- [x] **Step 5: Add one README line**
 
 In the Conformance Suite section, add: "A second gate runs Pika, amqplib, the RabbitMQ Java client and amqp091-go over real sockets; see [docs/CONFORMANCE.md](docs/CONFORMANCE.md#multi-client-conformance)."
 
-- [ ] **Step 6: Final local verification**
+- [x] **Step 6: Final local verification**
 
 ```powershell
 pwsh tests/clients/run.ps1 -Client all
@@ -524,7 +524,7 @@ dotnet exec tests\RedisMQ.Hosting.Tests\bin\Debug\net10.0\RedisMQ.Hosting.Tests.
 
 Expected: all four client suites report all nine ids; build 0 errors and the recorded warning count; Broker 359/0 plus any new regression tests, Conformance 19/0, Redis 67/0, Hosting 11/0. Check every documentation link and `git status` (only intended files).
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```powershell
 git add .github/workflows/ci.yml docs/CONFORMANCE.md docs/DEVELOPMENT.md docs/index.md README.md tests/clients/README.md
