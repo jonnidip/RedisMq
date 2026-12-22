@@ -1871,11 +1871,8 @@ public sealed class ReclaimTests
         Assert.Equal(GetClaimOutcome.Claimed, message);
         var ackDelta = engine.Acknowledge(vhost, "q", claimed!);
 
-        // Wait briefly for the drainer to process the XACK.
-        await Task.Delay(1000);
-
-        // Verify the message is removed from the PEL.
-        var pendingAfter = (RedisResult[])db.Execute("XPENDING", streamKey, "redismq", "-", "+", 1)!;
+        // Wait for the drainer to process the XACK (poll XPENDING until empty).
+        var pendingAfter = WaitForEmptyPending(db, streamKey, "redismq");
         Assert.Empty(pendingAfter);
     }
 
@@ -1892,5 +1889,20 @@ public sealed class ReclaimTests
             Thread.Sleep(100);
         }
         return Array.Empty<RedisResult>();
+    }
+
+    /// <summary>Polls XPENDING until the PEL is empty (or timeout).</summary>
+    private static RedisResult[] WaitForEmptyPending(IDatabase db, string streamKey, string groupName)
+    {
+        for (int i = 0; i < 100; i++)
+        {
+            var pending = (RedisResult[])db.Execute("XPENDING", streamKey, groupName, "-", "+", 1)!;
+            if (pending.Length == 0)
+            {
+                return pending;
+            }
+            Thread.Sleep(100);
+        }
+        return (RedisResult[])db.Execute("XPENDING", streamKey, groupName, "-", "+", 1)!;
     }
 }
