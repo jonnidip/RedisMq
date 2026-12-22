@@ -1,6 +1,6 @@
 # RedisMQ v1 observability — metrics, structured logs and health
 
-Date: 2026-11-04 · Status: builder check resolved; awaiting your read/approval — nothing is built until approved.
+Date: 2026-11-04 · Status: implemented — all tasks complete, verified green (Broker 460, Redis 126, Conformance 22, Hosting 16, Management 39; build 0 warnings/0 errors).
 Parent spec: `docs/superpowers/specs/2026-10-30-redismq-amqp-broker-design.md`
 Predecessors: M0 shell, M1 write-through engine, M2 durability/topology, M3 full exchanges,
 M4 part 1 (durable confirms, DLX/TTL, permissions, TLS).

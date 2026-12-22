@@ -80,7 +80,7 @@ New test files: `BrokerDiagnosticsTests.cs`, `EngineDiagnosticsTests.cs`, `Conne
 - Produces: `ActivityCollector` with `IReadOnlyList<Activity> Stopped`, `void Dispose()`.
 - Produces: `RecordingLogSink` with `bool Enabled { get; set; } = true`, `bool ThrowOnLog { get; set; }`, `IReadOnlyList<BrokerLogEntry> Entries`.
 
-- [ ] **Step 1: Write the failing diagnostics tests**
+- [x] **Step 1: Write the failing diagnostics tests**
 
 Create `BrokerDiagnosticsTests.cs` with these cases. Each test creates a `MeterCollector`/`ActivityCollector` before measuring and filters by `diagnostics.InstanceId`.
 
@@ -155,7 +155,7 @@ public void Dispose_is_idempotent()
 }
 ```
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 Run:
 
@@ -165,7 +165,7 @@ dotnet build RedisMQ.sln; dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10
 
 Expected: build fails because `RedisMQ.Broker.Diagnostics` types do not exist.
 
-- [ ] **Step 3: Implement the diagnostics core**
+- [x] **Step 3: Implement the diagnostics core**
 
 Create `BrokerLog.cs` with exactly the public shapes from spec §7.1: `BrokerLogLevel`, `BrokerLogEvent`, `BrokerLogEntry`, `IBrokerLogSink.IsEnabled(BrokerLogLevel)` / `Log(in BrokerLogEntry)`, `NullBrokerLogSink.Instance`.
 
@@ -220,11 +220,11 @@ internal Histogram<long> PublishSize;
 
 Create the three test collectors using only BCL diagnostics types. `MeterCollector` implements `MeterListener` callbacks for `long` and `double`, stores `MeasurementRecord(string Instrument, double Value, IReadOnlyDictionary<string, object?> Tags)` with `LongValue => (long)Value`, and `ObserveGauges` pattern-matches `ObservableGauge<long>`/`ObservableCounter<long>`/`ObservableUpDownCounter<long>` (and the double variants) on instruments from `InstrumentPublished`. `ActivityCollector` uses `ActivityListener` with `Sample = AllDataAndRecorded` and records `ActivityStopped`. `RecordingLogSink` implements the interface exactly with `in BrokerLogEntry`.
 
-- [ ] **Step 4: Run the tests to verify they pass**
+- [x] **Step 4: Run the tests to verify they pass**
 
 Run the command from Step 2. Expected: `Total: 6, Failed: 0`.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```powershell
 git add src\RedisMQ.Broker\Diagnostics tests\RedisMQ.Broker.Tests\Diagnostics tests\RedisMQ.Broker.Tests\BrokerDiagnosticsTests.cs
@@ -249,7 +249,7 @@ git commit -m "feat(diagnostics): add dependency-free metrics logs and health ty
 - Produces: internal `InMemoryQueue.ConsumerCount`.
 - Produces: internal `BrokerRuntimeState` with `int ActiveConnections`, `int ActiveChannels`, `void ConnectionStarted()`, `void ConnectionClosed()`, `void ChannelOpened()`, `void ChannelClosed()`, `void DeliveryClaimed(string vhost, string queue)`, `void DeliverySettled(string vhost, string queue)`, `IReadOnlyList<KeyValuePair<(string Vhost, string Queue), long>> UnackedSnapshot()`, `void PruneUnacked(IReadOnlySet<(string Vhost, string Queue)> liveQueues)`.
 
-- [ ] **Step 1: Write the failing engine diagnostics tests**
+- [x] **Step 1: Write the failing engine diagnostics tests**
 
 Create `EngineDiagnosticsTests.cs`:
 
@@ -341,7 +341,7 @@ public void Disposing_engine_unregisters_its_gauges()
 
 Add a private `RefusingConsumer : IQueueConsumer` in the file whose `ConsumerTag` returns the constructor tag, `IsExclusive` is false, `TryAdmitForDelivery` returns false, and `DrainDeliveryWritesAsync` returns `Task.CompletedTask`.
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 ```powershell
 dotnet build RedisMQ.sln; dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dll -class "RedisMQ.Broker.Tests.EngineDiagnosticsTests" -noColor
@@ -349,7 +349,7 @@ dotnet build RedisMQ.sln; dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10
 
 Expected: build fails because `InMemoryEngine` has no diagnostics constructor and does not implement `IEngineDiagnostics`.
 
-- [ ] **Step 3: Implement engine diagnostics and runtime state**
+- [x] **Step 3: Implement engine diagnostics and runtime state**
 
 - Add `ConsumerCount => _consumers.Count` to `InMemoryQueue`.
 - `InMemoryEngine` gets `BrokerDiagnostics _diagnostics`, `public BrokerDiagnostics Diagnostics => _diagnostics`, and registers `redismq.messages.ready` and `redismq.consumers` gauges in the constructor. Each callback takes `_lock`, iterates `_queues`, and yields `ReadyCount` / `ConsumerCount` with `vhost` and `queue` tags.
@@ -358,11 +358,11 @@ Expected: build fails because `InMemoryEngine` has no diagnostics constructor an
 - Add `BrokerRuntimeState` exactly as defined in Interfaces. Connection/channel counters use `Interlocked`; the unacked dictionary uses one private lock and removes entries at zero.
 - `RedisStreamRouteEngine` appends `BrokerDiagnostics? diagnostics = null`, creates `_diagnostics` (or a new instance when null), constructs `_memory` as `new InMemoryEngine(_vhosts, _diagnostics)`, exposes `Diagnostics`, implements `IEngineDiagnostics.QueueSnapshots()` by delegation and `GetEngineHealth()` with `Kind="redis"`, `Durable = _redis is not null`, `RedisConnected = _redis?.Multiplexer.IsConnected`, zero counters and null last-error until Task 7 fills them. Call `_memory.Dispose()` in `DisposeAsync`.
 
-- [ ] **Step 4: Run the tests to verify they pass**
+- [x] **Step 4: Run the tests to verify they pass**
 
 Run the command from Step 2. Expected: `Total: 6, Failed: 0`.
 
-- [ ] **Step 5: Run the existing engine suites to prove no regression**
+- [x] **Step 5: Run the existing engine suites to prove no regression**
 
 ```powershell
 dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dll -class "RedisMQ.Broker.Tests.EngineDeltaTests" -noColor; dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dll -class "RedisMQ.Broker.Tests.DeadLetterTests" -noColor
@@ -370,7 +370,7 @@ dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dl
 
 Expected: both classes with 0 failed.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```powershell
 git add src\RedisMQ.Broker\Server\BrokerRuntimeState.cs src\RedisMQ.Broker\Memory\InMemoryQueue.cs src\RedisMQ.Broker\Memory\InMemoryEngine.cs src\RedisMQ.Redis\RedisStreamRouteEngine.cs tests\RedisMQ.Broker.Tests\EngineDiagnosticsTests.cs
@@ -396,7 +396,7 @@ git commit -m "feat(diagnostics): expose engine snapshots and runtime state"
 - Produces: `ChannelContext.MarkClosed(string reason)` idempotent.
 - Produces test harness: `DiagnosticsWireHarness.Start(BrokerServerOptions? options = null, IRouteEngine? engine = null, BrokerDiagnostics? diagnostics = null)` returning `Server`, `Client`, `Diagnostics`, `Options`; `ValueTask DisposeAsync()`.
 
-- [ ] **Step 1: Create the shared wire harness**
+- [x] **Step 1: Create the shared wire harness**
 
 Copy the raw-wire harness from `tests/RedisMQ.Broker.Tests/ConfirmPipelineTests.cs`: `NewOptions`, `TransportPairConnectionListener`, `WireClient`, frame builders, `HandshakeAsync`, `OpenConfirmChannelAsync`, `DeclareQueueAsync`, `PublishAsync`, and `ShakeDownAsync`. Put it in `DiagnosticsWireHarness.cs` as internal types. Change `SpawnServer` into `DiagnosticsWireHarness.Start` that accepts an optional engine and diagnostics and passes both to `AmqpBrokerServer`. Add convenience methods on the harness:
 
@@ -416,7 +416,7 @@ Task CloseConnectionAsync();
 
 The existing raw helpers return `Task`/`Task<AmqpMethod>`; keep them internal so every diagnostics test file can use them.
 
-- [ ] **Step 2: Write the failing connection diagnostics tests**
+- [x] **Step 2: Write the failing connection diagnostics tests**
 
 Create `ConnectionDiagnosticsTests.cs`:
 
@@ -522,7 +522,7 @@ public async Task Permission_denials_are_tagged_by_operation()
 
 Add local helpers `Single`, `Gauge`, `Options` and harness helpers `OpenVhostAsync`, `SendQueueDeclareAsync`, `SendBasicGetAsync` in the test/harness files. `HandshakeAsync` stops after sending `connection.open`; `OpenVhostAsync` sends `connection.open` and reads `connection.open-ok` or the `connection.close` refusal.
 
-- [ ] **Step 3: Run the tests to verify they fail**
+- [x] **Step 3: Run the tests to verify they fail**
 
 ```powershell
 dotnet build RedisMQ.sln; dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dll -class "RedisMQ.Broker.Tests.ConnectionDiagnosticsTests" -noColor
@@ -530,7 +530,7 @@ dotnet build RedisMQ.sln; dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10
 
 Expected: build fails because the diagnostics constructors and `GetHealth`-adjacent state do not exist.
 
-- [ ] **Step 4: Implement connection and channel instrumentation**
+- [x] **Step 4: Implement connection and channel instrumentation**
 
 - `AmqpBrokerServer`: add `_diagnostics` (own instance when null) and `_runtime = new BrokerRuntimeState()`. Both public constructors append `BrokerDiagnostics? diagnostics = null`; the single-listener overload forwards it.
 - Register `redismq.connections.active`, `redismq.channels.active` and `redismq.messages.unacked` gauges in `StartAsync`, store handles in `_gaugeHandles`, and dispose them in `StopAsync`. Unacked callbacks read `_runtime.UnackedSnapshot()`.
@@ -545,11 +545,11 @@ Expected: build fails because the diagnostics constructors and `GetHealth`-adjac
 - Permissions: change `PermissionRefused` to `PermissionRefused(string operation, string kind, string name, AmqpMethod method)` and update every call site to pass `configure`, `write` or `read`. Count `PermissionDenials` with `operation` and write `PermissionDenied` at Warning with `operation`, `kind` and `name` in `Data`. Do not log the user name.
 - `WireConnection.GetOrCreateChannel` passes both `_diagnostics` and `_runtime` to the internal `ChannelContext` constructor.
 
-- [ ] **Step 5: Run the tests to verify they pass**
+- [x] **Step 5: Run the tests to verify they pass**
 
 Run the command from Step 3. Expected: `Total: 4, Failed: 0`.
 
-- [ ] **Step 6: Run the existing permission and connection suites**
+- [x] **Step 6: Run the existing permission and connection suites**
 
 ```powershell
 dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dll -class "RedisMQ.Broker.Tests.PermissionWireTests" -noColor; dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dll -class "RedisMQ.Broker.Tests.ConnectionFsmTests" -noColor
@@ -557,7 +557,7 @@ dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dl
 
 Expected: both classes with 0 failed.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```powershell
 git add src\RedisMQ.Broker\Server tests\RedisMQ.Broker.Tests\Diagnostics\DiagnosticsWireHarness.cs tests\RedisMQ.Broker.Tests\ConnectionDiagnosticsTests.cs
@@ -579,7 +579,7 @@ git commit -m "feat(diagnostics): instrument connections channels auth and permi
 - Produces: `PendingConfirm(..., ChannelOutcomeBasicReturn? ReturnFirst, long StartedTimestamp = 0, Activity? Activity = null)`.
 - Produces: confirm-loop ownership: every admitted entry's activity is stopped exactly once in the loop's `finally`; `EnqueueConfirm` stops an entry it cannot admit.
 
-- [ ] **Step 1: Write the failing publish/confirm tests**
+- [x] **Step 1: Write the failing publish/confirm tests**
 
 Create `PublishDiagnosticsTests.cs`:
 
@@ -722,7 +722,7 @@ public async Task No_confirm_publish_span_ends_at_admission()
 }
 ```
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 ```powershell
 dotnet build RedisMQ.sln; dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dll -class "RedisMQ.Broker.Tests.PublishDiagnosticsTests" -noColor
@@ -730,7 +730,7 @@ dotnet build RedisMQ.sln; dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10
 
 Expected: build fails because `PendingConfirm` has no activity/timestamp fields and no publish metrics are emitted.
 
-- [ ] **Step 3: Implement publish and confirm instrumentation**
+- [x] **Step 3: Implement publish and confirm instrumentation**
 
 - Add `using System.Diagnostics;` and the two optional properties to `PendingConfirm`.
 - `ChannelContext.FinishPublish`: start one publish activity at entry; set `redismq.publish.outcome` on it for `refused` (immediate, permission, exchange-not-found), `unroutable`, `mandatory_return`, or `routed`. Count `Publishes` once with `vhost`, `exchange` (when non-empty), `exchange_type` (when the exchange was found) and `outcome`; record `PublishSize` in bytes. Treat any `EnqueueReceipt.EnvelopeId == 0` as `refused`.
@@ -742,11 +742,11 @@ Expected: build fails because `PendingConfirm` has no activity/timestamp fields 
 - Write `ConfirmNack`/`ConfirmTimeout` at Warning with the sequence in `Data`; do not log message bodies.
 - `WireConnection.DisposeAsync` already cancels and completes the queue; no new shutdown path is needed beyond the loop drain.
 
-- [ ] **Step 4: Run the tests to verify they pass**
+- [x] **Step 4: Run the tests to verify they pass**
 
 Run the command from Step 2. Expected: `Total: 6, Failed: 0`.
 
-- [ ] **Step 5: Run the existing confirm suite**
+- [x] **Step 5: Run the existing confirm suite**
 
 ```powershell
 dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dll -class "RedisMQ.Broker.Tests.ConfirmPipelineTests" -noColor
@@ -754,7 +754,7 @@ dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dl
 
 Expected: all existing tests still pass.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```powershell
 git add src\RedisMQ.Broker\Server\PendingConfirm.cs src\RedisMQ.Broker\Server\ChannelContext.cs src\RedisMQ.Broker\Server\WireConnection.cs tests\RedisMQ.Broker.Tests\PublishDiagnosticsTests.cs
@@ -774,7 +774,7 @@ git commit -m "feat(diagnostics): instrument publishes confirms and publish span
 - Consumes: `Deliveries`, `Settlements`, `StartDeliverActivity`, `StopActivity`, `BrokerRuntimeState`.
 - Produces: deliveries with `auto_ack`, settlements with `kind`/`method`, unacked gauge updates on claim/settle/teardown/recover, `amqp.deliver` spans ending after the frame write.
 
-- [ ] **Step 1: Write the failing delivery tests**
+- [x] **Step 1: Write the failing delivery tests**
 
 Create `DeliveryDiagnosticsTests.cs`:
 
@@ -872,7 +872,7 @@ public async Task Channel_teardown_requeues_and_clears_unacked()
 
 Add harness helpers `BasicGetAsync` (sends `basic.get`, reads get-ok and consumes the content frames), `BasicConsumeAsync`, `ReadDeliveryAsync`, `SendBasicAckAsync`, `SendBasicNackAsync`, `SendBasicRejectAsync`.
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 ```powershell
 dotnet build RedisMQ.sln; dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dll -class "RedisMQ.Broker.Tests.DeliveryDiagnosticsTests" -noColor
@@ -880,7 +880,7 @@ dotnet build RedisMQ.sln; dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10
 
 Expected: build fails because the delivery/settlement metrics and runtime updates do not exist.
 
-- [ ] **Step 3: Implement delivery and settlement instrumentation**
+- [x] **Step 3: Implement delivery and settlement instrumentation**
 
 - `ConsumerEntry.TryAdmitForDelivery`: after scheduling the delivery write, count `Deliveries` with `vhost`, `queue`, `auto_ack` (`"true"`/`"false"`). Start a deliver activity and wrap the write job in `try/catch/finally`: on exception write `DeliveryFailed` at Warning and rethrow; in `finally` stop the activity with `delivered` (or `error` on exception).
 - Manual consumers: after adding the ledger entry (outside `_deliveryLock`), call `_runtime.DeliveryClaimed(_vhost, queueName)`.
@@ -890,11 +890,11 @@ Expected: build fails because the delivery/settlement metrics and runtime update
 - `TearDownActiveConsumers`: under `_deliveryLock`, snapshot `_unacked`, clear the dictionary and `_outstandingBytes` so a later settle cannot double-decrement; after releasing the lock, call `_runtime.DeliverySettled` for every entry.
 - `WireConnection.GetOrCreateChannel` already passes the runtime from Task 3.
 
-- [ ] **Step 4: Run the tests to verify they pass**
+- [x] **Step 4: Run the tests to verify they pass**
 
 Run the command from Step 2. Expected: `Total: 4, Failed: 0`.
 
-- [ ] **Step 5: Run the existing consume and settle suites**
+- [x] **Step 5: Run the existing consume and settle suites**
 
 ```powershell
 dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dll -class "RedisMQ.Broker.Tests.ConsumeTests" -noColor; dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dll -class "RedisMQ.Broker.Tests.SettleMirroringTests" -noColor
@@ -902,7 +902,7 @@ dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dl
 
 Expected: both classes with 0 failed.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```powershell
 git add src\RedisMQ.Broker\Server\ChannelContext.cs src\RedisMQ.Broker\Server\WireConnection.cs tests\RedisMQ.Broker.Tests\Diagnostics\DiagnosticsWireHarness.cs tests\RedisMQ.Broker.Tests\DeliveryDiagnosticsTests.cs
@@ -924,7 +924,7 @@ git commit -m "feat(diagnostics): instrument deliveries settlements and unacked 
 - Produces: internal `DeadLetterDisposition` enum with values `NoDeadLetterExchange`, `Copied`, `MissingExchange`, `Unroutable`, `LoopGuard`.
 - Produces: reaper loop that catches every `Reap` exception, counts it, logs `ReaperFailed` at Error, and continues.
 
-- [ ] **Step 1: Write the failing engine metric tests**
+- [x] **Step 1: Write the failing engine metric tests**
 
 Create `EngineObservabilityTests.cs`:
 
@@ -1048,7 +1048,7 @@ public async Task A_throwing_reap_is_counted_logged_and_the_next_tick_runs()
 }
 ```
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 ```powershell
 dotnet build RedisMQ.sln; dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dll -class "RedisMQ.Broker.Tests.EngineObservabilityTests" -noColor; dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dll -class "RedisMQ.Broker.Tests.ReaperObservabilityTests" -noColor
@@ -1056,7 +1056,7 @@ dotnet build RedisMQ.sln; dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10
 
 Expected: build fails or the metric assertions fail because the counters and reaper catch do not exist.
 
-- [ ] **Step 3: Implement engine metrics and reaper resilience**
+- [x] **Step 3: Implement engine metrics and reaper resilience**
 
 - `InMemoryEngine.Enqueue`: after the lock, count `MessagesDropped` with `vhost`, `queue`, `reason=max_length` for each id in the dropped list.
 - `DeadLetterAlreadyLocked`: add a `string metricReason` parameter and return `DeadLetterDisposition`. Reorder the checks to: (1) no DLX -> `NoDeadLetterExchange` and no metric, (2) loop guard -> `LoopGuard` and count `DeadLettersDropped` reason `loop_guard`, (3) named DLX absent -> `MissingExchange` and count reason `missing_exchange`, (4) no targets -> `Unroutable` and count reason `unroutable`, (5) copies -> `Copied`, count `MessagesDeadlettered` once per copy with the source queue and `metricReason`. Keep the x-death header reason exactly as today (`rejected` or `expired`) so existing tests stay green.
@@ -1064,11 +1064,11 @@ Expected: build fails or the metric assertions fail because the counters and rea
 - `Reap`: for every expired message count `MessagesExpired` with `vhost`, `queue`; write `MessageExpired` at Debug. For every deleted queue count `QueuesExpired` with `vhost` and write `QueueExpired` at Warning after the lock.
 - `AmqpBrokerServer.RunReaperAsync`: wrap each `_engine.Reap(DateTimeOffset.UtcNow)` in `Stopwatch`-timed `try/catch/finally`. `catch (OperationCanceledException) when (ct.IsCancellationRequested)` returns; any other exception counts `ReaperFailures`, writes `ReaperFailed` at Error with the exception, and continues. The `finally` counts `ReaperSweeps` and records `ReaperDuration` for every attempted tick.
 
-- [ ] **Step 4: Run the tests to verify they pass**
+- [x] **Step 4: Run the tests to verify they pass**
 
 Run both commands from Step 2. Expected: both classes with 0 failed.
 
-- [ ] **Step 5: Run the existing dead-letter and reaper suites**
+- [x] **Step 5: Run the existing dead-letter and reaper suites**
 
 ```powershell
 dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dll -class "RedisMQ.Broker.Tests.DeadLetterTests" -noColor; dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dll -class "RedisMQ.Broker.Tests.ReaperTests" -noColor
@@ -1076,7 +1076,7 @@ dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dl
 
 Expected: both classes with 0 failed.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```powershell
 git add src\RedisMQ.Broker\Memory\InMemoryEngine.cs src\RedisMQ.Broker\Server\AmqpBrokerServer.cs tests\RedisMQ.Broker.Tests\EngineObservabilityTests.cs tests\RedisMQ.Broker.Tests\ReaperObservabilityTests.cs
@@ -1096,7 +1096,7 @@ git commit -m "feat(diagnostics): instrument drops expiry dead letters and reape
 - Produces: internal `Func<WriteCommand, Task>? WriteOverrideForTest { get; set; }`, internal `bool CompleteDrainerForTest()`.
 - Produces: `GetEngineHealth()` with real mirror counters, depth, timestamps and last error; `QueueSnapshots()` delegation.
 
-- [ ] **Step 1: Write the failing Redis tests**
+- [x] **Step 1: Write the failing Redis tests**
 
 Create `ObservabilityRedisTests.cs` and reuse the `TryConnectRedis`, `WaitUntilAsync` and `DecodeEntry` patterns from `RedisStreamRouteEngineTests.cs`. Every test returns early when Redis is unavailable.
 
@@ -1221,7 +1221,7 @@ public async Task Replay_counts_restored_messages()
 }
 ```
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 ```powershell
 dotnet build RedisMQ.sln; dotnet exec tests\RedisMQ.Redis.Tests\bin\Debug\net10.0\RedisMQ.Redis.Tests.dll -class "RedisMQ.Redis.Tests.ObservabilityRedisTests" -noColor
@@ -1229,7 +1229,7 @@ dotnet build RedisMQ.sln; dotnet exec tests\RedisMQ.Redis.Tests\bin\Debug\net10.
 
 Expected: build fails because the new constructor parameter/seams and metrics do not exist. If Redis is unreachable the tests skip, but the build must still fail on the missing API.
 
-- [ ] **Step 3: Implement Redis instrumentation**
+- [x] **Step 3: Implement Redis instrumentation**
 
 - Constructor: append `BrokerDiagnostics? diagnostics = null`; create `_diagnostics`; construct `_memory` with it; register the `redismq.redis.drainer.depth` gauge when `_channel` is not null; dispose it in `DisposeAsync`; also call `_memory.Dispose()` there.
 - Add private counters `long _mirrorFailures`, `_mirrorDropped`, `DateTimeOffset? _lastMirrorFailureUtc`, `_lastMirrorDropUtc`, `string? _lastError`, `bool _failureEpisode`.
@@ -1242,11 +1242,11 @@ Expected: build fails because the new constructor parameter/seams and metrics do
 - `GetEngineHealth`: return `new EngineHealth("redis", _redis is not null, _redis?.Multiplexer.IsConnected, _channel?.Reader.Count ?? 0, Interlocked.Read(ref _mirrorFailures), Interlocked.Read(ref _mirrorDropped), _lastMirrorFailureUtc, _lastMirrorDropUtc, _lastError)`.
 - `QueueSnapshots()` delegates to `_memory.QueueSnapshots()`.
 
-- [ ] **Step 4: Run the tests to verify they pass**
+- [x] **Step 4: Run the tests to verify they pass**
 
 Run the command from Step 2. Expected with Redis: `Total: 5, Failed: 0`. Without Redis: all five skip cleanly.
 
-- [ ] **Step 5: Run the existing Redis suite**
+- [x] **Step 5: Run the existing Redis suite**
 
 ```powershell
 dotnet exec tests\RedisMQ.Redis.Tests\bin\Debug\net10.0\RedisMQ.Redis.Tests.dll -noColor
@@ -1254,7 +1254,7 @@ dotnet exec tests\RedisMQ.Redis.Tests\bin\Debug\net10.0\RedisMQ.Redis.Tests.dll 
 
 Expected: all existing Redis tests pass, 0 failed.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```powershell
 git add src\RedisMQ.Redis\RedisStreamRouteEngine.cs tests\RedisMQ.Redis.Tests\ObservabilityRedisTests.cs
@@ -1279,7 +1279,7 @@ git commit -m "feat(diagnostics): instrument redis drainer mirror failures and r
 - Produces: `BrokerListeners.Create(BrokerServerOptions options, BrokerDiagnostics? diagnostics = null)`.
 - Produces: `TlsSocketListener(BrokerTlsOptions options, BrokerDiagnostics? diagnostics = null)` and internal overload appending diagnostics.
 
-- [ ] **Step 1: Write the failing health and TLS tests**
+- [x] **Step 1: Write the failing health and TLS tests**
 
 Create `HealthTests.cs`:
 
@@ -1402,7 +1402,7 @@ public async Task Failed_tls_handshake_is_counted_and_logged_at_debug()
 
 Copy `ServerOptions` and `ConnectTlsAsync` from `TlsTransportTests`, and add a `WaitUntilAsync` local helper.
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 ```powershell
 dotnet build RedisMQ.sln; dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dll -class "RedisMQ.Broker.Tests.HealthTests" -noColor; dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dll -class "RedisMQ.Broker.Tests.TlsDiagnosticsTests" -noColor
@@ -1410,7 +1410,7 @@ dotnet build RedisMQ.sln; dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10
 
 Expected: build fails because `GetHealth`, the TLS diagnostics constructor and the metrics do not exist.
 
-- [ ] **Step 3: Implement health and TLS instrumentation**
+- [x] **Step 3: Implement health and TLS instrumentation**
 
 - `AmqpBrokerServer.GetHealth()`: synchronous. `Live = _started && Volatile.Read(ref _acceptFaulted) == 0`. Build `EngineHealth` from `_engine as IEngineDiagnostics`; when absent use `new EngineHealth("custom", false, null, 0, 0, 0, null, null, null)`. `Ready` is false when not live with detail `"server is not started"`; false when `Kind=="redis" && Durable && RedisConnected == false` with detail `LastError ?? "redis disconnected"`; otherwise true with null detail. Queue snapshots come from the engine; overlay `_runtime` unacked per `(vhost, queue)`, then call `_runtime.PruneUnacked` with the live queue keys. Fill `Timestamp = DateTimeOffset.UtcNow`.
 - Ensure `TrackConnection`/`WireConnection` update the same `_runtime` instance the health method reads.
@@ -1419,11 +1419,11 @@ Expected: build fails because `GetHealth`, the TLS diagnostics constructor and t
 - `BrokerListeners.Create` appends `BrokerDiagnostics? diagnostics = null` and passes it to `TlsSocketListener`.
 - Keep the existing constructors source-compatible: the new parameter is appended and optional.
 
-- [ ] **Step 4: Run the tests to verify they pass**
+- [x] **Step 4: Run the tests to verify they pass**
 
 Run both commands from Step 2. Expected: both classes with 0 failed.
 
-- [ ] **Step 5: Update documentation**
+- [x] **Step 5: Update documentation**
 
 - `README.md`: add an `## Observability` section after `## Durability Contract` covering: the `RedisMQ.Broker` Meter and ActivitySource names; a short shared-diagnostics snippet (`var diag = new BrokerDiagnostics();` passed to both engine and server); `GetHealth()` returning `BrokerHealth`; the host-owned endpoints/exporters note; and the metric-prefix/tag-cardinality caveat. Add observability to the API/engineering docs links. Remove "Observability" from `## What's Next`. Update the three test counts in `## Running the Tests` to the final verified totals.
 - `docs/API.md`: document `BrokerDiagnostics`, `IBrokerLogSink`, `BrokerLogLevel`, `BrokerLogEvent`, `BrokerLogEntry`, `NullBrokerLogSink`, `BrokerHealth`, `EngineHealth`, `QueueSnapshot`, `IEngineDiagnostics`, `AmqpBrokerServer.GetHealth()`, and every appended constructor parameter.
@@ -1431,7 +1431,7 @@ Run both commands from Step 2. Expected: both classes with 0 failed.
 - `docs/DEVELOPMENT.md`: add instrumentation conventions (Enabled/IsEnabled guards, stable event ids, no PII, no throwing sinks, `broker.instance` on every measurement, shared diagnostics per process) and remove observability from the remaining-work list if present.
 - `docs/CONFORMANCE.md`: add one sentence that observability added no wire surface and the existing 19 conformance tests are unchanged.
 
-- [ ] **Step 6: Run the full gate**
+- [x] **Step 6: Run the full gate**
 
 ```powershell
 dotnet build RedisMQ.sln; dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dll -noColor; dotnet exec tests\RedisMQ.Conformance\bin\Debug\net10.0\RedisMQ.Conformance.dll -noColor; dotnet exec tests\RedisMQ.Redis.Tests\bin\Debug\net10.0\RedisMQ.Redis.Tests.dll -noColor
@@ -1439,7 +1439,7 @@ dotnet build RedisMQ.sln; dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10
 
 Expected: build 0 errors and no new warnings beyond the pre-existing `xUnit1051` set; all three assemblies report 0 failed. Baseline before this plan was Broker 319, Conformance 19, Redis 60; the final counts are those plus the new tests.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```powershell
 git add src\RedisMQ.Broker\Server\AmqpBrokerServer.cs src\RedisMQ.Broker\Transport\TlsSocketListener.cs src\RedisMQ.Broker\Transport\BrokerListeners.cs tests\RedisMQ.Broker.Tests\HealthTests.cs tests\RedisMQ.Broker.Tests\TlsDiagnosticsTests.cs README.md docs\API.md docs\ARCHITECTURE.md docs\DEVELOPMENT.md docs\CONFORMANCE.md
