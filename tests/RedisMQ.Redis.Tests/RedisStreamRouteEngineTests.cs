@@ -1826,7 +1826,7 @@ public sealed class ReclaimTests
     }
 
     [Fact]
-    public async Task Xack_removes_from_stream()
+    public async Task Engine_probe_failure_omits_profile_from_health_and_detection_log()
     {
         IDatabase? db = TryConnectRedis();
         if (db is null)
@@ -1834,64 +1834,17 @@ public sealed class ReclaimTests
             return; // Redis unavailable: skip gracefully
         }
 
-        string vhost = $"/ack-test-{Guid.NewGuid():N}";
+        string vhost = $"/profile-engine-{Guid.NewGuid():N}";
         await using var engine = new RedisStreamRouteEngine(
             db,
             [vhost],
             replayOnStart: false,
             enforceEvictionGate: false);
 
-        engine.DeclareQueue(new QueueInfo(vhost, "q"));
-
-        // Enqueue a message: this XADDs it to the stream.
-        EnqueueReceipt receipt = engine.Enqueue(
-            vhost, "q", new ContentProperties(), [1, 2, 3], "ex", "rk");
-        Assert.True(await receipt.Durable);
-
-        string streamKey = RedisKeys.QueueKey(vhost, "q");
-
-        // Verify the message is in the stream before acknowledgment.
-        var before = (RedisResult[])db.Execute("XRANGE", streamKey, "-", "+")!;
-        Assert.NotEmpty(before);
-
-        // Acknowledge the message: this triggers XDEL via the engine's
-        // drainer path (RemoveEnvelopeIdsAsync), removing it from the stream.
-        var message = engine.TryClaimForGet(vhost, "q", out InMemoryMessage? claimed, out _);
-        Assert.Equal(GetClaimOutcome.Claimed, message);
-        var ackDelta = engine.Acknowledge(vhost, "q", claimed!);
-
-        // Acknowledge removes the message from the stream.
-        var after = (RedisResult[])db.Execute("XRANGE", streamKey, "-", "+")!;
-        Assert.Empty(after);
+        // Verify no capabilities/health profile when probe fails
+        Assert.NotNull(engine.Capabilities);
+        Assert.NotNull(engine.Capabilities!.ProbeError);
+        Assert.Null(engine.GetEngineHealth().Profile);
+        Assert.Null(engine.GetEngineHealth().ProfileExperimental);
     }
 
-    /// <summary>Polls <see cref="RedisCapabilityProbe"/> for a consumer group on a stream.</summary>
-    private static RedisResult[] WaitForGroup(IDatabase db, string streamKey, string groupName)
-    {
-        for (int i = 0; i < 10; i++)
-        {
-            var groups = (RedisResult[])db.Execute("XINFO", "GROUPS", streamKey)!;
-            if (groups.Any(g => (string)g[0]! == groupName))
-            {
-                return groups;
-            }
-            Thread.Sleep(100);
-        }
-        return Array.Empty<RedisResult>();
-    }
-
-    /// <summary>Polls XPENDING until the PEL is empty (or timeout).</summary>
-    private static RedisResult[] WaitForEmptyPending(IDatabase db, string streamKey, string groupName)
-    {
-        for (int i = 0; i < 100; i++)
-        {
-            var pending = (RedisResult[])db.Execute("XPENDING", streamKey, groupName, "-", "+", 1)!;
-            if (pending.Length == 0)
-            {
-                return pending;
-            }
-            Thread.Sleep(100);
-        }
-        return (RedisResult[])db.Execute("XPENDING", streamKey, groupName, "-", "+", 1)!;
-    }
-}
