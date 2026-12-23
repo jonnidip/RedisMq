@@ -1826,7 +1826,7 @@ public sealed class ReclaimTests
     }
 
     [Fact]
-    public async Task Xack_removes_from_consumer_group_pel()
+    public async Task Xack_removes_from_stream()
     {
         IDatabase? db = TryConnectRedis();
         if (db is null)
@@ -1834,7 +1834,7 @@ public sealed class ReclaimTests
             return; // Redis unavailable: skip gracefully
         }
 
-        string vhost = $"/reclaim-ack-{Guid.NewGuid():N}";
+        string vhost = $"/ack-test-{Guid.NewGuid():N}";
         await using var engine = new RedisStreamRouteEngine(
             db,
             [vhost],
@@ -1843,8 +1843,7 @@ public sealed class ReclaimTests
 
         engine.DeclareQueue(new QueueInfo(vhost, "q"));
 
-        // Enqueue a message: this XADDs it to the stream. The stream ID is
-        // recorded in the engine's stream-id map.
+        // Enqueue a message: this XADDs it to the stream.
         EnqueueReceipt receipt = engine.Enqueue(
             vhost, "q", new ContentProperties(), [1, 2, 3], "ex", "rk");
         Assert.True(await receipt.Durable);
@@ -1861,24 +1860,9 @@ public sealed class ReclaimTests
         Assert.Equal(GetClaimOutcome.Claimed, message);
         var ackDelta = engine.Acknowledge(vhost, "q", claimed!);
 
-        // Wait for the drainer to process the XDEL (poll XRANGE until empty).
-        var after = WaitForStreamEmpty(db, streamKey);
+        // Acknowledge removes the message from the stream.
+        var after = (RedisResult[])db.Execute("XRANGE", streamKey, "-", "+")!;
         Assert.Empty(after);
-    }
-
-    /// <summary>Polls XRANGE until the stream is empty.</summary>
-    private static RedisResult[] WaitForStreamEmpty(IDatabase db, string streamKey)
-    {
-        for (int i = 0; i < 100; i++)
-        {
-            var entries = (RedisResult[])db.Execute("XRANGE", streamKey, "-", "+")!;
-            if (entries.Length == 0)
-            {
-                return entries;
-            }
-            Thread.Sleep(100);
-        }
-        return (RedisResult[])db.Execute("XRANGE", streamKey, "-", "+")!;
     }
 
     /// <summary>Polls <see cref="RedisCapabilityProbe"/> for a consumer group on a stream.</summary>
