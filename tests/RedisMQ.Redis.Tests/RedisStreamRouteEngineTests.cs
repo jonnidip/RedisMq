@@ -1825,6 +1825,20 @@ public sealed class ReclaimTests
         Assert.Contains("redismq", groups2.Select(g => (string)g[0]!));
     }
 
+    private static RedisResult[] WaitForGroup(IDatabase db, string streamKey, string groupName)
+    {
+        for (int i = 0; i < 10; i++)
+        {
+            var groups = (RedisResult[])db.Execute("XINFO", "GROUPS", streamKey)!;
+            if (groups.Any(g => (string)g[0]! == groupName))
+            {
+                return groups;
+            }
+            Thread.Sleep(100);
+        }
+        return Array.Empty<RedisResult>();
+    }
+
     [Fact]
     public async Task Engine_probe_failure_omits_profile_from_health_and_detection_log()
     {
@@ -1847,4 +1861,4 @@ public sealed class ReclaimTests
         Assert.Null(engine.GetEngineHealth().Profile);
         Assert.Null(engine.GetEngineHealth().ProfileExperimental);
     }
-
+}
