@@ -49,7 +49,19 @@ dotnet build RedisMQ.sln
 
 # Run the .NET test suite (unit + conformance + Redis)
 dotnet test RedisMQ.sln
+
+# Run with Microsoft.Testing.Platform code coverage (Cobertura XML in TestResults/)
+dotnet test RedisMQ.sln -- --coverage --coverage-output-format cobertura
 ```
+
+Code coverage is provided by `Microsoft.Testing.Extensions.CodeCoverage` (18.12.0,
+compatible with the bundled Microsoft.Testing.Platform 2.5.x). Because the package is
+referenced by each test project and MTP auto-registers its extensions, `--coverage`
+works through the standard `dotnet test` command. Omitting `--coverage-output` produces
+one GUID-named `.cobertura.xml` per test application under `TestResults/` (the folder
+is gitignored), so the five suites do not overwrite each other. Use
+`--results-directory-layout per-module` with a fixed `--coverage-output` filename if
+you prefer a stable per-module path.
 
 > **Test runner note:** `dotnet test` uses the .NET 10 Microsoft.Testing.Platform (MTP)
 > runner and works normally. A run that reports `Zero tests ran` with `Exit code: 5`
@@ -1092,6 +1104,7 @@ coverage.
 `dotnet test` job, then a four-client conformance matrix (Pika, amqplib, RabbitMQ Java
 client, amqp091-go), then the pack/container job. Both `test` and `perf` run against a
 `redis:7` service, so Redis-dependent tests do not skip in CI; the test job also
-reruns `RedisMQ.Redis.Tests` and fails if any test reports skipped, and the `perf` job
-runs the envelope gate and uploads `artifacts/perf.json`. See
+reruns `RedisMQ.Redis.Tests` and fails if any test reports skipped. The test run also
+collects MTP code coverage (Cobertura XML) and uploads it as the `code-coverage`
+artifact. The `perf` job runs the envelope gate and uploads `artifacts/perf.json`. See
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for local setup and reset commands.

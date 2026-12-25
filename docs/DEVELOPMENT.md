@@ -29,6 +29,20 @@ Pass only options the test projects register. For diagnostic logs use
 no `--diagnostic-file`), and add the matching extension package before using options
 such as `--report-trx`.
 
+Code coverage uses `Microsoft.Testing.Extensions.CodeCoverage` (installed in every test
+project) and MTP's auto-registration, so no test source changes are needed:
+
+```bash
+dotnet test RedisMQ.sln --no-build -- --coverage --coverage-output-format cobertura
+```
+
+Each test app writes a GUID-named `.cobertura.xml` under `TestResults/`. To collect a
+single suite, run its project instead of the solution. `--coverage-output <file>`
+with `--results-directory-layout per-module` gives deterministic per-module paths;
+`--coverage-settings <xml>` accepts a dotnet-coverage settings file to include/exclude
+assemblies or set coverage thresholds. Test assemblies are excluded by default
+(`IncludeTestAssembly=false`), matching Microsoft's MTP extension behavior.
+
 The projects are xunit v3 executables, so the **direct xunit v3 runner** remains a
 useful fallback (it skips the MTP handshake and is handy for quick filtered runs).
 Build first, then run a suite DLL directly:
