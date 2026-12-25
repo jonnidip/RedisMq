@@ -77,7 +77,7 @@ warnings and do not count.)
 |-------|---------|----------|
 | Codec/FSM/engine/server unit tests | `RedisMQ.Broker.Tests` | 461 passed |
 | Real-client conformance | `RedisMQ.Conformance` | 22 passed |
-| Redis mirror/replay | `RedisMQ.Redis.Tests` | 137 passed (88 passed + 49 skipped without Redis) |
+| Redis mirror/replay | `RedisMQ.Redis.Tests` | 138 passed (89 passed + 49 skipped without Redis) |
 | Hosting/configuration | `RedisMQ.Hosting.Tests` | 16 passed |
 | HTTP management | `RedisMQ.Management.Tests` | 39 passed (no Redis) |
 | Multi-client conformance | `tests/clients/run.ps1` | 9/9 per client |
@@ -104,9 +104,10 @@ versions and the scenario manifest live in
 
 ## Redis for tests
 
-The Redis suite connects to IPv4 `localhost:6379` and uses a unique vhost per test.
-When Redis is unreachable, Redis-dependent tests **return early (skip)** with a comment
-recording the reason; the broker and conformance suites never require it.
+The Redis suite connects to IPv4 `localhost:6379` through one shared multiplexer and
+uses a unique vhost per test. When Redis is unreachable, Redis-dependent tests are
+reported as skipped via `SkipException` with the reason; the broker and conformance
+suites never require it.
 
 ### Resetting the store
 
