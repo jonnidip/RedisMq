@@ -1,5 +1,7 @@
 # RedisMQ
 
+[![Coverage](https://jonnidip.github.io/RedisMq/badge_linecoverage.svg)](https://jonnidip.github.io/RedisMq/)
+
 RedisMQ is an AMQP 0-9-1 (RabbitMQ dialect) wire server whose message store is a
 **Redis Streams write-ahead log** behind a synchronous, in-memory system of record.
 Real RabbitMQ client libraries connect over TCP (optionally TLS), authenticate with
@@ -52,6 +54,10 @@ dotnet test RedisMQ.sln
 
 # Run with Microsoft.Testing.Platform code coverage (Cobertura XML in TestResults/)
 dotnet test RedisMQ.sln -- --coverage --coverage-output-format cobertura
+
+# Generate the merged HTML report and coverage badges with ReportGenerator
+dotnet tool restore
+dotnet reportgenerator "-reports:TestResults/**/*.cobertura.xml" "-targetdir:coveragereport" "-reporttypes:Html;Badges;MarkdownSummaryGithub" "-title:RedisMQ Coverage" "-assemblyfilters:+RedisMQ.Broker;+RedisMQ.Hosting;+RedisMQ.Management;+RedisMQ.Redis" "-sourcedirs:src"
 ```
 
 Code coverage is provided by `Microsoft.Testing.Extensions.CodeCoverage` (18.12.0,
@@ -62,6 +68,13 @@ one GUID-named `.cobertura.xml` per test application under `TestResults/` (the f
 is gitignored), so the five suites do not overwrite each other. Use
 `--results-directory-layout per-module` with a fixed `--coverage-output` filename if
 you prefer a stable per-module path.
+
+`dotnet-reportgenerator-globaltool` (5.6.4) is pinned in the local tool manifest
+`dotnet-tools.json`; run `dotnet tool restore` once after checkout. ReportGenerator
+merges the per-project Cobertura files, filters to the four production assemblies, and
+writes `coveragereport/index.html` plus `badge_linecoverage.svg` (gitignored). CI
+publishes that report to GitHub Pages on every push to `main`, and the badge above
+links to the live report at <https://jonnidip.github.io/RedisMq/>.
 
 > **Test runner note:** `dotnet test` uses the .NET 10 Microsoft.Testing.Platform (MTP)
 > runner and works normally. A run that reports `Zero tests ran` with `Exit code: 5`
@@ -1105,6 +1118,8 @@ coverage.
 client, amqp091-go), then the pack/container job. Both `test` and `perf` run against a
 `redis:7` service, so Redis-dependent tests do not skip in CI; the test job also
 reruns `RedisMQ.Redis.Tests` and fails if any test reports skipped. The test run also
-collects MTP code coverage (Cobertura XML) and uploads it as the `code-coverage`
-artifact. The `perf` job runs the envelope gate and uploads `artifacts/perf.json`. See
+collects MTP code coverage (Cobertura XML), generates a merged ReportGenerator HTML
+report with badges, and uploads both as artifacts; on `main`, a follow-up
+`coverage-pages` job publishes the report to GitHub Pages. The `perf` job runs the
+envelope gate and uploads `artifacts/perf.json`. See
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for local setup and reset commands.

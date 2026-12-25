@@ -43,6 +43,27 @@ with `--results-directory-layout per-module` gives deterministic per-module path
 assemblies or set coverage thresholds. Test assemblies are excluded by default
 (`IncludeTestAssembly=false`), matching Microsoft's MTP extension behavior.
 
+ReportGenerator is pinned as a local dotnet tool in `dotnet-tools.json`. After
+`dotnet tool restore`, merge the coverage files into an HTML report and badges:
+
+```bash
+dotnet tool restore
+dotnet reportgenerator \
+  "-reports:TestResults/**/*.cobertura.xml" \
+  "-targetdir:coveragereport" \
+  "-reporttypes:Html;Badges;MarkdownSummaryGithub" \
+  "-title:RedisMQ Coverage" \
+  "-assemblyfilters:+RedisMQ.Broker;+RedisMQ.Hosting;+RedisMQ.Management;+RedisMQ.Redis" \
+  "-sourcedirs:src"
+```
+
+This produces `coveragereport/index.html`, `SummaryGithub.md`, and badge SVGs such as
+`badge_linecoverage.svg`; `coveragereport/` is gitignored. CI runs the same command on
+every test run (appending the summary to the job summary) and the `coverage-pages` job
+deploys `coveragereport/` to GitHub Pages on pushes to `main`. The README badge
+references `https://jonnidip.github.io/RedisMq/badge_linecoverage.svg` and links to
+the live HTML report at <https://jonnidip.github.io/RedisMq/>.
+
 The projects are xunit v3 executables, so the **direct xunit v3 runner** remains a
 useful fallback (it skips the MTP handshake and is handy for quick filtered runs).
 Build first, then run a suite DLL directly:
