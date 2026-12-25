@@ -21,12 +21,7 @@ public sealed class RecoveryRedisTests
     [Fact]
     public async Task Topology_failure_marks_resync_pending_and_resync_rebuilds_the_stream()
     {
-        IDatabase? db = TryConnectRedis();
-        if (db is null)
-        {
-            return;
-        }
-
+        IDatabase db = TryConnectRedis();
         var sink = new RedisRecordingLogSink();
         using var diag = new BrokerDiagnostics("resync1", sink);
         using var meter = new RedisMeterCollector();
@@ -73,12 +68,7 @@ public sealed class RecoveryRedisTests
     [Fact]
     public async Task Resync_deletes_the_stream_of_a_queue_deleted_during_the_outage()
     {
-        IDatabase? db = TryConnectRedis();
-        if (db is null)
-        {
-            return;
-        }
-
+        IDatabase db = TryConnectRedis();
         string vhost = $"/resync-del-{Guid.NewGuid():N}";
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 16,
@@ -114,12 +104,7 @@ public sealed class RecoveryRedisTests
     [Fact]
     public async Task Resync_failure_keeps_topology_dirty_for_the_next_attempt()
     {
-        IDatabase? db = TryConnectRedis();
-        if (db is null)
-        {
-            return;
-        }
-
+        IDatabase db = TryConnectRedis();
         var sink = new RedisRecordingLogSink();
         using var diag = new BrokerDiagnostics("resync-fail", sink);
         string vhost = $"/resync-fail-{Guid.NewGuid():N}";
@@ -152,12 +137,7 @@ public sealed class RecoveryRedisTests
     [Fact]
     public async Task Topology_resync_runs_automatically_after_a_failure()
     {
-        IDatabase? db = TryConnectRedis();
-        if (db is null)
-        {
-            return;
-        }
-
+        IDatabase db = TryConnectRedis();
         string vhost = $"/resync-auto-{Guid.NewGuid():N}";
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 16,
@@ -191,23 +171,7 @@ public sealed class RecoveryRedisTests
                                       && e.GetValueOrDefault("exchange") == "ex2");
     }
 
-    private static IDatabase? TryConnectRedis()
-    {
-        try
-        {
-            var connectTask = ConnectionMultiplexer.ConnectAsync("127.0.0.1:6379");
-            if (connectTask.Wait(TimeSpan.FromSeconds(2)))
-            {
-                return connectTask.Result.GetDatabase();
-            }
-        }
-        catch
-        {
-            // Redis unavailable
-        }
-
-        return null;
-    }
+    private static IDatabase TryConnectRedis() => RedisTestConnection.GetDatabase();
 
     private static async Task<List<Dictionary<string, string>>> ReadTopologyAsync(IDatabase db, string vhost)
     {

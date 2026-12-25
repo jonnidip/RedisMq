@@ -205,6 +205,16 @@ public sealed record WriteCommand
         Queue = queue,
     };
 
+    /// <summary>Ensures the queue stream has its consumer group (<c>XGROUP CREATE
+    /// ... $ MKSTREAM</c>). Best-effort and idempotent; executed by the drainer so it
+    /// never performs Redis I/O on the protocol thread. Never serialized or replayed.</summary>
+    public static WriteCommand EnsureConsumerGroup(string vhost, string queue) => new()
+    {
+        Kind = WriteCommandKind.EnsureConsumerGroup,
+        Vhost = vhost,
+        Queue = queue,
+    };
+
     /// <summary>Asks the drainer to rebuild the topology streams from memory. Never
     /// serialized or replayed.</summary>
     public static WriteCommand ResyncTopology() => new() { Kind = WriteCommandKind.ResyncTopology };
@@ -213,7 +223,7 @@ public sealed record WriteCommand
 
     /// <summary>Serializes this command to stream field/value pairs.</summary>
     public (string Field, string Value)[] ToStreamFields()    {
-        if (Kind is WriteCommandKind.Delta or WriteCommandKind.ResyncTopology)
+        if (Kind is WriteCommandKind.Delta or WriteCommandKind.ResyncTopology or WriteCommandKind.EnsureConsumerGroup)
         {
             throw new InvalidOperationException($"{Kind} commands are not replayed");
         }
@@ -415,6 +425,8 @@ public sealed record WriteCommand
 
             WriteCommandKind.ResyncTopology => throw new InvalidOperationException("resync commands are not replayed"),
 
+            WriteCommandKind.EnsureConsumerGroup => throw new InvalidOperationException("consumer-group commands are not replayed"),
+
             _ => throw new InvalidOperationException($"Unknown write command kind: {kind}"),
         };
     }
@@ -473,6 +485,7 @@ public enum WriteCommandKind
     Remove,
     RemoveStreamIds,
     XClaim,
+    EnsureConsumerGroup,
     Delta,
     ResyncTopology,
 }

@@ -88,14 +88,14 @@ dotnet build RedisMQ.sln -c Release --nologo
 .\tests\RedisMQ.Management.Tests\bin\Release\net10.0\RedisMQ.Management.Tests.exe
 ```
 
-Expected results as of `4d2d645`:
+Expected results as of 2026-12-24:
 
 | Suite | Result |
 |---|---|
-| Build (Release) | 0 warnings, 0 errors |
-| `RedisMQ.Broker.Tests` | 460 passed |
+| Build (Debug/Release) | 0 warnings, 0 errors |
+| `RedisMQ.Broker.Tests` | 461 passed |
 | `RedisMQ.Conformance` | 22 passed |
-| `RedisMQ.Redis.Tests` | 126 passed (live Redis tests exit early without Redis on `127.0.0.1:6379`; CI runs them against `redis:7`) |
+| `RedisMQ.Redis.Tests` | 137 (88 passed + 49 skipped without Redis on `127.0.0.1:6379`; CI runs all 137 against `redis:7` and fails if any skip) |
 | `RedisMQ.Hosting.Tests` | 16 passed |
 | `RedisMQ.Management.Tests` | 39 passed |
 
@@ -182,13 +182,12 @@ shared-runner flakiness is attributable to four-vCPU scheduling noise, not broke
 
 ### 3. Follow-up capability work (when product scope requires it)
 
-- `ReclaimCommand` (`XAUTOCLAIM` vs `XCLAIM`) is currently capability metadata; the engine
-  does not yet use consumer groups / PEL reclaim. If reclaim is implemented, consume
-  `RedisCapabilities.ReclaimCommand` rather than hard-coding the command.
-- Probing happens once at engine construction. If Redis fails over or the deployment
-  changes shape at runtime, the engine does not re-probe; a restart is required to update
-  `Capabilities` / health profile. This is acceptable for the current spec but should be
-  revisited if dynamic topology changes become a requirement.
+- `ReclaimCommand` (`XAUTOCLAIM` vs `XCLAIM`) is now consumed by the consumer-group
+  reclaim sweep, which runs at startup and every `ReclaimInterval`. Probing still
+  happens once at engine construction: if Redis fails over or the deployment changes
+  shape at runtime, the engine does not re-probe; a restart is required to update
+  `Capabilities` / health profile (`ProbedAtUtc` records when the snapshot was taken).
+  A live re-probe remains a follow-up if dynamic topology changes become a requirement.
 - The plan file checkboxes were not updated after execution; update them if maintaining
   the SDD plan as a tracking artifact.
 
@@ -216,6 +215,7 @@ shared-runner flakiness is attributable to four-vCPU scheduling noise, not broke
 - Keep `RedisMQ:Redis:Profile` / `DurabilityPolicy` binding behavior and existing config
   defaults intact.
 - Locally, `dotnet test` can hit MTP runner quirks; direct test executables are the
-  reliable fallback. No Redis running at `127.0.0.1:6379` means live-Redis tests
-  self-skip; use a Redis container or rely on CI for full coverage.
+  reliable fallback. Without Redis at `127.0.0.1:6379`, live-Redis tests report as
+  skipped via `SkipException` (not silent passes); CI runs them against `redis:7` and
+  fails if the Redis suite reports skips. Use a Redis container for full local coverage.
 - Update documented test counts from actual runs whenever tests are added or removed.

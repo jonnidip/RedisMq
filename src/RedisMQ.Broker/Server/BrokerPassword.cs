@@ -2,6 +2,7 @@ namespace RedisMQ.Broker.Server;
 
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 
 /// <summary>
 /// The PBKDF2 password helper for broker accounts. Hashes are encoded as
@@ -13,8 +14,14 @@ public static class BrokerPassword
 {
     private const string Algorithm = "pbkdf2-sha256";
     private const int Iterations = 210_000;
+    private const int MaxIterations = 1_000_000;
     private const int SaltBytes = 16;
     private const int HashBytes = 32;
+
+    // Bound concurrent PBKDF2 work so a burst of login attempts cannot pin every
+    // CPU core in the process; excess verifications wait their turn.
+    private static readonly SemaphoreSlim VerifyGate =
+        new(Math.Max(1, Environment.ProcessorCount), Math.Max(1, Environment.ProcessorCount));
 
     /// <summary>Hashes a plaintext password into the configuration encoding.</summary>
     public static string Hash(string password)
@@ -67,8 +74,18 @@ public static class BrokerPassword
             return false;
         }
 
-        byte[] actual = Rfc2898DeriveBytes.Pbkdf2(
-            password, salt, iterations, HashAlgorithmName.SHA256, expected.Length);
+        byte[] actual;
+        VerifyGate.Wait();
+        try
+        {
+            actual = Rfc2898DeriveBytes.Pbkdf2(
+                password, salt, iterations, HashAlgorithmName.SHA256, expected.Length);
+        }
+        finally
+        {
+            VerifyGate.Release();
+        }
+
         return CryptographicOperations.FixedTimeEquals(actual, expected);
     }
 
@@ -82,7 +99,8 @@ public static class BrokerPassword
         if (parts.Length != 4
             || !string.Equals(parts[0], Algorithm, StringComparison.Ordinal)
             || !int.TryParse(parts[1], out iterations)
-            || iterations <= 0)
+            || iterations < Iterations
+            || iterations > MaxIterations)
         {
             return false;
         }
@@ -99,13 +117,12 @@ public static class BrokerPassword
         }
     }
 
-    /// <summary>Compares two strings without an early exit on the first differing byte
-    /// (both sides are UTF-8 encoded; unequal lengths still refuse).</summary>
+    /// <summary>Compares two strings without an early exit on the first differing byte.
+    /// Both sides are digested first so even the length difference is constant-time.</summary>
     private static bool FixedTimeEquals(string left, string right)
     {
-        byte[] leftBytes = Encoding.UTF8.GetBytes(left);
-        byte[] rightBytes = Encoding.UTF8.GetBytes(right);
-        return leftBytes.Length == rightBytes.Length
-            && CryptographicOperations.FixedTimeEquals(leftBytes, rightBytes);
+        byte[] leftHash = SHA256.HashData(Encoding.UTF8.GetBytes(left));
+        byte[] rightHash = SHA256.HashData(Encoding.UTF8.GetBytes(right));
+        return CryptographicOperations.FixedTimeEquals(leftHash, rightHash);
     }
 }

@@ -25,7 +25,8 @@ public static class RedisCapabilityProbe
         if (!IsConnected(redis))
         {
             facts.ProbeError = "RedisConnectionException: Redis endpoint is not connected";
-            return RedisCapabilityClassifier.Classify(facts, profileOverride);
+            return RedisCapabilityClassifier.Classify(facts, profileOverride)
+                with { ProbedAtUtc = DateTimeOffset.UtcNow };
         }
 
         try
@@ -35,7 +36,8 @@ public static class RedisCapabilityProbe
         catch (Exception ex)
         {
             facts.ProbeError = Sanitize(ex);
-            return RedisCapabilityClassifier.Classify(facts, profileOverride);
+            return RedisCapabilityClassifier.Classify(facts, profileOverride)
+                with { ProbedAtUtc = DateTimeOffset.UtcNow };
         }
 
         string? probeError = null;
@@ -53,7 +55,8 @@ public static class RedisCapabilityProbe
         }
 
         facts.ProbeError = probeError;
-        return RedisCapabilityClassifier.Classify(facts, profileOverride);
+        return RedisCapabilityClassifier.Classify(facts, profileOverride)
+            with { ProbedAtUtc = DateTimeOffset.UtcNow };
     }
 
     private static bool IsConnected(IDatabase redis)

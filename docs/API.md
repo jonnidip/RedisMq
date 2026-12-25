@@ -149,8 +149,10 @@ public static class BrokerPassword
 
 Hash encoding: `pbkdf2-sha256$<iterations>$<base64 salt>$<base64 hash>` with 210,000
 iterations, a 16-byte salt and a 32-byte hash. Verification is fixed-time and refuses
-malformed or unsupported hashes. `IsWellFormed` is used by
-`BrokerServerOptions.Validate` and the runtime account store.
+malformed or unsupported hashes, fewer than 210,000 or more than 1,000,000 iterations,
+and gates concurrent PBKDF2 derivation to the processor count. Plaintext comparison
+also digests both sides before `FixedTimeEquals` so length differences do not leak.
+`IsWellFormed` is used by `BrokerServerOptions.Validate` and the runtime account store.
 
 ### `BrokerPrincipal`
 
@@ -833,6 +835,23 @@ public sealed class RedisStreamRouteEngine : IRouteEngine, IEngineDiagnostics, I
   old id's map entry.
 - Replay collapses crash-window duplicates by envelope id (higher delivery count wins;
   tie → later stream id) and `XDEL`s the stale copies.
+- The drainer ensures one consumer group per queue (`redismq:<vhost>:<queue>`, created
+  at `$` with `MKSTREAM`; `BUSYGROUP` is benign). `NOGROUP` during a sweep re-requests
+  creation instead of counting a failure.
+- A reclaim scheduler runs every `ReclaimInterval` (default 30 s, clamped 10 s–1 h) and
+  is awaited on dispose. Each queue is swept independently: `XREADGROUP` with a
+  per-engine unique consumer name and no `BLOCK` places new entries in the PEL, then
+  idle pending entries are claimed with `XAUTOCLAIM` (cursor `0-0` paginated) or
+  `XCLAIM` (paged `XPENDING`, chunked claims) according to
+  `Capabilities.ReclaimCommand`. Claimed entries are replayed only when their envelope
+  id is absent from the queue's ready/in-flight set; per-queue failures increment
+  `ReclaimFailures`, update `LastReclaimFailureUtc`, emit
+  `RedisReclaimFailed`/`redismq.redis.reclaim.failures`, and do not fault the scheduler.
+- Auto-delete queues are removed from memory by `InMemoryEngine.UnregisterConsumer`
+  when their last consumer cancels, and the Redis engine mirrors a `DeleteQueue` for
+  them. `ReconcileConnection` deletes only exclusive queues owned by that connection id
+  (`RegisterExclusiveQueueOwner`); a requeue for a deleted queue settles as a removal
+  instead of resurrecting an orphan delivery.
 
 ### Capability profiles
 
@@ -875,6 +894,7 @@ public sealed record RedisCapabilities
     public bool? LuaSupported { get; init; }
     public bool? AutoClaimSupported { get; init; }
     public string? ProbeError { get; init; }
+    public DateTimeOffset? ProbedAtUtc { get; init; } // when the probe ran
     public string ReclaimCommand { get; }          // XAUTOCLAIM only when confirmed, else XCLAIM
     public bool UsesBlockingCommands { get; }     // always false
     public bool UsesLua { get; }                  // always false
@@ -924,6 +944,7 @@ public sealed record RedisMirrorPolicy
     public TimeSpan RetryDelay { get; init; } = TimeSpan.FromMilliseconds(100);
     public bool ResyncTopologyOnReconnect { get; init; } = true;
     public TimeSpan ResyncInterval { get; init; } = TimeSpan.FromSeconds(1);
+    public TimeSpan ReclaimInterval { get; init; } = TimeSpan.FromSeconds(30);
 }
 ```
 
@@ -1352,6 +1373,10 @@ public sealed record EngineHealth(
     public DateTimeOffset? LastRecoveryUtc { get; init; }
     public string? Profile { get; init; }
     public bool? ProfileExperimental { get; init; }
+    public DateTimeOffset? ProbedAtUtc { get; init; }
+    public long ReclaimFailures { get; init; }
+    public DateTimeOffset? LastReclaimUtc { get; init; }
+    public DateTimeOffset? LastReclaimFailureUtc { get; init; }
 }
 
 public sealed record BrokerHealth(
@@ -1385,7 +1410,11 @@ public interface IEngineDiagnostics
 - `Engine.Profile` is the lowercase probed profile (`standard`, `managed`,
   `serverless` or `cluster`; null for memory-only or a failed probe) and
   `ProfileExperimental` is the matching experimental flag (also null when no
-  profile was successfully probed).
+  profile was successfully probed). `ProbedAtUtc` is when the probe ran (null for
+  memory-only), `ReclaimFailures` counts failed reclaim sweeps, and
+  `LastReclaimUtc`/`LastReclaimFailureUtc` timestamp the last completed sweep and the
+  last failure. `Capabilities.ProbedAtUtc` exposes the same probe timestamp on the
+  Redis layer.
 - A third-party engine that does not implement `IEngineDiagnostics` reports
   `Kind="custom"`, `Durable=false` and an empty queue list.
 
@@ -1436,6 +1465,8 @@ Every instrument also carries `broker.instance`. Durations are seconds.
 | `redismq.redis.topology.resyncs` | Counter | `{resync}` | `outcome` |
 | `redismq.redis.replay.messages` | Counter | `{message}` | — |
 | `redismq.redis.replay.failures` | Counter | `{failure}` | — |
+| `redismq.redis.reclaim.entries` | Counter | `{entry}` | `outcome` (`replayed`/`duplicate`) |
+| `redismq.redis.reclaim.failures` | Counter | `{failure}` | `vhost`, `queue` |
 
 Publish outcomes are `routed`, `unroutable`, `mandatory_return`, `rejected`, `refused`
 and `error`; confirm outcomes are `ack`, `nack` and `timeout`; settlement `kind` is

@@ -107,6 +107,11 @@ public sealed class BrokerDiagnostics : IDisposable
             "redismq.redis.replay.messages", "{message}", "Messages restored by startup replay.");
         RedisReplayFailures = CreateCounter(
             "redismq.redis.replay.failures", "{failure}", "Startup replay attempts that failed.");
+        RedisReclaimEntries = CreateCounter(
+            "redismq.redis.reclaim.entries", "{entry}",
+            "Consumer-group stream entries processed by reclaim, by outcome.");
+        RedisReclaimFailures = CreateCounter(
+            "redismq.redis.reclaim.failures", "{failure}", "Reclaim sweeps that failed.");
 
         TlsHandshakeDuration = CreateSeconds(
             "redismq.tls.handshake.duration", "TLS handshake time.");
@@ -198,6 +203,10 @@ public sealed class BrokerDiagnostics : IDisposable
     internal Counter<long> RedisReplayMessages { get; }
 
     internal Counter<long> RedisReplayFailures { get; }
+
+    internal Counter<long> RedisReclaimEntries { get; }
+
+    internal Counter<long> RedisReclaimFailures { get; }
 
     internal Histogram<double> TlsHandshakeDuration { get; }
 

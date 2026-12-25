@@ -129,9 +129,9 @@ The lowest layer. Turns raw bytes into AMQP frames and back.
 
 | File | Responsibility |
 |------|----------------|
-| `RedisStreamRouteEngine` | Write-ahead mirror + admission/retry + topology recovery + startup replay + crash-window dedupe. |
+| `RedisStreamRouteEngine` | Write-ahead mirror + admission/retry + topology recovery + startup replay + crash-window dedupe + consumer-group reclaim + exclusive/auto-delete queue reconciliation. |
 | `RedisKeys` | Cluster-safe key layout and stream field names. |
-| `WriteCommand` | Drainer commands: declare, bind, enqueue, remove, delete queue, batch delta. |
+| `WriteCommand` | Drainer commands: declare, bind, enqueue, remove, delete queue, consumer-group ensure, claim, batch delta. |
 | `StreamCodec` | Encodes AMQP wire-form properties and message metadata into stream fields. |
 
 ---
@@ -151,8 +151,9 @@ without adding a wire surface or a package dependency:
 - `AmqpBrokerServer.GetHealth()` assembles a synchronous `BrokerHealth` from the
   runtime counters, the engine's `IEngineDiagnostics` snapshot and an overlay of live
   unacked counts. Readiness follows Redis connectivity for a durable engine; the
-  Redis engine also reports its detected profile and experimental flag
-  (`EngineHealth.Profile` / `ProfileExperimental`).
+  Redis engine also reports its detected profile, experimental flag and probe
+  timestamp (`EngineHealth.Profile` / `ProfileExperimental` / `ProbedAtUtc`), plus
+  reclaim health (`ReclaimFailures`, `LastReclaimUtc`, `LastReclaimFailureUtc`).
 - `RedisStreamRouteEngine` emits **mirror, replay and recovery metrics only**; the inner
   `InMemoryEngine` remains the sole emitter of message-level counters (enqueue,
   expiry, dead-lettering, queue depth/consumers). This split keeps one series per
@@ -480,6 +481,33 @@ At startup, `RedisStreamRouteEngine`:
 
 Replay restores ready messages, not unacked deliveries: a message delivered but not
 settled before a crash comes back as ready with `Redelivered=false`.
+
+### Consumer-group reclaim
+
+The drainer creates one consumer group per queue (`redismq:<vhost>:<queue>`) with
+`XGROUP CREATE <stream> <group> $ MKSTREAM` after a new declaration or replay;
+`BUSYGROUP` is benign. The reclaim scheduler wakes every `ReclaimInterval` (default
+30 s, clamped 10 s–1 h) and sweeps each in-memory queue independently. It uses a
+per-engine unique consumer name (`redismq-consumer-<guid>`), issues non-blocking
+`XREADGROUP` pages to place new entries in the PEL, and then claims idle entries via
+`XAUTOCLAIM` (paginated from cursor `0-0`) or via paged `XPENDING` plus chunked
+`XCLAIM`, chosen from `Capabilities.ReclaimCommand`. `NOGROUP` re-requests group
+creation. Claimed entries are decoded and replayed only when their envelope id is
+absent from the queue's ready plus in-flight/unacked set (`InMemoryEngine` tracks it
+per queue), so a live message is never duplicated. Per-queue failures increment
+`ReclaimFailures`, stamp `LastReclaimFailureUtc`, record
+`redismq.redis.reclaim.failures` and log `RedisReclaimFailed`; the scheduler keeps
+running, and `DisposeAsync` awaits it after cancellation.
+
+### Queue teardown
+
+Exclusive queue ownership is recorded per `(vhost, queue)` with the declaring
+connection id (`RegisterExclusiveQueueOwner`). `ReconcileConnection(connectionId)`
+deletes only queues whose recorded owner matches; the deletion flows through the
+drainer so the topology log and stream stay consistent. `InMemoryEngine` removes an
+auto-delete queue in the same lock when its last consumer unregisters; the Redis
+engine observes the disappearance and mirrors `DeleteQueue`. A requeue arriving for
+a queue already removed settles as a removal instead of recreating an orphan delivery.
 
 ### Capability profiles and durability gate
 

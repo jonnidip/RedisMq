@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using RedisMQ.Broker.Diagnostics;
 using RedisMQ.Broker.Memory;
 using StackExchange.Redis;
@@ -63,28 +64,51 @@ public sealed partial class RedisStreamRouteEngine
             Math.Clamp(policy.ReclaimInterval.TotalMilliseconds, 10_000, 3_600_000)),
     };
 
-    /// <summary>Creates a consumer group for a queue stream, starting at $ so only
-    /// messages appended after group creation are tracked by the PEL. Existing entries
-    /// are recovered by replay instead. Ignores BUSYGROUP if the group already exists.</summary>
-    private void CreateConsumerGroup(string vhost, string queue)
+    // Reclaim state: a per-engine consumer name distinguishes this process from a
+    // crashed predecessor; failures are counted and surfaced in health/metrics.
+    private readonly string _reclaimConsumerName = $"redismq-consumer-{Guid.NewGuid():N}";
+    private long _reclaimFailures;
+    private DateTimeOffset? _lastReclaimUtc;
+    private DateTimeOffset? _lastReclaimFailureUtc;
+
+    private static string ConsumerGroupName(string vhost, string queue) =>
+        $"redismq:{vhost}:{queue}";
+
+    private static bool IsBusyGroup(RedisServerException ex) =>
+        ex.Message.Contains("BUSYGROUP", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsNoGroup(RedisServerException ex) =>
+        ex.Message.Contains("NOGROUP", StringComparison.OrdinalIgnoreCase);
+
+    private void RequestConsumerGroup(string vhost, string queue) =>
+        EnqueueCommand(WriteCommand.EnsureConsumerGroup(vhost, queue));
+
+    /// <summary>Creates the queue stream's consumer group at <c>$</c> so existing
+    /// entries are recovered by replay, not reclaim. Runs on the drainer (never the
+    /// frame pump); BUSYGROUP is benign.</summary>
+    private async Task EnsureConsumerGroupAsync(string vhost, string queue)
     {
         ArgumentNullException.ThrowIfNull(_redis);
-
         string streamKey = RedisKeys.QueueKey(vhost, queue);
-        string groupName = "redismq";
-
+        string groupName = ConsumerGroupName(vhost, queue);
         try
         {
-            _redis.Execute("XGROUP", "CREATE", streamKey, groupName, "$", "MKSTREAM");
+            await _redis.ExecuteAsync(
+                "XGROUP", "CREATE", streamKey, groupName, "$", "MKSTREAM");
         }
-        catch (RedisServerException ex) when (ex.Message.Contains("BUSYGROUP", StringComparison.OrdinalIgnoreCase))
+        catch (RedisServerException ex) when (IsBusyGroup(ex))
         {
             // Group already exists: nothing to do.
         }
     }
 
-    /// <summary>Periodically reads new messages via XREADGROUP (adding them to the PEL)
-    /// and replays them into memory. Runs alongside the drainer as a background task.</summary>
+    /// <summary>Test seam: runs one reclaim sweep on the calling thread.</summary>
+    internal Task ReclaimOnceForTestAsync(CancellationToken ct = default) =>
+        SweepReclaimAsync(ct);
+
+    /// <summary>Periodically reads new stream entries into the PEL and reclaims idle
+    /// pending entries. Per-queue failures are recorded and contained so the
+    /// scheduler keeps running instead of faulting permanently.</summary>
     private async Task ReclaimSchedulerAsync(CancellationToken ct)
     {
         using var timer = new PeriodicTimer(_mirrorPolicy.ReclaimInterval);
@@ -92,126 +116,388 @@ public sealed partial class RedisStreamRouteEngine
         {
             while (await timer.WaitForNextTickAsync(ct))
             {
-                if (!IsRedisConnected) continue;
-
-                foreach (string vhost in VhostsSnapshot())
+                try
                 {
-                    ct.ThrowIfCancellationRequested();
-
-                    foreach (string queueName in _memory.QueueNamesOfVhost(vhost))
-                    {
-                        ct.ThrowIfCancellationRequested();
-
-                        if (_redis is null) continue;
-
-                        string streamKey = RedisKeys.QueueKey(vhost, queueName);
-                        string groupName = "redismq";
-                        string consumerName = "redismq-consumer-1";
-
-                        // Read new messages via XREADGROUP (adds them to the PEL).
-                        RedisResult? result = await _redis.ExecuteAsync(
-                            "XREADGROUP", "GROUP", groupName, consumerName,
-                            "COUNT", 16, "BLOCK", 5000, "STREAMS", streamKey, ">");
-
-                        if (result is null || result.IsNull) continue;
-
-                        for (int i = 0; i < result.Length; i++)
-                        {
-                            var streamEntry = result[i];
-                            var entries = streamEntry[1]!;
-
-                            for (int j = 0; j < entries.Length; j++)
-                            {
-                                var entry = entries[j];
-                                string id = (string)entry[0]!;
-                                var fields = (string[])entry[1]!;
-
-                                var dict = new Dictionary<string, string>(StringComparer.Ordinal);
-                                for (int k = 0; k < fields.Length; k += 2)
-                                {
-                                    dict[fields[k]!] = fields[k + 1]!;
-                                }
-
-                                var record = StreamCodec.DecodeEnqueue(
-                                    dict.Select(kv => (kv.Key, kv.Value)).ToList());
-                                var message = new InMemoryMessage(
-                                    record.Properties, record.Body, record.Exchange,
-                                    record.RoutingKey, record.EnvelopeId, record.Redelivered,
-                                    record.ExpiresAt, record.DeliveryCount);
-
-                                _memory.ReplayEnqueue(vhost, queueName, message);
-
-                                lock (_streamIdsLock)
-                                {
-                                    _streamIds[(vhost, queueName, record.EnvelopeId)] = (RedisValue)id;
-                                }
-                            }
-
-                            // Reclaim idle pending entries from the PEL using XCLAIM/XAUTOCLAIM.
-                            await ReclaimIdleEntriesAsync(vhost, queueName, ct);
-                        }
-                    }
+                    await SweepReclaimAsync(ct);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    // A failure outside the per-queue guard must not fault the task
+                    // permanently; record it and keep sweeping on the next tick.
+                    RecordReclaimFailure(string.Empty, string.Empty, ex);
                 }
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             // Shutdown: stop reclaiming.
         }
     }
 
-    /// <summary>Reclaims idle pending entries from a consumer group's PEL using
-    /// XCLAIM or XAUTOCLAIM, depending on _capabilities.ReclaimCommand. Reclaimed
-    /// entries are replayed back into memory.</summary>
-    private async Task ReclaimIdleEntriesAsync(string vhost, string queue, CancellationToken ct)
+    private async Task SweepReclaimAsync(CancellationToken ct)
+    {
+        if (_redis is null || !IsRedisConnected)
+        {
+            return;
+        }
+
+        foreach (string vhost in VhostsSnapshot())
+        {
+            string[] queues = [.. _memory.QueueNamesOfVhost(vhost)];
+            foreach (string queueName in queues)
+            {
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    await ReclaimQueueAsync(vhost, queueName, ct);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    RecordReclaimFailure(vhost, queueName, ex);
+                }
+            }
+        }
+
+        lock (_healthLock)
+        {
+            _lastReclaimUtc = DateTimeOffset.UtcNow;
+        }
+    }
+
+    private void RecordReclaimFailure(string vhost, string queue, Exception ex)
+    {
+        Interlocked.Increment(ref _reclaimFailures);
+        string error = SanitizeMirrorError(ex);
+        lock (_healthLock)
+        {
+            _lastReclaimFailureUtc = DateTimeOffset.UtcNow;
+        }
+
+        _diagnostics.Count(
+            _diagnostics.RedisReclaimFailures,
+            new TagList { { "vhost", vhost }, { "queue", queue } });
+        if (_diagnostics.IsLogEnabled(BrokerLogLevel.Warning))
+        {
+            _diagnostics.WriteLog(
+                BrokerLogLevel.Warning,
+                BrokerLogEvent.RedisReclaimFailed,
+                "redis reclaim sweep failed",
+                ex,
+                new KeyValuePair<string, object?>("vhost", vhost),
+                new KeyValuePair<string, object?>("queue", queue),
+                new KeyValuePair<string, object?>("error", error));
+        }
+    }
+
+    /// <summary>One non-blocking pass over a queue: XREADGROUP (no BLOCK) to place new
+    /// entries in the PEL, then reclaim idle pending entries. Entries are replayed
+    /// only when missing from memory.</summary>
+    private async Task ReclaimQueueAsync(string vhost, string queue, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(_redis);
-        ct.ThrowIfCancellationRequested();
-
         string streamKey = RedisKeys.QueueKey(vhost, queue);
-        string groupName = "redismq";
-        string consumerName = "redismq-consumer-1";
+        string groupName = ConsumerGroupName(vhost, queue);
 
-        // Find idle pending entries (older than the reclaim interval).
-        long minIdleMs = (long)_mirrorPolicy.ReclaimInterval.TotalMilliseconds;
-        RedisResult? pending = await _redis.ExecuteAsync(
-            "XPENDING", streamKey, groupName, "-", "+", 100);
-
-        if (pending is null || pending.IsNull) return;
-
-        for (int i = 0; i < pending.Length; i++)
+        const int readBatch = 64;
+        for (int page = 0; page < 8; page++)
         {
             ct.ThrowIfCancellationRequested();
-
-            var entry = pending[i];
-            string streamId = (string)entry[0]!;
-            // entry[2] is idle time in milliseconds
-            long idleMs = (long)entry[2]!;
-
-            if (idleMs < minIdleMs) continue;
-
-            string reclaimCommand = _capabilities?.ReclaimCommand ?? "XCLAIM";
-
-            if (string.Equals(reclaimCommand, "XAUTOCLAIM", StringComparison.OrdinalIgnoreCase))
+            RedisResult? read;
+            try
             {
-                // XAUTOCLAIM claims entries starting from a given ID.
-                await _redis.ExecuteAsync(
-                    "XAUTOCLAIM", streamKey, groupName, consumerName,
-                    minIdleMs.ToString(), streamId, "COUNT", 1);
+                read = await _redis.ExecuteAsync(
+                    "XREADGROUP", "GROUP", groupName, _reclaimConsumerName,
+                    "COUNT", readBatch, "STREAMS", streamKey, ">");
+            }
+            catch (RedisServerException ex) when (IsNoGroup(ex))
+            {
+                RequestConsumerGroup(vhost, queue);
+                return;
+            }
+
+            if (read is null || read.IsNull)
+            {
+                break;
+            }
+
+            int processed = ReplayReadEntries(vhost, queue, read);
+            if (processed < readBatch)
+            {
+                break;
+            }
+        }
+
+        await ReclaimIdleEntriesAsync(vhost, queue, groupName, ct);
+    }
+
+    private int ReplayReadEntries(string vhost, string queue, RedisResult result)
+    {
+        int processed = 0;
+        for (int i = 0; i < result.Length; i++)
+        {
+            RedisResult streamReply = result[i];
+            if (streamReply.IsNull || streamReply.Length < 2)
+            {
+                continue;
+            }
+
+            processed += ReplayEntries(vhost, queue, streamReply[1]);
+        }
+
+        return processed;
+    }
+
+    /// <summary>Decodes stream entries and replays only those whose envelope id is not
+    /// already active in memory. Returns the number of entries examined.</summary>
+    private int ReplayEntries(string vhost, string queue, RedisResult? entries)
+    {
+        if (entries is null || entries.IsNull)
+        {
+            return 0;
+        }
+
+        int processed = 0;
+        for (int i = 0; i < entries.Length; i++)
+        {
+            RedisResult entry = entries[i];
+            if (entry.IsNull || entry.Length < 2)
+            {
+                continue;
+            }
+
+            string? id = entry[0].ToString();
+            RedisResult fieldsResult = entry[1];
+            if (string.IsNullOrEmpty(id) || fieldsResult.IsNull)
+            {
+                continue;
+            }
+
+            int fieldCount = fieldsResult.Length;
+            var dict = new Dictionary<string, string>(StringComparer.Ordinal);
+            for (int k = 0; k + 1 < fieldCount; k += 2)
+            {
+                dict[fieldsResult[k].ToString() ?? string.Empty] =
+                    fieldsResult[k + 1].ToString() ?? string.Empty;
+            }
+
+            EnvelopeRecord record = StreamCodec.DecodeEnqueue(
+                dict.Select(kv => (kv.Key, kv.Value)).ToList());
+            if (_memory.ContainsEnvelope(vhost, queue, record.EnvelopeId))
+            {
+                _diagnostics.Count(
+                    _diagnostics.RedisReclaimEntries,
+                    new TagList { { "outcome", "duplicate" } });
             }
             else
             {
-                // XCLAIM claims specific message IDs.
-                await _redis.ExecuteAsync(
-                    "XCLAIM", streamKey, groupName, consumerName,
-                    minIdleMs.ToString(), streamId);
+                var message = new InMemoryMessage(
+                    record.Properties, record.Body, record.Exchange,
+                    record.RoutingKey, record.EnvelopeId, record.Redelivered,
+                    record.ExpiresAt, record.DeliveryCount);
+                _memory.ReplayEnqueue(vhost, queue, message);
+                lock (_streamIdsLock)
+                {
+                    _streamIds[(vhost, queue, record.EnvelopeId)] = (RedisValue)id;
+                }
+
+                _diagnostics.Count(
+                    _diagnostics.RedisReclaimEntries,
+                    new TagList { { "outcome", "replayed" } });
             }
 
-            // The reclaimed entry's data was returned by XCLAIM/XAUTOCLAIM.
-            // Replay it into memory so it can be redelivered.
-            // Note: XCLAIM/XAUTOCLAIM response includes the full entry data.
-            // For simplicity, we rely on the next XREADGROUP cycle to pick up
-            // the reclaimed message (it remains in the stream).
+            processed++;
+        }
+
+        return processed;
+    }
+
+    /// <summary>Reclaims idle pending entries with XCLAIM or XAUTOCLAIM (per
+    /// <see cref="_capabilities"/>) and replays their decoded entries into memory.
+    /// XAUTOCLAIM scans from cursor 0-0; XCLAIM pages XPENDING and claims batches of
+    /// already-idle ids, so more than one page of pending entries is not starved.</summary>
+    private async Task ReclaimIdleEntriesAsync(
+        string vhost, string queue, string groupName, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(_redis);
+        string streamKey = RedisKeys.QueueKey(vhost, queue);
+        long minIdleMs = Math.Max(1, (long)_mirrorPolicy.ReclaimInterval.TotalMilliseconds);
+        string minIdle = minIdleMs.ToString(CultureInfo.InvariantCulture);
+
+        bool useAutoClaim = string.Equals(
+            _capabilities?.ReclaimCommand, "XAUTOCLAIM", StringComparison.OrdinalIgnoreCase);
+        if (useAutoClaim)
+        {
+            string cursor = "0-0";
+            for (int page = 0; page < 10; page++)
+            {
+                ct.ThrowIfCancellationRequested();
+                RedisResult? claimed;
+                try
+                {
+                    claimed = await _redis.ExecuteAsync(
+                        "XAUTOCLAIM", streamKey, groupName, _reclaimConsumerName,
+                        minIdle, cursor, "COUNT", 100);
+                }
+                catch (RedisServerException ex) when (IsNoGroup(ex))
+                {
+                    RequestConsumerGroup(vhost, queue);
+                    return;
+                }
+
+                if (claimed is null || claimed.IsNull || claimed.Length < 2)
+                {
+                    break;
+                }
+
+                ReplayEntries(vhost, queue, claimed[1]);
+                string next = claimed[0].ToString() ?? string.Empty;
+                if (string.IsNullOrEmpty(next) || next == "0-0")
+                {
+                    break;
+                }
+
+                cursor = next;
+            }
+
+            return;
+        }
+
+        List<RedisValue> idleIds = [];
+        const int pendingPageSize = 100;
+        string pendingCursor = "-";
+        for (int page = 0; page < 8; page++)
+        {
+            ct.ThrowIfCancellationRequested();
+            string start = pendingCursor == "-" ? "-" : $"({pendingCursor}";
+            RedisResult? pending;
+            try
+            {
+                pending = await _redis.ExecuteAsync(
+                    "XPENDING", streamKey, groupName, start, "+", pendingPageSize);
+            }
+            catch (RedisServerException ex) when (IsNoGroup(ex))
+            {
+                RequestConsumerGroup(vhost, queue);
+                return;
+            }
+
+            if (pending is null || pending.IsNull)
+            {
+                break;
+            }
+
+            int entriesOnPage = 0;
+            string lastId = string.Empty;
+            for (int i = 0; i < pending.Length; i++)
+            {
+                RedisResult entry = pending[i];
+                if (entry.IsNull || entry.Length < 3)
+                {
+                    continue;
+                }
+
+                string id = entry[0].ToString();
+                if (string.IsNullOrEmpty(id))
+                {
+                    continue;
+                }
+
+                entriesOnPage++;
+                lastId = id;
+                if (long.TryParse(
+                        entry[2].ToString(),
+                        NumberStyles.Integer,
+                        CultureInfo.InvariantCulture,
+                        out long idleMs)
+                    && idleMs >= minIdleMs)
+                {
+                    idleIds.Add((RedisValue)id);
+                }
+            }
+
+            if (entriesOnPage < pendingPageSize
+                || string.IsNullOrEmpty(lastId)
+                || string.Equals(lastId, pendingCursor, StringComparison.Ordinal))
+            {
+                break;
+            }
+
+            pendingCursor = lastId;
+        }
+
+        const int claimChunkSize = 100;
+        for (int offset = 0; offset < idleIds.Count; offset += claimChunkSize)
+        {
+            ct.ThrowIfCancellationRequested();
+            int count = Math.Min(claimChunkSize, idleIds.Count - offset);
+            object[] args = new object[4 + count];
+            args[0] = streamKey;
+            args[1] = groupName;
+            args[2] = _reclaimConsumerName;
+            args[3] = minIdle;
+            for (int i = 0; i < count; i++)
+            {
+                args[4 + i] = idleIds[offset + i].ToString();
+            }
+
+            RedisResult? claimed;
+            try
+            {
+                claimed = await _redis.ExecuteAsync("XCLAIM", args);
+            }
+            catch (RedisServerException ex) when (IsNoGroup(ex))
+            {
+                RequestConsumerGroup(vhost, queue);
+                return;
+            }
+
+            if (claimed is not null && !claimed.IsNull)
+            {
+                ReplayEntries(vhost, queue, claimed);
+            }
+        }
+    }
+
+    /// <summary>Issues XCLAIM for the explicit stream ids carried by a
+    /// <see cref="WriteCommandKind.XClaim"/> command, transferring them to this
+    /// engine's reclaim consumer. NOGROUP re-queues consumer-group creation.</summary>
+    private async Task XClaimStreamIdsAsync(WriteCommand command)
+    {
+        ArgumentNullException.ThrowIfNull(_redis);
+        if (command.StreamIds is not { Length: > 0 } streamIds)
+        {
+            return;
+        }
+
+        string vhost = command.Vhost ?? string.Empty;
+        string queue = command.Queue ?? string.Empty;
+        string streamKey = RedisKeys.QueueKey(vhost, queue);
+        string groupName = ConsumerGroupName(vhost, queue);
+        object[] args = new object[4 + streamIds.Length];
+        args[0] = streamKey;
+        args[1] = groupName;
+        args[2] = _reclaimConsumerName;
+        args[3] = "0";
+        for (int i = 0; i < streamIds.Length; i++)
+        {
+            args[4 + i] = streamIds[i];
+        }
+
+        try
+        {
+            await _redis.ExecuteAsync("XCLAIM", args);
+        }
+        catch (RedisServerException ex) when (IsNoGroup(ex))
+        {
+            RequestConsumerGroup(vhost, queue);
         }
     }
 

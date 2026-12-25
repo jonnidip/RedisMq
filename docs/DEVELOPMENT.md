@@ -50,7 +50,8 @@ dotnet exec tests\RedisMQ.Hosting.Tests\bin\Debug\net10.0\RedisMQ.Hosting.Tests.
 dotnet exec tests\RedisMQ.Management.Tests\bin\Debug\net10.0\RedisMQ.Management.Tests.dll
 ```
 
-CI (`.github/workflows/ci.yml`) uses the same standard `dotnet test` on ubuntu-latest.
+CI (`.github/workflows/ci.yml`) uses the same standard `dotnet test` on ubuntu-latest
+and reruns `RedisMQ.Redis.Tests` to fail if any Redis test reported a skip.
 
 Filtered runs (direct runner):
 
@@ -66,19 +67,17 @@ dotnet build RedisMQ.sln          # all projects, 0 errors
 dotnet test RedisMQ.sln           # CI path (ubuntu-latest)
 ```
 
-The analyzer baseline is **86 warnings** (mostly the pre-existing xUnit1051 set
-inherited with the test project). A change must not add a new warning; compare
-`dotnet build RedisMQ.sln --no-incremental` warning counts rather than expecting zero.
-(`--no-incremental` also prints `MSB3061` file-lock warnings for the test executables;
-those are not analyzer warnings and do not count.)
+The build is clean at **0 warnings**; a change must keep it at zero. (`--no-incremental`
+also prints `MSB3061` file-lock warnings for the test executables; those are not analyzer
+warnings and do not count.)
 
 ## Test targets
 
 | Suite | Project | Expected |
 |-------|---------|----------|
-| Codec/FSM/engine/server unit tests | `RedisMQ.Broker.Tests` | 460 passed |
+| Codec/FSM/engine/server unit tests | `RedisMQ.Broker.Tests` | 461 passed |
 | Real-client conformance | `RedisMQ.Conformance` | 22 passed |
-| Redis mirror/replay | `RedisMQ.Redis.Tests` | 126 passed (or skipped without Redis) |
+| Redis mirror/replay | `RedisMQ.Redis.Tests` | 137 passed (88 passed + 49 skipped without Redis) |
 | Hosting/configuration | `RedisMQ.Hosting.Tests` | 16 passed |
 | HTTP management | `RedisMQ.Management.Tests` | 39 passed (no Redis) |
 | Multi-client conformance | `tests/clients/run.ps1` | 9/9 per client |

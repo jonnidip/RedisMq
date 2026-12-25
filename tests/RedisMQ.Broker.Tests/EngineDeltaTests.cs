@@ -70,4 +70,44 @@ public sealed class EngineDeltaTests
 
         Assert.Equal([1UL], third.DroppedEnvelopeIds);
     }
+
+    [Fact]
+    public void Auto_delete_removes_the_queue_and_requeue_does_not_resurrect_it()
+    {
+        var engine = new InMemoryEngine(["/"]);
+        engine.DeclareQueue(new QueueInfo("/", "q", AutoDelete: true));
+        engine.Enqueue("/", "q", new ContentProperties(), [1], "fex", "rk");
+        Assert.Equal(
+            GetClaimOutcome.Claimed,
+            engine.TryClaimForGet("/", "q", out InMemoryMessage? claimed, out _));
+        Assert.NotNull(claimed);
+
+        Assert.Equal(
+            ConsumeRegisterOutcome.Registered,
+            engine.RegisterConsumer("/", "q", new IdleConsumer("c1")));
+        engine.UnregisterConsumer("/", "q", "c1");
+        Assert.Null(engine.GetQueue("/", "q"));
+
+        EngineDelta delta = engine.Requeue("/", "q", claimed!);
+
+        Assert.Empty(delta.Enqueued);
+        Assert.Equal(
+            new QueuedMessageRef("/", "q", claimed!.EnvelopeId),
+            Assert.Single(delta.Removed));
+        Assert.Empty(engine.PeekQueue("q"));
+        Assert.Equal(
+            GetClaimOutcome.QueueNotFound,
+            engine.TryClaimForGet("/", "q", out _, out _));
+    }
+
+    private sealed class IdleConsumer(string tag) : IQueueConsumer
+    {
+        public string ConsumerTag => tag;
+
+        public bool IsExclusive => false;
+
+        public bool TryAdmitForDelivery(InMemoryMessage message) => false;
+
+        public Task DrainDeliveryWritesAsync() => Task.CompletedTask;
+    }
 }

@@ -43,6 +43,7 @@ public class ScriptedDatabaseProxy : DispatchProxy
     private string? _host = "127.0.0.1";
     private Func<string, object[], RedisResult?>? _handler;
     private IConnectionMultiplexer? _multiplexer;
+    private long _nextStreamId;
 
     protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
     {
@@ -76,6 +77,28 @@ public class ScriptedDatabaseProxy : DispatchProxy
                 object[] parameters = ExtractParameters(args);
                 return _handler?.Invoke(command, parameters);
             }
+            case "ExecuteAsync":
+            {
+                string command = args![0]?.ToString() ?? string.Empty;
+                object[] parameters = ExtractParameters(args);
+                RedisResult? result = _handler?.Invoke(command, parameters);
+                return result is null
+                    ? Task.FromResult<RedisResult>(null!)
+                    : Task.FromResult(result);
+            }
+            case "StreamAddAsync":
+            {
+                long id = Interlocked.Increment(ref _nextStreamId);
+                return Task.FromResult<RedisValue>(new RedisValue($"{id}-0"));
+            }
+            case "StreamDeleteAsync":
+                return Task.FromResult<long>(0);
+            case "KeyDeleteAsync":
+                return Task.FromResult(true);
+            case "KeyRenameAsync":
+                return Task.FromResult(true);
+            case "KeyExistsAsync":
+                return Task.FromResult(false);
         }
 
         Type returnType = targetMethod.ReturnType;

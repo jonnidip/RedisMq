@@ -71,6 +71,9 @@ public sealed record RedisCapabilities
     public bool? AutoClaimSupported { get; init; }
     public string? ProbeError { get; init; }
 
+    /// <summary>When this probe snapshot was captured (UTC).</summary>
+    public DateTimeOffset? ProbedAtUtc { get; init; }
+
     /// <summary>The message-reclaim command safest for the probed server: XAUTOCLAIM
     /// only when confirmed by version or COMMAND INFO, otherwise XCLAIM.</summary>
     public string ReclaimCommand => AutoClaimSupported == true ? "XAUTOCLAIM" : "XCLAIM";

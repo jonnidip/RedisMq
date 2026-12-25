@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using RedisMQ.Broker.Codec;
 using RedisMQ.Broker.Diagnostics;
+using RedisMQ.Broker.Memory;
 using RedisMQ.Broker.Server;
 using StackExchange.Redis;
 using Xunit;
@@ -239,12 +241,7 @@ public sealed class CapabilityProfileTests
     [Fact]
     public void Probe_returns_profile_and_no_error_against_live_redis()
     {
-        IDatabase? db = TryConnectRedis();
-        if (db is null)
-        {
-            return; // Redis unavailable: skip gracefully
-        }
-
+        IDatabase db = TryConnectRedis();
         RedisCapabilities capabilities = RedisCapabilityProbe.Probe(db);
 
         Assert.NotNull(capabilities);
@@ -432,12 +429,7 @@ public sealed class CapabilityProfileTests
     [Fact]
     public async Task Engine_probes_capabilities_logs_profile_and_surfaces_health()
     {
-        IDatabase? db = TryConnectRedis();
-        if (db is null)
-        {
-            return; // Redis unavailable: skip gracefully
-        }
-
+        IDatabase db = TryConnectRedis();
         var sink = new RedisRecordingLogSink();
         using var diag = new BrokerDiagnostics("profile-engine", sink);
         string vhost = $"/profile-{Guid.NewGuid():N}";
@@ -497,6 +489,45 @@ public sealed class CapabilityProfileTests
         Assert.Null(capabilities.AofAckWindow);
         Assert.True(capabilities.PersistenceGovernedByService);
         Assert.Empty(RedisDurabilityGate.Evaluate(capabilities));
+    }
+
+    [Fact]
+    public void Probe_denied_cluster_info_falls_back_to_info_cluster()
+    {
+        int clusterInfoCalls = 0;
+        IScriptedDatabase db = ScriptedRedis.Create((command, args) =>
+        {
+            switch (command.ToUpperInvariant())
+            {
+                case "PING":
+                    return Text("PONG");
+                case "INFO":
+                    if (args.Length > 0 && args[0]?.ToString() == "cluster")
+                    {
+                        clusterInfoCalls++;
+                        return Text("cluster_enabled:1\r\ncluster_state:ok\r\n");
+                    }
+
+                    return InfoReply(args);
+                case "CLUSTER":
+                    throw new RedisServerException(
+                        "NOPERM this user has no permissions to run the 'cluster' command");
+                case "CONFIG":
+                    return ConfigReply(args);
+                case "COMMAND":
+                    return CommandPresent();
+                default:
+                    return null;
+            }
+        });
+
+        RedisCapabilities capabilities = RedisCapabilityProbe.Probe(db);
+
+        Assert.Equal(1, clusterInfoCalls);
+        Assert.Equal(RedisDeploymentProfile.Cluster, capabilities.Profile);
+        Assert.True(capabilities.ClusterEnabled);
+        Assert.Equal("ok", capabilities.ClusterState);
+        Assert.Null(capabilities.ProbeError);
     }
 
     [Fact]
@@ -568,6 +599,50 @@ public sealed class CapabilityProfileTests
         Assert.False(capabilities.AutoClaimSupported);
         Assert.Equal("XCLAIM", capabilities.ReclaimCommand);
         Assert.Equal(TimeSpan.FromSeconds(1), capabilities.AofAckWindow);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Probe_command_info_null_or_empty_entry_marks_unsupported_and_errors_unknown(
+        bool emptyEntry)
+    {
+        IScriptedDatabase db = ScriptedRedis.Create((command, args) =>
+        {
+            switch (command.ToUpperInvariant())
+            {
+                case "PING":
+                    return Text("PONG");
+                case "INFO":
+                    if (args.Length > 0 && args[0]?.ToString() == "server")
+                    {
+                        return Text("redis_mode:standalone\r\n");
+                    }
+
+                    return InfoReply(args);
+                case "CLUSTER":
+                    return Text("cluster_enabled:0");
+                case "CONFIG":
+                    return ConfigReply(args);
+                case "COMMAND":
+                    return args[1]?.ToString() switch
+                    {
+                        "BLPOP" or "XAUTOCLAIM" => CommandAbsent(emptyEntry),
+                        "EVAL" => throw new RedisServerException("ERR command lookup unavailable"),
+                        _ => CommandPresent(),
+                    };
+                default:
+                    return null;
+            }
+        });
+
+        RedisCapabilities capabilities = RedisCapabilityProbe.Probe(db);
+
+        Assert.Null(capabilities.ProbeError);
+        Assert.False(capabilities.BlockingCommandsSupported);
+        Assert.Null(capabilities.LuaSupported);
+        Assert.False(capabilities.AutoClaimSupported);
+        Assert.Equal("XCLAIM", capabilities.ReclaimCommand);
     }
 
     [Fact]
@@ -658,6 +733,91 @@ public sealed class CapabilityProfileTests
     }
 
     [Fact]
+    public async Task Engine_profile_override_is_exposed_and_controls_durability_gate()
+    {
+        IScriptedDatabase db = ScriptedRedis.Create((command, args) =>
+        {
+            switch (command.ToUpperInvariant())
+            {
+                case "PING":
+                    return Text("PONG");
+                case "INFO":
+                    return InfoReply(args);
+                case "CLUSTER":
+                    return Text("cluster_enabled:0");
+                case "CONFIG":
+                    return args[1]?.ToString() switch
+                    {
+                        "maxmemory-policy" => ConfigPair("maxmemory-policy", "noeviction"),
+                        "appendonly" => ConfigPair("appendonly", "no"),
+                        "appendfsync" => ConfigPair("appendfsync", "no"),
+                        _ => null,
+                    };
+                case "COMMAND":
+                    return CommandPresent();
+                default:
+                    return null;
+            }
+        });
+
+        BrokerConfigurationException exception = Assert.Throws<BrokerConfigurationException>(
+            () => new RedisStreamRouteEngine(db, ["/"], replayOnStart: false));
+        Assert.Contains("standard", exception.Message);
+        Assert.Contains("AOF persistence is disabled", exception.Message);
+
+        await using var engine = new RedisStreamRouteEngine(
+            db,
+            ["/"],
+            replayOnStart: false,
+            capabilityOptions: new RedisCapabilityOptions
+            {
+                Profile = RedisDeploymentProfile.Managed,
+            });
+
+        Assert.NotNull(engine.Capabilities);
+        Assert.Equal(RedisDeploymentProfile.Managed, engine.Capabilities!.Profile);
+        Assert.False(engine.Capabilities.AofEnabled);
+        Assert.True(engine.Capabilities.PersistenceGovernedByService);
+        EngineHealth health = engine.GetEngineHealth();
+        Assert.Equal("managed", health.Profile);
+        Assert.True(health.ProfileExperimental);
+    }
+
+    [Fact]
+    public async Task Engine_xack_command_does_not_append_a_null_argument()
+    {
+        var xackArguments = new TaskCompletionSource<object[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        IScriptedDatabase db = ScriptedRedis.Create((command, args) =>
+        {
+            if (command.Equals("XACK", StringComparison.OrdinalIgnoreCase))
+            {
+                xackArguments.TrySetResult(args);
+                return null;
+            }
+
+            return UnsafeHandler(command, args);
+        });
+        await using var engine = new RedisStreamRouteEngine(
+            db, ["/"], replayOnStart: false, enforceEvictionGate: false);
+        engine.DeclareQueue(new QueueInfo("/", "q"));
+        EnqueueReceipt receipt = engine.Enqueue("/", "q", new ContentProperties(), [1], "", "q");
+        Assert.True(await receipt.Durable);
+
+        Assert.Equal(
+            GetClaimOutcome.Claimed,
+            engine.TryClaimForGet("/", "q", out InMemoryMessage? claimed, out _));
+        engine.Acknowledge("/", "q", claimed!);
+
+        object[] args = await xackArguments.Task.WaitAsync(
+            TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        Assert.Equal(3, args.Length);
+        Assert.Equal(RedisKeys.QueueKey("/", "q"), args[0]);
+        Assert.Equal("redismq:/:q", args[1]);
+        Assert.False(args[2] is null);
+    }
+
+    [Fact]
     public async Task Engine_enforceEvictionGate_false_overrides_refuse_policy()
     {
         IScriptedDatabase db = ScriptedRedis.Create(UnsafeHandler);
@@ -679,10 +839,27 @@ public sealed class CapabilityProfileTests
     }
 
     [Fact]
-    public async Task Engine_probe_failure_omits_profile_from_health_and_detection_log()
+    public async Task Engine_probe_connection_failure_after_partial_detection_omits_profile_from_health_and_detection_log()
     {
-        IScriptedDatabase db = ScriptedRedis.Create(
-            (_, _) => null, connected: false, host: "127.0.0.1");
+        IScriptedDatabase db = ScriptedRedis.Create((command, args) =>
+        {
+            switch (command.ToUpperInvariant())
+            {
+                case "PING":
+                    return Text("PONG");
+                case "INFO":
+                    return InfoReply(args);
+                case "CLUSTER":
+                    return Text("cluster_enabled:0");
+                case "CONFIG":
+                    throw new RedisConnectionException(
+                        ConnectionFailureType.SocketFailure, "socket failure");
+                case "COMMAND":
+                    return CommandPresent();
+                default:
+                    return null;
+            }
+        });
         var sink = new RedisRecordingLogSink();
         using var diag = new BrokerDiagnostics("engine-probe-failed", sink);
 
@@ -695,6 +872,48 @@ public sealed class CapabilityProfileTests
 
         Assert.NotNull(engine.Capabilities);
         Assert.NotNull(engine.Capabilities!.ProbeError);
+        Assert.Equal(RedisDeploymentProfile.Standard, engine.Capabilities.Profile);
+        Assert.Contains("RedisConnectionException", engine.Capabilities.ProbeError);
+        EngineHealth health = engine.GetEngineHealth();
+        Assert.Null(health.Profile);
+        Assert.Null(health.ProfileExperimental);
+        Assert.DoesNotContain(
+            sink.Entries, entry => entry.Event == BrokerLogEvent.RedisProfileDetected);
+    }
+
+    [Theory]
+    [InlineData(false, "Redis endpoint is not connected", 0)]
+    [InlineData(true, "RedisConnectionException", 1)]
+    public async Task Engine_early_probe_failure_omits_profile_from_health_and_detection_log(
+        bool connected,
+        string expectedProbeError,
+        int expectedPingCalls)
+    {
+        int pingCalls = 0;
+        IScriptedDatabase db = ScriptedRedis.Create((command, _) =>
+        {
+            if (command.Equals("PING", StringComparison.OrdinalIgnoreCase))
+            {
+                pingCalls++;
+                throw new RedisConnectionException(
+                    ConnectionFailureType.SocketFailure, "ping socket failure");
+            }
+
+            return null;
+        }, connected: connected);
+        var sink = new RedisRecordingLogSink();
+        using var diag = new BrokerDiagnostics("engine-early-probe-failed", sink);
+
+        await using var engine = new RedisStreamRouteEngine(
+            db,
+            ["/"],
+            replayOnStart: false,
+            enforceEvictionGate: false,
+            diagnostics: diag);
+
+        Assert.NotNull(engine.Capabilities);
+        Assert.Contains(expectedProbeError, engine.Capabilities!.ProbeError);
+        Assert.Equal(expectedPingCalls, pingCalls);
         EngineHealth health = engine.GetEngineHealth();
         Assert.Null(health.Profile);
         Assert.Null(health.ProfileExperimental);
@@ -756,21 +975,10 @@ public sealed class CapabilityProfileTests
     private static RedisResult CommandPresent() =>
         RedisResult.Create(new RedisValue[] { "1" });
 
-    private static IDatabase? TryConnectRedis()
-    {
-        try
-        {
-            var connectTask = ConnectionMultiplexer.ConnectAsync("127.0.0.1:6379");
-            if (connectTask.Wait(TimeSpan.FromSeconds(2)))
-            {
-                return connectTask.Result.GetDatabase();
-            }
-        }
-        catch
-        {
-            // Redis unavailable
-        }
+    private static RedisResult CommandAbsent(bool emptyEntry) =>
+        emptyEntry
+            ? RedisResult.Create(Array.Empty<RedisValue>())
+            : RedisResult.Create(new RedisValue[] { RedisValue.Null });
 
-        return null;
-    }
+    private static IDatabase TryConnectRedis() => RedisTestConnection.GetDatabase();
 }
