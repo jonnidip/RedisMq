@@ -77,7 +77,7 @@ warnings and do not count.)
 |-------|---------|----------|
 | Codec/FSM/engine/server unit tests | `RedisMQ.Broker.Tests` | 461 passed |
 | Real-client conformance | `RedisMQ.Conformance` | 22 passed |
-| Redis mirror/replay | `RedisMQ.Redis.Tests` | 138 passed (89 passed + 49 skipped without Redis) |
+| Redis mirror/replay | `RedisMQ.Redis.Tests` | 139 passed (89 passed + 50 skipped without Redis) |
 | Hosting/configuration | `RedisMQ.Hosting.Tests` | 16 passed |
 | HTTP management | `RedisMQ.Management.Tests` | 39 passed (no Redis) |
 | Multi-client conformance | `tests/clients/run.ps1` | 9/9 per client |

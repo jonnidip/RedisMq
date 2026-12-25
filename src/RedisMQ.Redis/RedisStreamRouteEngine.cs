@@ -349,13 +349,6 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
 
         EnqueueCommand(ToDeclareQueueCommand(queue));
 
-        // Create a consumer group for new queues so the reclaim reader can track
-        // their pending entries. Runs on the drainer, never the protocol thread.
-        if (prior is null && _redis is not null)
-        {
-            RequestConsumerGroup(queue.Vhost, queue.Name);
-        }
-
         return prior;
     }
 
@@ -457,16 +450,17 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
 
     public ConsumeRegisterOutcome RegisterConsumer(string vhost, string queue, IQueueConsumer consumer)
     {
-        var outcome = _memory.RegisterConsumer(vhost, queue, consumer);
-        EnqueueCommand(WriteCommand.RegisterConsumer(vhost, queue, consumer.ConsumerTag));
-        return outcome;
+        // Consumer registrations are ephemeral: replay ignores them, and resync
+        // snapshots exclude them. Do not mirror them to Redis; doing so on every
+        // consumer setup would add a pointless topology write per consumer and
+        // flood the bounded drainer during a large fan-out.
+        return _memory.RegisterConsumer(vhost, queue, consumer);
     }
 
     public void UnregisterConsumer(string vhost, string queue, string consumerTag)
     {
         bool existed = _memory.GetQueue(vhost, queue) is not null;
         _memory.UnregisterConsumer(vhost, queue, consumerTag);
-        EnqueueCommand(WriteCommand.UnregisterConsumer(vhost, queue, consumerTag));
 
         // InMemoryEngine removes an auto-delete queue when its last consumer leaves;
         // mirror that deletion so the topology log and stream stay in sync.
@@ -935,7 +929,18 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
 
         switch (command.Kind)
         {
-            case WriteCommandKind.DeclareExchange or WriteCommandKind.DeclareQueue or
+            case WriteCommandKind.DeclareQueue:
+                string declaredVhost = command.Vhost ?? string.Empty;
+                string declaredQueue = command.Name ?? string.Empty;
+                await _redis.StreamAddAsync(RedisKeys.TopologyKey(declaredVhost), ToEntries(fields));
+                // Create the queue's consumer group in the same drainer step so a
+                // healthy queue declaration does not enqueue a second barrier command
+                // (a setup burst of 1000 queues would otherwise overflow the bounded
+                // channel). BUSYGROUP is benign and idempotent.
+                await EnsureConsumerGroupAsync(declaredVhost, declaredQueue);
+                break;
+
+            case WriteCommandKind.DeclareExchange or
                  WriteCommandKind.Bind or WriteCommandKind.Unbind:
                 await _redis.StreamAddAsync(RedisKeys.TopologyKey(command.Vhost ?? string.Empty), ToEntries(fields));
                 break;
@@ -973,9 +978,8 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
                 break;
 
             case WriteCommandKind.RegisterConsumer or WriteCommandKind.UnregisterConsumer:
-                // Consumer registration is in-memory state; mirrored to the
-                // topology log for durability.
-                await _redis.StreamAddAsync(RedisKeys.TopologyKey(command.Vhost ?? string.Empty), ToEntries(fields));
+                // Consumer registration is ephemeral and not mirrored; tolerate
+                // legacy topology-log entries without writing anything.
                 break;
 
             case WriteCommandKind.Delta:

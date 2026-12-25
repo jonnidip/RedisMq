@@ -465,8 +465,8 @@ to `{mq:top:<vhost>}:resync` (same hash tag as the live key), then `RENAME`s it 
 `{mq:top:<vhost>}`. A failure or crash before the rename leaves the live stream
 intact; the dirty flag stays set and the next attempt backs off 1 s, 2 s, 4 s, up to
 30 s. Queue streams recorded as deleted during the outage are removed unless the
-queue has since been re-declared. Consumer registration is excluded: replay ignores
-it and consumers are ephemeral.
+queue has since been re-declared. Consumer registration is not mirrored at all:
+consumers are ephemeral, replay ignores them and resync snapshots exclude them.
 
 ### Replay and dedupe
 
@@ -485,8 +485,8 @@ settled before a crash comes back as ready with `Redelivered=false`.
 ### Consumer-group reclaim
 
 The drainer creates one consumer group per queue (`redismq:<vhost>:<queue>`) with
-`XGROUP CREATE <stream> <group> $ MKSTREAM` after a new declaration or replay;
-`BUSYGROUP` is benign. The reclaim scheduler wakes every `ReclaimInterval` (default
+`XGROUP CREATE <stream> <group> $ MKSTREAM` in the same write step as the queue's
+declaration, and after replay for replayed queues; `BUSYGROUP` is benign. The reclaim scheduler wakes every `ReclaimInterval` (default
 30 s, clamped 10 s–1 h) and sweeps each in-memory queue independently. It uses a
 per-engine unique consumer name (`redismq-consumer-<guid>`), issues non-blocking
 `XREADGROUP` pages to place new entries in the PEL, and then claims idle entries via

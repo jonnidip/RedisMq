@@ -71,13 +71,13 @@ Expected results:
 |-------|-------|--------|----------|
 | `RedisMQ.Broker.Tests` | 461 | 0 | 0 |
 | `RedisMQ.Conformance` | 22 | 0 | 0 |
-| `RedisMQ.Redis.Tests` | 138 | 0 | 0 |
+| `RedisMQ.Redis.Tests` | 139 | 0 | 0 |
 | `RedisMQ.Hosting.Tests` | 16 | 0 | 0 |
 | `RedisMQ.Management.Tests` | 39 | 0 | 0 |
 | `dotnet build RedisMQ.sln` | — | 0 | 0 |
 
-Without a local Redis at `127.0.0.1:6379`, `RedisMQ.Redis.Tests` reports the 49
-live-Redis tests as skipped (89 pass); CI requires all 138 to pass with zero skips.
+Without a local Redis at `127.0.0.1:6379`, `RedisMQ.Redis.Tests` reports the 50
+live-Redis tests as skipped (89 pass); CI requires all 139 to pass with zero skips.
 
 ### Run in Docker
 
@@ -384,7 +384,8 @@ probe failed) and `RedisStreamRouteEngine.Capabilities`.
   rebuilt from memory after Redis returns. The engine snapshots exchanges, queues
   and bindings into a hash-tagged temp key and `RENAME`s it over the live topology
   stream, so a failed rebuild leaves the previous topology intact. Queue streams
-  deleted during the outage are removed unless the queue was re-declared.
+  deleted during the outage are removed unless the queue was re-declared. Consumer
+  registrations are ephemeral and are not mirrored to Redis.
 
 What is **not** promised: exactly-once delivery. RedisMQ is at-least-once, and a
 message replayed after a crash can arrive with `Redelivered=false` (see

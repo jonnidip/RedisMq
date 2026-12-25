@@ -836,8 +836,10 @@ public sealed class RedisStreamRouteEngine : IRouteEngine, IEngineDiagnostics, I
 - Replay collapses crash-window duplicates by envelope id (higher delivery count wins;
   tie → later stream id) and `XDEL`s the stale copies.
 - The drainer ensures one consumer group per queue (`redismq:<vhost>:<queue>`, created
-  at `$` with `MKSTREAM`; `BUSYGROUP` is benign). `NOGROUP` during a sweep re-requests
-  creation instead of counting a failure.
+  at `$` with `MKSTREAM`; `BUSYGROUP` is benign), folded into the queue declaration's
+  drainer step and re-ensured after replay. `NOGROUP` during a sweep re-requests
+  creation instead of counting a failure. Consumer registration/unregistration is
+  memory-only and not mirrored; auto-delete queue deletion is mirrored.
 - A reclaim scheduler runs every `ReclaimInterval` (default 30 s, clamped 10 s–1 h) and
   is awaited on dispose. Each queue is swept independently: `XREADGROUP` with a
   per-engine unique consumer name and no `BLOCK` places new entries in the PEL, then
