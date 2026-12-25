@@ -32,8 +32,15 @@ jobs:
       - name: Build
         run: dotnet build RedisMQ.sln
 
-      - name: Test
-        run: dotnet test RedisMQ.sln --no-restore --no-build
+      - name: Test with code coverage
+        run: dotnet test RedisMQ.sln --no-restore --no-build -- --coverage --coverage-output-format cobertura
+
+      - name: Upload code coverage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: code-coverage
+          path: TestResults/**/*.cobertura.xml
 
       - name: Verify Redis tests did not skip
         shell: bash
