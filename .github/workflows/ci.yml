@@ -42,6 +42,26 @@ jobs:
           name: code-coverage
           path: TestResults/**/*.cobertura.xml
 
+      - name: Generate coverage report
+        if: always()
+        run: |
+          dotnet tool restore
+          dotnet reportgenerator \
+            "-reports:TestResults/**/*.cobertura.xml" \
+            "-targetdir:coveragereport" \
+            "-reporttypes:Html;Badges;MarkdownSummaryGithub" \
+            "-title:RedisMQ Coverage" \
+            "-assemblyfilters:+RedisMQ.Broker;+RedisMQ.Hosting;+RedisMQ.Management;+RedisMQ.Redis" \
+            "-sourcedirs:src"
+          cat coveragereport/SummaryGithub.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: coveragereport
+
       - name: Verify Redis tests did not skip
         shell: bash
         run: |
@@ -52,6 +72,36 @@ jobs:
             echo "Redis tests reported skips; expected the redis:7 service to serve every test"
             exit 1
           fi
+
+  coverage-pages:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: github-pages
+      cancel-in-progress: true
+    steps:
+      - name: Download coverage report
+        uses: actions/download-artifact@v4
+        with:
+          name: coverage-report
+          path: coveragereport
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: coveragereport
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
 
   perf:
     runs-on: ubuntu-latest
