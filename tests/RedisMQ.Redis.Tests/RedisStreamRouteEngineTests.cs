@@ -148,6 +148,29 @@ public sealed class StreamCodecTests
     }
 
     [Fact]
+    public void Corrupt_stream_fields_degrade_to_safe_defaults()
+    {
+        EnvelopeRecord decoded = StreamCodec.DecodeEnqueue(
+        [
+            (RedisKeys.QueueField.EnvelopeId, "not-an-id"),
+            (RedisKeys.QueueField.Body, "not-base64"),
+            (RedisKeys.QueueField.Properties, Convert.ToBase64String([0])),
+            (RedisKeys.QueueField.ExpiresAt, "999999999999999999"),
+            (RedisKeys.QueueField.DeliveryCount, "-1"),
+            (RedisKeys.QueueField.Redelivered, "true"),
+        ]);
+
+        Assert.Equal(0UL, decoded.EnvelopeId);
+        Assert.Equal(string.Empty, decoded.Exchange);
+        Assert.Equal(string.Empty, decoded.RoutingKey);
+        Assert.Empty(decoded.Body);
+        Assert.Equal(new ContentProperties(), decoded.Properties);
+        Assert.Null(decoded.ExpiresAt);
+        Assert.Equal(0, decoded.DeliveryCount);
+        Assert.False(decoded.Redelivered);
+    }
+
+    [Fact]
     public void Empty_body_round_trips()
     {
         var record = new EnvelopeRecord(1, "", "", [], new ContentProperties(), null, 0, false);
@@ -263,6 +286,26 @@ public sealed class WriteCommandTests
     }
 
     [Fact]
+    public void Remove_decoding_discards_invalid_zero_and_empty_envelope_ids()
+    {
+        WriteCommand decoded = WriteCommand.FromStreamFields(
+            WriteCommandKind.Remove,
+            [("queue", "q"), ("envelope-ids", "1,invalid,0,,18446744073709551616,18446744073709551615")]);
+
+        Assert.Equal([1UL, ulong.MaxValue], decoded.EnvelopeIds!);
+    }
+
+    [Fact]
+    public void Remove_decoding_defaults_missing_envelope_ids_to_empty()
+    {
+        WriteCommand decoded = WriteCommand.FromStreamFields(
+            WriteCommandKind.Remove,
+            [("queue", "q")]);
+
+        Assert.Empty(decoded.EnvelopeIds!);
+    }
+
+    [Fact]
     public void RemoveStreamIds_round_trips_stream_ids()
     {
         WriteCommand remove = WriteCommand.RemoveStreamIds("/", "q", "1-0", "2-9");
@@ -291,10 +334,89 @@ public sealed class WriteCommandTests
     }
 
     [Fact]
+    public void DeclareQueue_decoding_accepts_explicit_drop_head_overflow()
+    {
+        WriteCommand decoded = WriteCommand.FromStreamFields(
+            WriteCommandKind.DeclareQueue,
+            [("queue", "q"), ("x-overflow", "drop-head")]);
+
+        Assert.Equal(QueueOverflow.DropHead, decoded.Overflow);
+    }
+
+    [Fact]
+    public void DeclareQueue_optional_arguments_round_trip_through_stream_fields()
+    {
+        WriteCommand declare = WriteCommand.DeclareQueue(
+            "/", "q", durable: true, exclusive: false, autoDelete: true,
+            maxLength: 20, expiresMs: 60_000, deadLetterExchange: "dead",
+            deadLetterRoutingKey: "expired", deliveryLimit: 5,
+            overflow: QueueOverflow.RejectPublish);
+
+        var fields = declare.ToStreamFields();
+        Assert.Contains(("x-max-length", "20"), fields);
+        Assert.Contains(("x-expires", "60000"), fields);
+        Assert.Contains(("x-dead-letter-exchange", "dead"), fields);
+        Assert.Contains(("x-dead-letter-routing-key", "expired"), fields);
+        Assert.Contains(("x-delivery-limit", "5"), fields);
+        Assert.Contains(("x-overflow", "reject-publish"), fields);
+
+        WriteCommand decoded = WriteCommand.FromStreamFields(WriteCommandKind.DeclareQueue, fields);
+        Assert.Equal(20, decoded.MaxLength);
+        Assert.Equal(60_000, decoded.ExpiresMs);
+        Assert.Equal("dead", decoded.DeadLetterExchange);
+        Assert.Equal("expired", decoded.DeadLetterRoutingKey);
+        Assert.Equal(5, decoded.DeliveryLimit);
+        Assert.Equal(QueueOverflow.RejectPublish, decoded.Overflow);
+    }
+
+    [Fact]
+    public void Bind_decoding_ignores_invalid_or_truncated_argument_tables()
+    {
+        string[] invalidArguments = ["not-base64", Convert.ToBase64String([1, 2, 3])];
+
+        foreach (string arguments in invalidArguments)
+        {
+            WriteCommand decoded = WriteCommand.FromStreamFields(
+                WriteCommandKind.Bind,
+                [("arguments", arguments)]);
+
+            Assert.Null(decoded.Arguments);
+        }
+    }
+
+    [Fact]
     public void Delta_is_never_serialized()
     {
         WriteCommand delta = WriteCommand.Delta(WriteCommand.Remove("/", "q", 1));
         Assert.Throws<InvalidOperationException>(() => delta.ToStreamFields());
+    }
+
+    [Fact]
+    public void Non_replayable_commands_are_rejected_during_serialization_and_decoding()
+    {
+        WriteCommand[] commands =
+        [
+            WriteCommand.Delta(WriteCommand.Remove("/", "q", 1)),
+            WriteCommand.ResyncTopology(),
+            WriteCommand.EnsureConsumerGroup("/", "q"),
+        ];
+
+        foreach (WriteCommand command in commands)
+        {
+            Assert.Throws<InvalidOperationException>(() => command.ToStreamFields());
+            Assert.Throws<InvalidOperationException>(() => WriteCommand.FromStreamFields(command.Kind, []));
+        }
+    }
+
+    [Fact]
+    public void Decoding_unknown_command_kind_is_rejected()
+    {
+        var unknownKind = (WriteCommandKind)int.MaxValue;
+
+        InvalidOperationException exception = Assert.Throws<InvalidOperationException>(
+            () => WriteCommand.FromStreamFields(unknownKind, []));
+
+        Assert.Contains("Unknown write command kind", exception.Message);
     }
 
     [Fact]
@@ -340,6 +462,18 @@ public sealed class WriteCommandTests
 public sealed class RedisStreamRouteEngineTests
 {
     private static IDatabase TryConnectRedis() => RedisTestConnection.GetDatabase();
+
+    private static RedisResult TopologyEntry(string id, params (string Field, string Value)[] fields)
+    {
+        RedisValue[] values = fields
+            .SelectMany(field => new RedisValue[] { field.Field, field.Value })
+            .ToArray();
+        return RedisResult.Create(new RedisResult[]
+        {
+            RedisResult.Create((RedisValue)id),
+            RedisResult.Create(values),
+        });
+    }
 
     [Fact]
     public async Task Reads_delegate_to_in_memory_engine_without_redis()
@@ -401,6 +535,40 @@ public sealed class RedisStreamRouteEngineTests
     }
 
     [Fact]
+    public async Task Runtime_vhost_can_be_added_removed_and_readded_without_redis()
+    {
+        await using var engine = new RedisStreamRouteEngine(null!, ["/"], replayOnStart: false);
+
+        engine.AddVhost("runtime");
+        Assert.Equal("direct", engine.GetExchange("runtime", "")!.Type);
+        Assert.Equal("direct", engine.GetExchange("runtime", "amq.direct")!.Type);
+
+        engine.AddVhost("runtime");
+        engine.RemoveVhost("runtime");
+        Assert.Null(engine.GetExchange("runtime", ""));
+        Assert.Null(engine.GetExchange("runtime", "amq.direct"));
+
+        engine.RemoveVhost("runtime");
+        engine.AddVhost("runtime");
+        Assert.Equal("direct", engine.GetExchange("runtime", "")!.Type);
+    }
+
+    [Fact]
+    public async Task Runtime_vhost_remains_usable_when_removal_is_refused_for_existing_queue()
+    {
+        await using var engine = new RedisStreamRouteEngine(null!, ["/"], replayOnStart: false);
+        engine.AddVhost("runtime");
+        engine.DeclareQueue(new QueueInfo("runtime", "q"));
+
+        InvalidOperationException exception = Assert.Throws<InvalidOperationException>(
+            () => engine.RemoveVhost("runtime"));
+
+        Assert.Contains("still contains queues", exception.Message);
+        Assert.NotNull(engine.GetExchange("runtime", ""));
+        Assert.NotNull(engine.GetQueue("runtime", "q"));
+    }
+
+    [Fact]
     public async Task Can_connect_and_declare_when_redis_available()
     {
         var db = TryConnectRedis();
@@ -434,6 +602,91 @@ public sealed class RedisStreamRouteEngineTests
             db, ["/"], replayOnStart: false, enforceEvictionGate: true,
             capabilityOptions: capabilityOptions);
         Assert.NotNull(engine);
+    }
+
+    [Fact]
+    public async Task Replay_restores_topology_commands_from_a_scripted_stream()
+    {
+        const string vhost = "/replay-scripted";
+        const string exchangeName = "headers";
+        FieldTable arguments = new([
+            new("x-match", FieldValue.From("all")),
+            new("color", FieldValue.From("green")),
+        ]);
+        string encodedArguments = WriteCommand.Bind(vhost, exchangeName, "q", "keep", arguments)
+            .ToStreamFields()
+            .Single(field => field.Field == "arguments")
+            .Value;
+        RedisResult[] topologyEntries =
+        [
+            TopologyEntry("1-0",
+                ("kind", "DeclareExchange"), ("vhost", vhost), ("exchange", exchangeName),
+                ("type", "headers"), ("durable", "1"), ("auto-delete", "1"), ("internal", "1")),
+            TopologyEntry("2-0",
+                ("kind", "DeclareQueue"), ("vhost", vhost), ("queue", "q"),
+                ("durable", "1"), ("exclusive", "1"), ("auto-delete", "1"),
+                ("x-expires", "2500"), ("x-max-length", "9"),
+                ("x-dead-letter-exchange", "dead"), ("x-dead-letter-routing-key", "expired"),
+                ("x-delivery-limit", "4"), ("x-overflow", "reject-publish")),
+            TopologyEntry("3-0", ("kind", "DeclareQueue"), ("vhost", vhost), ("queue", "defaults")),
+            TopologyEntry("4-0", ("kind", "DeclareQueue"), ("vhost", vhost), ("queue", "deleted")),
+            TopologyEntry("5-0",
+                ("kind", "Bind"), ("vhost", vhost), ("exchange", exchangeName),
+                ("queue", "q"), ("routing-key", "keep"), ("arguments", encodedArguments)),
+            TopologyEntry("6-0",
+                ("kind", "Bind"), ("vhost", vhost), ("exchange", exchangeName),
+                ("queue", "q"), ("routing-key", "remove"), ("arguments", encodedArguments)),
+            TopologyEntry("7-0",
+                ("kind", "Unbind"), ("vhost", vhost), ("exchange", exchangeName),
+                ("queue", "q"), ("routing-key", "remove")),
+            TopologyEntry("8-0", ("kind", "DeleteQueue"), ("vhost", vhost), ("queue", "deleted")),
+            TopologyEntry("9-0", ("vhost", vhost)),
+        ];
+        string topologyKey = RedisKeys.TopologyKey(vhost);
+        var db = ScriptedRedis.Create((command, args) =>
+        {
+            if (command.Equals("PING", StringComparison.OrdinalIgnoreCase))
+            {
+                return RedisResult.Create((RedisValue)"PONG");
+            }
+
+            if (command.Equals("XRANGE", StringComparison.OrdinalIgnoreCase))
+            {
+                return args[0]?.ToString() == topologyKey
+                    ? RedisResult.Create(topologyEntries)
+                    : RedisResult.Create(Array.Empty<RedisResult>());
+            }
+
+            return null;
+        });
+
+        await using var engine = new RedisStreamRouteEngine(
+            db, [vhost], replayOnStart: true, enforceEvictionGate: false);
+
+        ExchangeInfo restoredExchange = engine.GetExchange(vhost, exchangeName)!;
+        Assert.NotNull(restoredExchange);
+        Assert.True(restoredExchange.Durable);
+        Assert.True(restoredExchange.AutoDelete);
+        Assert.True(restoredExchange.Internal);
+
+        QueueInfo restoredQueue = engine.GetQueue(vhost, "q")!;
+        Assert.NotNull(restoredQueue);
+        Assert.True(restoredQueue.Durable);
+        Assert.True(restoredQueue.Exclusive);
+        Assert.True(restoredQueue.AutoDelete);
+        Assert.Equal(TimeSpan.FromMilliseconds(2500), restoredQueue.Expiration);
+        Assert.Equal(9, restoredQueue.MaxLength);
+        Assert.Equal("dead", restoredQueue.DeadLetterExchange);
+        Assert.Equal("expired", restoredQueue.DeadLetterRoutingKey);
+        Assert.Equal(4, restoredQueue.DeliveryLimit);
+        Assert.Equal(QueueOverflow.RejectPublish, restoredQueue.Overflow);
+        Assert.Equal(QueueOverflow.DropHead, engine.GetQueue(vhost, "defaults")!.Overflow);
+        Assert.Null(engine.GetQueue(vhost, "deleted"));
+
+        var matching = new ContentProperties { Headers = new FieldTable([new("color", FieldValue.From("green"))]) };
+        Assert.Equal(["q"], engine.RouteTo(restoredExchange, matching, ""));
+        var nonMatching = new ContentProperties { Headers = new FieldTable([new("color", FieldValue.From("blue"))]) };
+        Assert.Empty(engine.RouteTo(restoredExchange, nonMatching, ""));
     }
 
     [Fact]

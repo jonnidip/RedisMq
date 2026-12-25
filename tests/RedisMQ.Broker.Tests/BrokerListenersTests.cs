@@ -69,6 +69,36 @@ public sealed class BrokerListenersTests
     }
 
     [Fact]
+    public async Task Factory_releases_plain_listener_when_tls_listener_cannot_bind()
+    {
+        using var certs = new TestCertificates();
+        int port;
+        using (var probe = new TcpListener(IPAddress.Loopback, 0))
+        {
+            probe.Start();
+            port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        }
+
+        BrokerServerOptions options = PlainOptions();
+        options.Port = port;
+        options.Tls = TlsOptions(certs);
+        options.Tls.Port = port;
+
+        Assert.Throws<SocketException>(() => BrokerListeners.Create(options));
+
+        options.Tls.Enabled = false;
+        IReadOnlyList<IListenerTransport> listeners = BrokerListeners.Create(options);
+        try
+        {
+            Assert.Equal(port, Assert.Single(listeners).AnnouncedPort);
+        }
+        finally
+        {
+            await DisposeAsync(listeners);
+        }
+    }
+
+    [Fact]
     public async Task Multi_listener_server_accepts_on_both_ports()
     {
         using var certs = new TestCertificates();
