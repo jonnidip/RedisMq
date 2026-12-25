@@ -984,6 +984,38 @@ public sealed class RedisStreamRouteEngineTests
     }
 
     [Fact]
+    public async Task Consumer_lifecycle_emits_no_redis_commands_and_declare_emits_one()
+    {
+        IDatabase db = TryConnectRedis();
+        string vhost = $"/setup-writes-{Guid.NewGuid():N}";
+        await using var engine = new RedisStreamRouteEngine(
+            db, [vhost], replayOnStart: false, drainerCapacity: 64, enforceEvictionGate: false);
+        List<WriteCommandKind> kinds = [];
+        engine.WriteOverrideForTest = command =>
+        {
+            lock (kinds)
+            {
+                kinds.Add(command.Kind);
+            }
+
+            return Task.CompletedTask;
+        };
+
+        engine.DeclareQueue(new QueueInfo(vhost, "q"));
+        engine.RegisterConsumer(vhost, "q", new TestConsumer("c1"));
+        engine.UnregisterConsumer(vhost, "q", "c1");
+        EnqueueReceipt receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
+        Assert.True(await receipt.Durable);
+
+        // Queue declaration is one write (group creation is folded into its
+        // handler); consumer registration is ephemeral and mirrored by nothing.
+        lock (kinds)
+        {
+            Assert.Equal([WriteCommandKind.DeclareQueue, WriteCommandKind.Enqueue], kinds);
+        }
+    }
+
+    [Fact]
     public async Task Null_redis_receipt_completes_true_and_assigns_ids()
     {
         await using var engine = new RedisStreamRouteEngine(null!, ["/"], replayOnStart: false);
