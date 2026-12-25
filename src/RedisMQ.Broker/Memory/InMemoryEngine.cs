@@ -42,6 +42,10 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
 
     // M4 Task 7: per-queue last-use stamps for x-expires (idle queue expiry). Pure
     // in-memory state: it resets on restart, so a queue restarts its idle clock.
+    // Ready plus in-flight/unacked envelope ids per queue, until the message is
+    // settled or removed. Used by the Redis reclaim reader to replay only entries
+    // that are actually missing from the in-memory system of record.
+    private readonly Dictionary<(string Vhost, string Queue), HashSet<ulong>> _activeEnvelopes = [];
     private readonly Dictionary<(string Vhost, string Queue), DateTimeOffset> _lastUsed = [];
 
     private readonly BrokerDiagnostics _diagnostics;
@@ -367,10 +371,25 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
         var bindingWords = bindingKey.Split('.');
         var routeWords = routingKey.Split('.');
 
-        return TopicMatch(bindingWords, 0, routeWords, 0);
+        // Memoize (binding index, routing index) verdicts so patterns with several
+        // '#' wildcards stay polynomial instead of exponential on adversarial keys.
+        bool?[,] memo = new bool?[bindingWords.Length + 1, routeWords.Length + 1];
+        return TopicMatch(bindingWords, 0, routeWords, 0, memo);
     }
 
-    private static bool TopicMatch(string[] bindingWords, int bi, string[] routeWords, int ri)
+    private static bool TopicMatch(string[] bindingWords, int bi, string[] routeWords, int ri, bool?[,] memo)
+    {
+        if (memo[bi, ri] is bool cached)
+        {
+            return cached;
+        }
+
+        bool result = TopicMatchCore(bindingWords, bi, routeWords, ri, memo);
+        memo[bi, ri] = result;
+        return result;
+    }
+
+    private static bool TopicMatchCore(string[] bindingWords, int bi, string[] routeWords, int ri, bool?[,] memo)
     {
         // Both exhausted: match
         if (bi == bindingWords.Length && ri == routeWords.Length)
@@ -406,7 +425,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
             // # matches zero or more words: try consuming 0..N route words
             for (int k = ri; k <= routeWords.Length; k++)
             {
-                if (TopicMatch(bindingWords, bi + 1, routeWords, k))
+                if (TopicMatch(bindingWords, bi + 1, routeWords, k, memo))
                 {
                     return true;
                 }
@@ -424,7 +443,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
         if (bw == "*")
         {
             // * matches exactly one word
-            return TopicMatch(bindingWords, bi + 1, routeWords, ri + 1);
+            return TopicMatch(bindingWords, bi + 1, routeWords, ri + 1, memo);
         }
 
         // Literal word must match exactly
@@ -433,7 +452,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
             return false;
         }
 
-        return TopicMatch(bindingWords, bi + 1, routeWords, ri + 1);
+        return TopicMatch(bindingWords, bi + 1, routeWords, ri + 1, memo);
     }
 
     /// <summary>
@@ -542,12 +561,17 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
 
                 envelopeId = ++_lastEnvelopeId;
                 delivery.AppendAlreadyLocked(new InMemoryMessage(properties, DefensiveCopy(body), exchange, routingKey, envelopeId, Expiration: expiration));
+                TrackEnvelopeAlreadyLocked(vhost, queue, envelopeId);
                 delivery.WakeAlreadyLocked();
 
                 // Enforce x-max-length drop-head if set
                 if (info is { MaxLength: int maxLen } && maxLen > 0)
                 {
                     dropped = delivery.RemoveOldestMessages(maxLen);
+                    foreach (InMemoryMessage evicted in dropped)
+                    {
+                        ForgetEnvelopeAlreadyLocked(vhost, queue, evicted.EnvelopeId);
+                    }
                 }
             }
         }
@@ -629,6 +653,57 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
             _lastEnvelopeId = Math.Max(_lastEnvelopeId, message.EnvelopeId);
             InMemoryQueue delivery = DeliveryQueueAlreadyLocked(vhost, queue);
             delivery.AppendAlreadyLocked(message);
+            TrackEnvelopeAlreadyLocked(vhost, queue, message.EnvelopeId);
+        }
+    }
+
+    private void TrackEnvelopeAlreadyLocked(string vhost, string queue, ulong envelopeId)
+    {
+        if (!_activeEnvelopes.TryGetValue((vhost, queue), out HashSet<ulong>? envelopes))
+        {
+            envelopes = [];
+            _activeEnvelopes[(vhost, queue)] = envelopes;
+        }
+
+        envelopes.Add(envelopeId);
+    }
+
+    private void ForgetEnvelopeAlreadyLocked(string vhost, string queue, ulong envelopeId)
+    {
+        if (_activeEnvelopes.TryGetValue((vhost, queue), out HashSet<ulong>? envelopes))
+        {
+            envelopes.Remove(envelopeId);
+            if (envelopes.Count == 0)
+            {
+                _activeEnvelopes.Remove((vhost, queue));
+            }
+        }
+    }
+
+    private void ForgetQueueEnvelopesAlreadyLocked(string vhost, string queue) =>
+        _activeEnvelopes.Remove((vhost, queue));
+
+    /// <summary>True when this queue already holds a ready or in-flight/unacked
+    /// message with the given envelope id. Used by the Redis reclaim reader to avoid
+    /// replaying messages that are already present in the in-memory system of record.</summary>
+    internal bool ContainsEnvelope(string vhost, string queue, ulong envelopeId)
+    {
+        lock (_lock)
+        {
+            return _activeEnvelopes.TryGetValue((vhost, queue), out HashSet<ulong>? envelopes)
+                && envelopes.Contains(envelopeId);
+        }
+    }
+
+    /// <summary>Number of consumers currently registered on a queue; zero when the
+    /// queue or its delivery state does not exist.</summary>
+    internal int ConsumerCountOf(string vhost, string queue)
+    {
+        lock (_lock)
+        {
+            return _delivery.TryGetValue((vhost, queue), out InMemoryQueue? delivery)
+                ? delivery.ConsumerCount
+                : 0;
         }
     }
 
@@ -665,22 +740,33 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
     }
 
     /// <summary>Drops the consumer's registration; unknown (queue, tag) pairs are
-    /// silent no-ops, matching the cancel-ok-echo contract.</summary>
+    /// silent no-ops, matching the cancel-ok-echo contract. When the last consumer of
+    /// an auto-delete queue leaves, the queue (and its messages/bindings) is removed
+    /// in the same lock so a racing registration cannot observe a half state.</summary>
     public void UnregisterConsumer(string vhost, string queue, string consumerTag)
     {
         lock (_lock)
         {
-            if (_delivery.TryGetValue((vhost, queue), out InMemoryQueue? delivery))
+            if (!_delivery.TryGetValue((vhost, queue), out InMemoryQueue? delivery))
             {
-                delivery.UnregisterConsumerAlreadyLocked(consumerTag);
+                return;
+            }
 
+            bool removed = delivery.UnregisterConsumerAlreadyLocked(consumerTag);
+            if (!delivery.HasConsumers)
+            {
                 // The idle clock restarts when the last consumer leaves: x-expires
                 // measures "no consumers and no use", not time since the queue was
                 // ever touched.
-                if (!delivery.HasConsumers)
-                {
-                    _lastUsed[(vhost, queue)] = DateTimeOffset.UtcNow;
-                }
+                _lastUsed[(vhost, queue)] = DateTimeOffset.UtcNow;
+            }
+
+            if (removed
+                && !delivery.HasConsumers
+                && _queues.TryGetValue((vhost, queue), out QueueInfo? info)
+                && info.AutoDelete)
+            {
+                DeleteQueueAlreadyLocked(vhost, queue);
             }
         }
     }
@@ -696,6 +782,16 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
         List<QueuedMessageRef> removed = [];
         lock (_lock)
         {
+            if (!_queues.ContainsKey((vhost, queue)))
+            {
+                // The queue was deleted (auto-delete or exclusive reconciliation)
+                // while the message was in flight; settling it must not resurrect
+                // an orphan delivery state for a queue that no longer exists.
+                removed.Add(new QueuedMessageRef(vhost, queue, message.EnvelopeId));
+                ForgetEnvelopeAlreadyLocked(vhost, queue, message.EnvelopeId);
+                return new EngineDelta(enqueued, removed, []);
+            }
+
             if (_queues.TryGetValue((vhost, queue), out QueueInfo? info)
                 && info.DeliveryLimit is int limit
                 && message.DeliveryCount >= limit)
@@ -703,6 +799,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
                 DeadLetterAlreadyLocked(
                     vhost, queue, message, reason: "rejected", metricReason: "delivery_limit",
                     DateTimeOffset.UtcNow, enqueued, removed);
+                ForgetEnvelopeAlreadyLocked(vhost, queue, message.EnvelopeId);
                 return new EngineDelta(enqueued, removed, []);
             }
 
@@ -718,10 +815,15 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
     }
 
     /// <summary>The pump popped the message at claim time, so acknowledging only
-    /// describes the durable removal. No memory mutation.</summary>
+    /// describes the durable removal and forgets the envelope from the active set.</summary>
     public EngineDelta Acknowledge(string vhost, string queue, InMemoryMessage message)
     {
         ArgumentNullException.ThrowIfNull(message);
+        lock (_lock)
+        {
+            ForgetEnvelopeAlreadyLocked(vhost, queue, message.EnvelopeId);
+        }
+
         return RemovedDelta(vhost, queue, message);
     }
 
@@ -745,6 +847,8 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
             {
                 removed.Add(new QueuedMessageRef(vhost, queue, message.EnvelopeId));
             }
+
+            ForgetEnvelopeAlreadyLocked(vhost, queue, message.EnvelopeId);
         }
 
         return new EngineDelta(enqueued, removed, []);
@@ -780,10 +884,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
                     continue; // an active consumer keeps the queue alive
                 }
 
-                _queues.Remove(key);
-                _delivery.Remove(key);
-                _lastUsed.Remove(key);
-                _bindings.RemoveAll(binding => binding.Vhost == key.Vhost && binding.Queue == key.Queue);
+                DeleteQueueAlreadyLocked(key.Vhost, key.Queue);
                 deletedQueues.Add(key);
             }
 
@@ -804,6 +905,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
                     DeadLetterAlreadyLocked(
                         key.Vhost, key.Queue, message, reason: "expired", metricReason: "expired",
                         now, enqueued, removed);
+                    ForgetEnvelopeAlreadyLocked(key.Vhost, key.Queue, message.EnvelopeId);
                 }
             }
         }
@@ -921,6 +1023,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
 
             InMemoryQueue delivery = DeliveryQueueAlreadyLocked(vhost, target);
             delivery.AppendAlreadyLocked(copy);
+            TrackEnvelopeAlreadyLocked(vhost, target, envelopeId);
             delivery.WakeAlreadyLocked();
             enqueued.Add(new QueuedMessage(vhost, target, copy));
             _diagnostics.Count(
@@ -934,6 +1037,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
                 foreach (InMemoryMessage evicted in delivery.RemoveOldestMessages(maxLength))
                 {
                     removed.Add(new QueuedMessageRef(vhost, target, evicted.EnvelopeId));
+                    ForgetEnvelopeAlreadyLocked(vhost, target, evicted.EnvelopeId);
                     // A dead-letter copy that evicts an incumbent is a drop like any
                     // other x-max-length eviction; count it so the queue's drop series
                     // does not silently under-report.
@@ -1131,11 +1235,17 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
     {
         lock (_lock)
         {
-            _queues.Remove((vhost, queue));
-            _delivery.Remove((vhost, queue));
-            _lastUsed.Remove((vhost, queue));
-            _bindings.RemoveAll(binding => binding.Vhost == vhost && binding.Queue == queue);
+            DeleteQueueAlreadyLocked(vhost, queue);
         }
+    }
+
+    private void DeleteQueueAlreadyLocked(string vhost, string queue)
+    {
+        _queues.Remove((vhost, queue));
+        _delivery.Remove((vhost, queue));
+        _lastUsed.Remove((vhost, queue));
+        ForgetQueueEnvelopesAlreadyLocked(vhost, queue);
+        _bindings.RemoveAll(binding => binding.Vhost == vhost && binding.Queue == queue);
     }
 
     /// <summary>The queue's configured idle-expiry duration (x-expires), or null

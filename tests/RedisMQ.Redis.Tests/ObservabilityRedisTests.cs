@@ -21,12 +21,7 @@ public sealed class ObservabilityRedisTests
     [Fact]
     public async Task Mirror_failure_is_counted_logged_once_and_recovery_is_logged()
     {
-        IDatabase? db = TryConnectRedis();
-        if (db is null)
-        {
-            return;
-        }
-
+        IDatabase db = TryConnectRedis();
         var sink = new RedisRecordingLogSink();
         using var diag = new BrokerDiagnostics("redis1", sink);
         using var meter = new RedisMeterCollector();
@@ -57,12 +52,7 @@ public sealed class ObservabilityRedisTests
     [Fact]
     public async Task Saturated_drainer_refuses_the_publish_and_counts_it()
     {
-        IDatabase? db = TryConnectRedis();
-        if (db is null)
-        {
-            return;
-        }
-
+        IDatabase db = TryConnectRedis();
         using var diag = new BrokerDiagnostics("redis2");
         using var meter = new RedisMeterCollector();
         string vhost = $"/obs-sat-{Guid.NewGuid():N}";
@@ -88,12 +78,7 @@ public sealed class ObservabilityRedisTests
     [Fact]
     public async Task Drainer_channel_drop_is_counted_without_flipping_health()
     {
-        IDatabase? db = TryConnectRedis();
-        if (db is null)
-        {
-            return;
-        }
-
+        IDatabase db = TryConnectRedis();
         using var diag = new BrokerDiagnostics("redis3");
         using var meter = new RedisMeterCollector();
         string vhost = $"/obs-drop-{Guid.NewGuid():N}";
@@ -117,12 +102,7 @@ public sealed class ObservabilityRedisTests
     [Fact]
     public async Task Redis_health_reports_connected_and_depth()
     {
-        IDatabase? db = TryConnectRedis();
-        if (db is null)
-        {
-            return;
-        }
-
+        IDatabase db = TryConnectRedis();
         using var diag = new BrokerDiagnostics("redis4");
         string vhost = $"/obs-health-{Guid.NewGuid():N}";
         await using var engine = new RedisStreamRouteEngine(
@@ -139,12 +119,7 @@ public sealed class ObservabilityRedisTests
     [Fact]
     public async Task Replay_counts_restored_messages()
     {
-        IDatabase? db = TryConnectRedis();
-        if (db is null)
-        {
-            return;
-        }
-
+        IDatabase db = TryConnectRedis();
         using var diag = new BrokerDiagnostics("redis5");
         using var meter = new RedisMeterCollector();
         string vhost = $"/obs-replay-{Guid.NewGuid():N}";
@@ -165,12 +140,7 @@ public sealed class ObservabilityRedisTests
     [Fact]
     public async Task Dispose_counts_queued_writes_as_shutdown_drops()
     {
-        IDatabase? db = TryConnectRedis();
-        if (db is null)
-        {
-            return;
-        }
-
+        IDatabase db = TryConnectRedis();
         using var diag = new BrokerDiagnostics("redis6");
         using var meter = new RedisMeterCollector();
         string vhost = $"/obs-shutdown-{Guid.NewGuid():N}";
@@ -210,12 +180,7 @@ public sealed class ObservabilityRedisTests
     [Fact]
     public async Task Drainer_records_batch_size()
     {
-        IDatabase? db = TryConnectRedis();
-        if (db is null)
-        {
-            return;
-        }
-
+        IDatabase db = TryConnectRedis();
         using var diag = new BrokerDiagnostics("redis-batch");
         using var meter = new RedisMeterCollector();
         string vhost = $"/obs-batch-{Guid.NewGuid():N}";
@@ -240,12 +205,7 @@ public sealed class ObservabilityRedisTests
     [Fact]
     public async Task FailFast_refuses_publish_before_memory_when_redis_is_disconnected()
     {
-        IDatabase? db = TryConnectRedis();
-        if (db is null)
-        {
-            return;
-        }
-
+        IDatabase db = TryConnectRedis();
         using var diag = new BrokerDiagnostics("gate1");
         using var meter = new RedisMeterCollector();
         string vhost = $"/gate-{Guid.NewGuid():N}";
@@ -268,12 +228,7 @@ public sealed class ObservabilityRedisTests
     [Fact]
     public async Task BestEffort_lands_the_message_in_memory_when_redis_is_disconnected()
     {
-        IDatabase? db = TryConnectRedis();
-        if (db is null)
-        {
-            return;
-        }
-
+        IDatabase db = TryConnectRedis();
         string vhost = $"/gate-best-{Guid.NewGuid():N}";
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 16,
@@ -309,12 +264,7 @@ public sealed class ObservabilityRedisTests
     [Fact]
     public async Task Transient_mirror_failure_is_retried_until_success()
     {
-        IDatabase? db = TryConnectRedis();
-        if (db is null)
-        {
-            return;
-        }
-
+        IDatabase db = TryConnectRedis();
         using var diag = new BrokerDiagnostics("retry1");
         using var meter = new RedisMeterCollector();
         string vhost = $"/retry-{Guid.NewGuid():N}";
@@ -349,12 +299,7 @@ public sealed class ObservabilityRedisTests
     [Fact]
     public async Task Topology_retries_keep_declarations_in_order()
     {
-        IDatabase? db = TryConnectRedis();
-        if (db is null)
-        {
-            return;
-        }
-
+        IDatabase db = TryConnectRedis();
         string vhost = $"/topology-order-{Guid.NewGuid():N}";
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 16,
@@ -419,12 +364,7 @@ public sealed class ObservabilityRedisTests
     [Fact]
     public async Task Permanent_transient_failure_nacks_after_the_retry_budget()
     {
-        IDatabase? db = TryConnectRedis();
-        if (db is null)
-        {
-            return;
-        }
-
+        IDatabase db = TryConnectRedis();
         using var diag = new BrokerDiagnostics("retry2");
         using var meter = new RedisMeterCollector();
         string vhost = $"/retry-perm-{Guid.NewGuid():N}";
@@ -455,12 +395,7 @@ public sealed class ObservabilityRedisTests
     [Fact]
     public async Task Non_transient_mirror_failure_is_not_retried()
     {
-        IDatabase? db = TryConnectRedis();
-        if (db is null)
-        {
-            return;
-        }
-
+        IDatabase db = TryConnectRedis();
         using var diag = new BrokerDiagnostics("retry3");
         using var meter = new RedisMeterCollector();
         string vhost = $"/retry-perm2-{Guid.NewGuid():N}";
@@ -490,12 +425,7 @@ public sealed class ObservabilityRedisTests
     [Fact]
     public async Task Mirror_state_reports_disconnected_degraded_and_recovered()
     {
-        IDatabase? db = TryConnectRedis();
-        if (db is null)
-        {
-            return;
-        }
-
+        IDatabase db = TryConnectRedis();
         string vhost = $"/health-state-{Guid.NewGuid():N}";
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 16,
@@ -517,23 +447,7 @@ public sealed class ObservabilityRedisTests
         Assert.NotNull(recovered.LastRecoveryUtc);
     }
 
-    private static IDatabase? TryConnectRedis()
-    {
-        try
-        {
-            var connectTask = ConnectionMultiplexer.ConnectAsync("127.0.0.1:6379");
-            if (connectTask.Wait(TimeSpan.FromSeconds(2)))
-            {
-                return connectTask.Result.GetDatabase();
-            }
-        }
-        catch
-        {
-            // Redis unavailable
-        }
-
-        return null;
-    }
+    private static IDatabase TryConnectRedis() => RedisTestConnection.GetDatabase();
 
     private static async Task<List<Dictionary<string, string>>> ReadTopologyAsync(
         IDatabase db, string vhost)

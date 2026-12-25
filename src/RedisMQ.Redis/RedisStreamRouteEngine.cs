@@ -48,20 +48,15 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
     private volatile bool _failureEpisode;
     private IDisposable? _depthGauge;
 
-    // Exclusive queue ownership and auto-delete consumer tracking for connection
-    // teardown reconciliation.
+    // Exclusive queue ownership for connection teardown reconciliation: each
+    // exclusive queue maps to the connection that declared it.
     private readonly Dictionary<(string Vhost, string Queue), string> _exclusiveQueues = [];
-    private readonly Dictionary<(string Vhost, string Queue), HashSet<string>> _autoDeleteQueues = [];
 
     // The envelope-id -> stream-id map the settle path resolves against. Written by
     // the drainer after each XADD, read (and stashed) by MirrorDelta before a batch
     // can overwrite an entry for the same envelope id.
     private readonly Dictionary<(string Vhost, string Queue, ulong EnvelopeId), RedisValue> _streamIds = [];
     private readonly object _streamIdsLock = new();
-
-    // Consumer groups created for queue streams, so reclaimed messages can be read
-    // back via XREADGROUP and idle PEL entries reclaimed with XCLAIM/XAUTOCLAIM.
-    private readonly HashSet<(string Vhost, string Queue)> _consumerGroups = [];
 
     /// <summary>
     /// Creates the engine. <paramref name="redis"/> may be null (e.g. Redis
@@ -113,7 +108,6 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
                 {
                     _resyncSchedulerTask = Task.Run(() => ResyncSchedulerAsync(_stopCts.Token));
                 }
-                _reclaimTask = Task.Run(() => ReclaimSchedulerAsync(_stopCts.Token));
             }
 
             if (replayOnStart && redis is not null)
@@ -136,6 +130,11 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
                     throw;
                 }
             }
+
+            if (redis is not null)
+            {
+                _reclaimTask = Task.Run(() => ReclaimSchedulerAsync(_stopCts.Token));
+            }
         }
         catch
         {
@@ -144,29 +143,26 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
             // the task and the gauge outlive a half-built engine.
             _stopCts.Cancel();
             _depthGauge?.Dispose();
-            if (_drainerTask is not null)
-            {
-                _ = _drainerTask.ContinueWith(
-                    static task => _ = task.Exception,
-                    CancellationToken.None,
-                    TaskContinuationOptions.OnlyOnFaulted
-                        | TaskContinuationOptions.ExecuteSynchronously,
-                    TaskScheduler.Default);
-            }
-
-            if (_resyncSchedulerTask is not null)
-            {
-                _ = _resyncSchedulerTask.ContinueWith(
-                    static task => _ = task.Exception,
-                    CancellationToken.None,
-                    TaskContinuationOptions.OnlyOnFaulted
-                        | TaskContinuationOptions.ExecuteSynchronously,
-                    TaskScheduler.Default);
-            }
-
+            ObserveFaulted(_drainerTask);
+            ObserveFaulted(_resyncSchedulerTask);
+            ObserveFaulted(_reclaimTask);
             _memory.Dispose();
             throw;
         }
+    }
+
+    private static void ObserveFaulted(Task? task)
+    {
+        if (task is null)
+        {
+            return;
+        }
+
+        _ = task.ContinueWith(
+            static completed => _ = completed.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
     }
 
     /// <summary>The probed capabilities of the configured Redis backend; null when
@@ -205,12 +201,16 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
     {
         DateTimeOffset? lastFailure;
         DateTimeOffset? lastDrop;
+        DateTimeOffset? lastReclaim;
+        DateTimeOffset? lastReclaimFailure;
         string? lastError;
         DateTimeOffset? lastRecovery;
         lock (_healthLock)
         {
             lastFailure = _lastMirrorFailureUtc;
             lastDrop = _lastMirrorDropUtc;
+            lastReclaim = _lastReclaimUtc;
+            lastReclaimFailure = _lastReclaimFailureUtc;
             lastError = _lastError;
             lastRecovery = _lastRecoveryUtc;
         }
@@ -236,6 +236,10 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
             LastRecoveryUtc = lastRecovery,
             Profile = profile,
             ProfileExperimental = probeSucceeded ? _capabilities!.Experimental : null,
+            ProbedAtUtc = _capabilities?.ProbedAtUtc,
+            ReclaimFailures = Interlocked.Read(ref _reclaimFailures),
+            LastReclaimUtc = lastReclaim,
+            LastReclaimFailureUtc = lastReclaimFailure,
         };
     }
 
@@ -343,36 +347,13 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
     {
         var prior = _memory.DeclareQueue(queue);
 
+        EnqueueCommand(ToDeclareQueueCommand(queue));
+
         // Create a consumer group for new queues so the reclaim reader can track
-        // their pending entries. Existing queues (replayed on startup) get groups
-        // created by ReplayAsync instead.
+        // their pending entries. Runs on the drainer, never the protocol thread.
         if (prior is null && _redis is not null)
         {
-            CreateConsumerGroup(queue.Vhost, queue.Name);
-        }
-
-        EnqueueCommand(WriteCommand.DeclareQueue(
-            queue.Vhost,
-            queue.Name,
-            queue.Durable,
-            queue.Exclusive,
-            queue.AutoDelete,
-            queue.MaxLength,
-            queue.Expiration is TimeSpan idle
-                ? (int)Math.Clamp(idle.TotalMilliseconds, 0, int.MaxValue)
-                : null,
-            queue.DeadLetterExchange,
-            queue.DeadLetterRoutingKey,
-            queue.DeliveryLimit,
-            queue.Overflow));
-
-        // Track exclusive queue ownership for connection teardown reconciliation.
-        if (queue.Exclusive)
-        {
-            lock (_exclusiveQueues)
-            {
-                _exclusiveQueues[(queue.Vhost, queue.Name)] = queue.Name;
-            }
+            RequestConsumerGroup(queue.Vhost, queue.Name);
         }
 
         return prior;
@@ -483,8 +464,16 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
 
     public void UnregisterConsumer(string vhost, string queue, string consumerTag)
     {
+        bool existed = _memory.GetQueue(vhost, queue) is not null;
         _memory.UnregisterConsumer(vhost, queue, consumerTag);
         EnqueueCommand(WriteCommand.UnregisterConsumer(vhost, queue, consumerTag));
+
+        // InMemoryEngine removes an auto-delete queue when its last consumer leaves;
+        // mirror that deletion so the topology log and stream stay in sync.
+        if (existed && _memory.GetQueue(vhost, queue) is null)
+        {
+            EnqueueCommand(WriteCommand.DeleteQueue(vhost, queue));
+        }
     }
 
     /// <summary>
@@ -614,34 +603,40 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
 
     /// <summary>
     /// Connection teardown reconciliation: deletes exclusive queues owned by this
-    /// connection and auto-delete queues whose last consumer has disconnected.
+    /// connection. Auto-delete queues are removed by <see cref="InMemoryEngine"/>
+    /// when their last consumer unregisters and mirrored from
+    /// <see cref="UnregisterConsumer"/>.
     /// </summary>
     public void ReconcileConnection(string connectionId)
     {
+        List<(string Vhost, string Queue)> queuesToDelete = [];
         lock (_exclusiveQueues)
         {
-            var queuesToDelete = _exclusiveQueues.Keys.ToList();
-            foreach (var (vhost, queue) in queuesToDelete)
+            foreach (KeyValuePair<(string Vhost, string Queue), string> entry in _exclusiveQueues)
             {
-                _memory.DeleteQueue(vhost, queue);
-                _exclusiveQueues.Remove((vhost, queue));
-                EnqueueCommand(WriteCommand.DeleteQueue(vhost, queue));
+                if (!string.Equals(entry.Value, connectionId, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                queuesToDelete.Add(entry.Key);
+            }
+
+            foreach ((string Vhost, string Queue) key in queuesToDelete)
+            {
+                _exclusiveQueues.Remove(key);
             }
         }
 
-        lock (_autoDeleteQueues)
+        foreach ((string vhost, string queue) in queuesToDelete)
         {
-            var queuesToDelete = _autoDeleteQueues
-                .Where(kv => kv.Value.Remove(connectionId) && kv.Value.Count == 0)
-                .Select(kv => kv.Key)
-                .ToList();
-
-            foreach (var (vhost, queue) in queuesToDelete)
+            if (_memory.GetQueue(vhost, queue) is null)
             {
-                _memory.DeleteQueue(vhost, queue);
-                _autoDeleteQueues.Remove((vhost, queue));
-                EnqueueCommand(WriteCommand.DeleteQueue(vhost, queue));
+                continue;
             }
+
+            _memory.DeleteQueue(vhost, queue);
+            EnqueueCommand(WriteCommand.DeleteQueue(vhost, queue));
         }
     }
 
@@ -763,6 +758,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
             or WriteCommandKind.Remove
             or WriteCommandKind.XClaim
             or WriteCommandKind.DeleteQueue
+            or WriteCommandKind.EnsureConsumerGroup
             or WriteCommandKind.ResyncTopology
             or WriteCommandKind.DeclareExchange
             or WriteCommandKind.DeclareQueue
@@ -933,7 +929,9 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
         }
 
         ArgumentNullException.ThrowIfNull(_redis);
-        var fields = command.Kind == WriteCommandKind.Delta ? [] : command.ToStreamFields();
+        var fields = command.Kind is WriteCommandKind.Delta or WriteCommandKind.EnsureConsumerGroup
+            ? []
+            : command.ToStreamFields();
 
         switch (command.Kind)
         {
@@ -966,6 +964,14 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
                 ForgetQueue(command.Vhost ?? string.Empty, command.Queue ?? string.Empty);
                 break;
 
+            case WriteCommandKind.EnsureConsumerGroup:
+                await EnsureConsumerGroupAsync(command.Vhost ?? string.Empty, command.Queue ?? string.Empty);
+                break;
+
+            case WriteCommandKind.XClaim:
+                await XClaimStreamIdsAsync(command);
+                break;
+
             case WriteCommandKind.RegisterConsumer or WriteCommandKind.UnregisterConsumer:
                 // Consumer registration is in-memory state; mirrored to the
                 // topology log for durability.
@@ -979,6 +985,10 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
                 }
 
                 break;
+
+            default:
+                throw new InvalidOperationException(
+                    $"No Redis write handler for command kind {command.Kind}");
         }
     }
 
@@ -1014,20 +1024,37 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
             await _redis.StreamDeleteAsync(RedisKeys.QueueKey(vhost, queue), [.. streamIds]);
 
             // Acknowledge the messages in the consumer group so they are removed
-            // from the PEL. Best-effort: if the group doesn't exist or the entry
-            // was already claimed, XACK is a no-op.
-            string groupName = "redismq";
-            foreach (RedisValue streamId in streamIds)
-            {
-                try
-                {
-                    await _redis.ExecuteAsync("XACK", RedisKeys.QueueKey(vhost, queue), groupName, streamId);
-                }
-                catch (RedisServerException)
-                {
-                    // Ignore XACK failures: memory is the system of record.
-                }
-            }
+            // from the PEL. Best-effort: if the group doesn't exist or the entries
+            // were already claimed, XACK is a no-op.
+            await AcknowledgeStreamIdsAsync(vhost, queue, [.. streamIds]);
+        }
+    }
+
+    /// <summary>XACKs stream ids in the queue's consumer group in one command.
+    /// Best-effort: failures are ignored because memory is the system of record.</summary>
+    private async Task AcknowledgeStreamIdsAsync(string vhost, string queue, RedisValue[] streamIds)
+    {
+        if (_redis is null || streamIds.Length == 0)
+        {
+            return;
+        }
+
+        string groupName = ConsumerGroupName(vhost, queue);
+        object[] args = new object[2 + streamIds.Length];
+        args[0] = RedisKeys.QueueKey(vhost, queue);
+        args[1] = groupName;
+        for (int i = 0; i < streamIds.Length; i++)
+        {
+            args[2 + i] = streamIds[i];
+        }
+
+        try
+        {
+            await _redis.ExecuteAsync("XACK", args);
+        }
+        catch (RedisServerException)
+        {
+            // Ignore XACK failures: memory is the system of record.
         }
     }
 
@@ -1048,18 +1075,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
 
         // Acknowledge the old stream IDs in the consumer group so they are removed
         // from the PEL (the message is being re-delivered with a new stream ID).
-        string groupName = "redismq";
-        foreach (RedisValue streamId in values)
-        {
-            try
-            {
-                await _redis.ExecuteAsync("XACK", RedisKeys.QueueKey(vhost, queue), groupName, streamId);
-            }
-            catch (RedisServerException)
-            {
-                // Ignore XACK failures: memory is the system of record.
-            }
-        }
+        await AcknowledgeStreamIdsAsync(vhost, queue, values);
 
         lock (_streamIdsLock)
         {
@@ -1125,12 +1141,13 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
 
         // Create consumer groups for all replayed queues so the reclaim reader can
         // track their pending entries. Groups start at $ so only new messages after
-        // group creation are tracked; replayed entries are already in memory.
+        // group creation are tracked; replayed entries are already in memory. Issued
+        // through the drainer so no Redis I/O runs on the constructing thread.
         foreach (string vhost in VhostsSnapshot())
         {
             foreach (string queueName in _memory.QueueNamesOfVhost(vhost))
             {
-                CreateConsumerGroup(vhost, queueName);
+                RequestConsumerGroup(vhost, queueName);
             }
         }
     }
@@ -1319,6 +1336,18 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
             catch
             {
                 // Scheduler may fault on shutdown; ignore.
+            }
+        }
+
+        if (_reclaimTask is not null)
+        {
+            try
+            {
+                await _reclaimTask;
+            }
+            catch
+            {
+                // Reclaim may fault on shutdown; ignore.
             }
         }
 

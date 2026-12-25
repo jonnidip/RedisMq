@@ -69,12 +69,15 @@ Expected results:
 
 | Suite | Total | Failed | Warnings |
 |-------|-------|--------|----------|
-| `RedisMQ.Broker.Tests` | 460 | 0 | 0 |
+| `RedisMQ.Broker.Tests` | 461 | 0 | 0 |
 | `RedisMQ.Conformance` | 22 | 0 | 0 |
-| `RedisMQ.Redis.Tests` | 126 | 0 | 0 |
+| `RedisMQ.Redis.Tests` | 137 | 0 | 0 |
 | `RedisMQ.Hosting.Tests` | 16 | 0 | 0 |
 | `RedisMQ.Management.Tests` | 39 | 0 | 0 |
 | `dotnet build RedisMQ.sln` | — | 0 | 0 |
+
+Without a local Redis at `127.0.0.1:6379`, `RedisMQ.Redis.Tests` reports the 49
+live-Redis tests as skipped (88 pass); CI requires all 137 to pass with zero skips.
 
 ### Run in Docker
 
@@ -260,8 +263,16 @@ var server = new AmqpBrokerServer(options, engine, BrokerListeners.Create(option
 ```
 
 The policy also bounds transient retries (`RetryCount`, `RetryDelay`) and controls
-automatic topology recovery (`ResyncTopologyOnReconnect`, `ResyncInterval`). The
-hosting package binds the same settings from `RedisMQ:Redis:*`; see
+automatic topology recovery (`ResyncTopologyOnReconnect`, `ResyncInterval`). A
+separate background reclaim sweep (`ReclaimInterval`, default 30 s, clamped
+10 s–1 h) creates a per-queue consumer group (`redismq:<vhost>:<queue>`) and drains
+idle pending entries
+through `XREADGROUP` plus `XAUTOCLAIM` (or `XCLAIM` when the probe did not confirm
+`XAUTOCLAIM`). Reclaimed entries are replayed only when their envelope id is missing
+from memory's ready or in-flight state, so a sweep never duplicates live work.
+Exclusive queues are removed when their owning connection tears down, and an
+auto-delete queue is removed when its last consumer cancels; both deletions are
+mirrored. The hosting package binds the same settings from `RedisMQ:Redis:*`; see
 [PACKAGING.md](docs/PACKAGING.md#redis).
 
 **Use a fresh Redis store.** There is no M1–M3 migration path: the current stream
@@ -412,10 +423,12 @@ cannot honour the durability promise; a connected but degraded or resyncing mirr
 stays ready because new publishes can still be mirrored.
 
 Redis recovery emits `redismq.redis.publish.refused` (`reason=redis_unavailable`),
-`redismq.redis.mirror.retries` (`kind`) and `redismq.redis.topology.resyncs`
-(`outcome=success|failure`), plus `RedisTopologyResynced` /
-`RedisTopologyResyncFailed` log events. Startup emits `RedisProfileDetected` and,
-under `DurabilityPolicy=Warn`, `RedisDurabilityWarning`.
+`redismq.redis.mirror.retries` (`kind`), `redismq.redis.topology.resyncs`
+(`outcome=success|failure`), `redismq.redis.reclaim.entries` (`outcome=replayed|duplicate`)
+and `redismq.redis.reclaim.failures` (`vhost`, `queue`), plus
+`RedisTopologyResynced`, `RedisTopologyResyncFailed` and `RedisReclaimFailed` log
+events. Startup emits `RedisProfileDetected` and, under `DurabilityPolicy=Warn`,
+`RedisDurabilityWarning`.
 
 The host owns `/metrics`, OTLP and log-shipping endpoints: subscribe a `MeterListener`
 or OpenTelemetry exporter to `RedisMQ.Broker`, attach an `IBrokerLogSink`, and map
@@ -1020,8 +1033,12 @@ Documented and pinned by tests rather than hidden:
   revoking a permission governs the next login, not traffic already in flight.
 - **Vhost removal never cascades.** It is refused while queues, bindings or custom
   exchanges remain; there is no `if-empty` bypass or forced delete.
-- **Durable/auto-delete flags** are stored and replayed but the engine does not fsync
-  queue metadata; Redis persistence settings govern survival.
+- **Durable/auto-delete/exclusive flags** are stored and replayed. Auto-delete queues
+  are removed when their last consumer cancels and exclusive queues when their owning
+  connection drops; neither is fsynced, and Redis persistence settings govern survival
+  of the stream data. Reclaim sweeps recover entries whose envelope id is absent from
+  memory; the in-memory ready/in-flight check is per process, so a second live engine
+  sharing the same Redis streams must not consume the same queue.
 
 ---
 
@@ -1073,6 +1090,7 @@ coverage.
 `.github/workflows/ci.yml` runs on `ubuntu-latest` with the .NET 10.0.x SDK: the
 `dotnet test` job, then a four-client conformance matrix (Pika, amqplib, RabbitMQ Java
 client, amqp091-go), then the pack/container job. Both `test` and `perf` run against a
-`redis:7` service, so Redis-dependent tests no longer skip in CI; the `perf` job runs the
-envelope gate and uploads `artifacts/perf.json`. See
+`redis:7` service, so Redis-dependent tests do not skip in CI; the test job also
+reruns `RedisMQ.Redis.Tests` and fails if any test reports skipped, and the `perf` job
+runs the envelope gate and uploads `artifacts/perf.json`. See
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for local setup and reset commands.

@@ -339,23 +339,7 @@ public sealed class WriteCommandTests
 
 public sealed class RedisStreamRouteEngineTests
 {
-    private static IDatabase? TryConnectRedis()
-    {
-        try
-        {
-            var connectTask = ConnectionMultiplexer.ConnectAsync("127.0.0.1:6379");
-            if (connectTask.Wait(TimeSpan.FromSeconds(2)))
-            {
-                return connectTask.Result.GetDatabase();
-            }
-        }
-        catch
-        {
-            // Redis unavailable
-        }
-
-        return null;
-    }
+    private static IDatabase TryConnectRedis() => RedisTestConnection.GetDatabase();
 
     [Fact]
     public async Task Reads_delegate_to_in_memory_engine_without_redis()
@@ -420,11 +404,6 @@ public sealed class RedisStreamRouteEngineTests
     public async Task Can_connect_and_declare_when_redis_available()
     {
         var db = TryConnectRedis();
-        if (db is null)
-        {
-            return; // Redis unavailable: skip gracefully
-        }
-
         await using var engine = new RedisStreamRouteEngine(db, ["/"], replayOnStart: false, drainerCapacity: 1024, enforceEvictionGate: false);
         engine.DeclareExchange(new ExchangeInfo("/", "fex", "direct"));
         Assert.Equal("direct", engine.GetExchange("/", "fex")!.Type);
@@ -434,11 +413,6 @@ public sealed class RedisStreamRouteEngineTests
     public async Task Eviction_gate_refuses_unsafe_policy()
     {
         var db = TryConnectRedis();
-        if (db is null)
-        {
-            return; // Redis unavailable: skip gracefully
-        }
-
         // Set an eviction policy that would discard durable data.
         await db.ExecuteAsync("CONFIG", "SET", "maxmemory-policy", "allkeys-lru");
 
@@ -466,11 +440,6 @@ public sealed class RedisStreamRouteEngineTests
     public async Task Replay_restores_topology_and_ready_queues_after_restart()
     {
         var db = TryConnectRedis();
-        if (db is null)
-        {
-            return; // Redis unavailable: skip gracefully
-        }
-
         // Use a unique vhost so previous test runs don't leave stale stream data.
         string vhost = $"/replay-test-{Guid.NewGuid():N}";
 
@@ -504,11 +473,6 @@ public sealed class RedisStreamRouteEngineTests
     public async Task Replay_restores_headers_binding_arguments_and_max_length()
     {
         var db = TryConnectRedis();
-        if (db is null)
-        {
-            return; // Redis unavailable: skip gracefully
-        }
-
         string vhost = $"/replay-m3-{Guid.NewGuid():N}";
 
         await using var engine1 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 1024, enforceEvictionGate: false);
@@ -538,11 +502,6 @@ public sealed class RedisStreamRouteEngineTests
     public async Task Replay_restores_queue_arguments()
     {
         var db = TryConnectRedis();
-        if (db is null)
-        {
-            return; // Redis unavailable: skip gracefully
-        }
-
         string vhost = $"/replay-args-{Guid.NewGuid():N}";
 
         await using (var engine1 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 1024, enforceEvictionGate: false))
@@ -575,11 +534,6 @@ public sealed class RedisStreamRouteEngineTests
     public async Task Replay_restores_exchange_flags()
     {
         var db = TryConnectRedis();
-        if (db is null)
-        {
-            return; // Redis unavailable: skip gracefully
-        }
-
         string vhost = $"/replay-ex-flags-{Guid.NewGuid():N}";
 
         await using (var engine1 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 1024, enforceEvictionGate: false))
@@ -601,11 +555,6 @@ public sealed class RedisStreamRouteEngineTests
     public async Task Replay_restores_queue_flags()
     {
         var db = TryConnectRedis();
-        if (db is null)
-        {
-            return; // Redis unavailable: skip gracefully
-        }
-
         string vhost = $"/replay-q-flags-{Guid.NewGuid():N}";
 
         await using (var engine1 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 1024, enforceEvictionGate: false))
@@ -627,11 +576,6 @@ public sealed class RedisStreamRouteEngineTests
     public async Task Dead_letter_copy_is_mirrored_with_x_death()
     {
         var db = TryConnectRedis();
-        if (db is null)
-        {
-            return; // Redis unavailable: skip gracefully
-        }
-
         string vhost = $"/m4-dlx-{Guid.NewGuid():N}";
         string targetKey = RedisKeys.QueueKey(vhost, "target");
 
@@ -675,11 +619,6 @@ public sealed class RedisStreamRouteEngineTests
     public async Task Dead_letter_copy_resets_expiry_in_redis()
     {
         var db = TryConnectRedis();
-        if (db is null)
-        {
-            return; // Redis unavailable: skip gracefully
-        }
-
         string vhost = $"/m4-dlx-expiry-{Guid.NewGuid():N}";
         string targetKey = RedisKeys.QueueKey(vhost, "target");
 
@@ -716,11 +655,6 @@ public sealed class RedisStreamRouteEngineTests
     public async Task Replay_restores_expiry_delivery_count_and_redelivered()
     {
         var db = TryConnectRedis();
-        if (db is null)
-        {
-            return; // Redis unavailable: skip gracefully
-        }
-
         string vhost = $"/replay-m4-{Guid.NewGuid():N}";
         string queue = "q";
 
@@ -773,12 +707,7 @@ public sealed class RedisStreamRouteEngineTests
     [Fact]
     public async Task Ack_removes_the_stream_entry_and_replay_does_not_resurrect_it()
     {
-        IDatabase? db = TryConnectRedis();
-        if (db is null)
-        {
-            return; // Redis unavailable: skip gracefully
-        }
-
+        IDatabase db = TryConnectRedis();
         string vhost = $"/m4-ack-{Guid.NewGuid():N}";
         string queueKey = RedisKeys.QueueKey(vhost, "q");
 
@@ -800,12 +729,7 @@ public sealed class RedisStreamRouteEngineTests
     [Fact]
     public async Task Reject_without_requeue_removes_the_stream_entry()
     {
-        IDatabase? db = TryConnectRedis();
-        if (db is null)
-        {
-            return; // Redis unavailable: skip gracefully
-        }
-
+        IDatabase db = TryConnectRedis();
         string vhost = $"/m4-reject-{Guid.NewGuid():N}";
         string queueKey = RedisKeys.QueueKey(vhost, "q");
 
@@ -823,12 +747,7 @@ public sealed class RedisStreamRouteEngineTests
     [Fact]
     public async Task Requeue_replaces_the_entry()
     {
-        IDatabase? db = TryConnectRedis();
-        if (db is null)
-        {
-            return; // Redis unavailable: skip gracefully
-        }
-
+        IDatabase db = TryConnectRedis();
         string vhost = $"/m4-requeue-{Guid.NewGuid():N}";
         string queueKey = RedisKeys.QueueKey(vhost, "q");
 
@@ -861,12 +780,7 @@ public sealed class RedisStreamRouteEngineTests
     [Fact]
     public async Task Max_length_drops_are_xdel_ed()
     {
-        IDatabase? db = TryConnectRedis();
-        if (db is null)
-        {
-            return; // Redis unavailable: skip gracefully
-        }
-
+        IDatabase db = TryConnectRedis();
         string vhost = $"/m4-maxlen-{Guid.NewGuid():N}";
         string queueKey = RedisKeys.QueueKey(vhost, "q");
 
@@ -888,12 +802,7 @@ public sealed class RedisStreamRouteEngineTests
     [Fact]
     public async Task Reject_publish_does_not_mirror_the_rejected_copy()
     {
-        IDatabase? db = TryConnectRedis();
-        if (db is null)
-        {
-            return; // Redis unavailable: skip gracefully
-        }
-
+        IDatabase db = TryConnectRedis();
         string vhost = $"/overflow-reject-{Guid.NewGuid():N}";
         string queueKey = RedisKeys.QueueKey(vhost, "q");
 
@@ -917,12 +826,7 @@ public sealed class RedisStreamRouteEngineTests
     [Fact]
     public async Task DeleteQueue_removes_the_stream_and_replays_as_deleted()
     {
-        IDatabase? db = TryConnectRedis();
-        if (db is null)
-        {
-            return; // Redis unavailable: skip gracefully
-        }
-
+        IDatabase db = TryConnectRedis();
         string vhost = $"/m4-delete-{Guid.NewGuid():N}";
         string queueKey = RedisKeys.QueueKey(vhost, "q");
 
@@ -950,12 +854,7 @@ public sealed class RedisStreamRouteEngineTests
     [Fact]
     public async Task Redis_reap_mirrors_queue_deletes()
     {
-        IDatabase? db = TryConnectRedis();
-        if (db is null)
-        {
-            return; // Redis unavailable: skip gracefully
-        }
-
+        IDatabase db = TryConnectRedis();
         string vhost = $"/m4-reap-{Guid.NewGuid():N}";
         string queueKey = RedisKeys.QueueKey(vhost, "q");
 
@@ -989,12 +888,7 @@ public sealed class RedisStreamRouteEngineTests
     [Fact]
     public async Task Unbind_tombstone_survives_replay()
     {
-        IDatabase? db = TryConnectRedis();
-        if (db is null)
-        {
-            return; // Redis unavailable: skip gracefully
-        }
-
+        IDatabase db = TryConnectRedis();
         string vhost = $"/m4-unbind-{Guid.NewGuid():N}";
 
         await using var engine = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 16, enforceEvictionGate: false);
@@ -1019,12 +913,7 @@ public sealed class RedisStreamRouteEngineTests
     [Fact]
     public async Task Crash_window_duplicate_is_collapsed_and_stale_entry_xdel_ed()
     {
-        IDatabase? db = TryConnectRedis();
-        if (db is null)
-        {
-            return; // Redis unavailable: skip gracefully
-        }
-
+        IDatabase db = TryConnectRedis();
         string vhost = $"/m4-dedupe-{Guid.NewGuid():N}";
         string queueKey = RedisKeys.QueueKey(vhost, "q");
 
@@ -1111,11 +1000,6 @@ public sealed class RedisStreamRouteEngineTests
     public async Task Drainer_exhaustion_returns_false_without_enqueuing()
     {
         var db = TryConnectRedis();
-        if (db is null)
-        {
-            return; // Redis unavailable: skip gracefully
-        }
-
         string vhost = $"/slots-{Guid.NewGuid():N}";
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 1, enforceEvictionGate: false);
@@ -1141,11 +1025,6 @@ public sealed class RedisStreamRouteEngineTests
     public async Task Receipt_completes_only_after_xadd()
     {
         var db = TryConnectRedis();
-        if (db is null)
-        {
-            return; // Redis unavailable: skip gracefully
-        }
-
         string vhost = $"/receipt-{Guid.NewGuid():N}";
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 8, enforceEvictionGate: false);
@@ -1278,20 +1157,16 @@ public sealed class RedisStreamRouteEngineTests
     public async Task ReconcileConnection_deletes_exclusive_queue_on_connection_drop()
     {
         var db = TryConnectRedis();
-        if (db is null)
-        {
-            return; // Redis unavailable: skip gracefully
-        }
-
         string vhost = $"/excl-test-{Guid.NewGuid():N}";
 
         // Two engines over the same Redis to simulate two connections sharing Redis.
         await using var engine1 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 1024, enforceEvictionGate: false);
         await using var engine2 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 1024, enforceEvictionGate: false);
 
-        // Engine A declares an exclusive queue.
+        // Engine A declares an exclusive queue and records its connection as owner.
         engine1.DeclareQueue(new QueueInfo(vhost, "excl-q", Exclusive: true));
         Assert.NotNull(engine1.GetQueue(vhost, "excl-q"));
+        engine1.RegisterExclusiveQueueOwner(vhost, "excl-q", "conn-A");
 
         // Engine A registers an exclusive consumer (simulating ownership).
         var consumer = new TestConsumer("consumer-A");
@@ -1300,51 +1175,64 @@ public sealed class RedisStreamRouteEngineTests
 
         // Engine A drops its connection → ReconcileConnection deletes the exclusive queue.
         engine1.ReconcileConnection("conn-A");
+        Assert.Null(engine1.GetQueue(vhost, "excl-q"));
 
-        // Engine B should no longer see the queue.
+        // Engine B never declared the queue in its own memory.
         Assert.Null(engine2.GetQueue(vhost, "excl-q"));
     }
 
     [Fact]
     public async Task Drainer_issues_more_than_one_write_before_completion()
     {
-        IDatabase? db = TryConnectRedis();
-        if (db is null)
-        {
-            return;
-        }
-
+        IDatabase db = TryConnectRedis();
         string vhost = $"/batch-{Guid.NewGuid():N}";
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 64,
             enforceEvictionGate: false, drainerBatchSize: 16);
 
-        var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        int issued = 0;
-        engine.WriteOverrideForTest = async _ =>
+        var firstWriteStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirstWrite = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseEnqueueWrites = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int firstWrite = 0;
+        int enqueueWrites = 0;
+        engine.WriteOverrideForTest = async command =>
         {
-            Interlocked.Increment(ref issued);
-            await gate.Task;
+            if (Interlocked.Exchange(ref firstWrite, 1) == 0)
+            {
+                firstWriteStarted.TrySetResult(true);
+                await releaseFirstWrite.Task;
+            }
+            else if (command.Kind == WriteCommandKind.Enqueue)
+            {
+                Interlocked.Increment(ref enqueueWrites);
+                await releaseEnqueueWrites.Task;
+            }
         };
-
-        for (int i = 0; i < 64; i++)
-        {
-            engine.Enqueue(vhost, "q", new ContentProperties(), [(byte)i], "", "q");
-        }
 
         int observed = 0;
         try
         {
+            engine.DeclareQueue(new QueueInfo(vhost, "q"));
+            await firstWriteStarted.Task.WaitAsync(
+                TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+            for (int i = 0; i < 64; i++)
+            {
+                engine.Enqueue(vhost, "q", new ContentProperties(), [(byte)i], "", "q");
+            }
+
+            releaseFirstWrite.TrySetResult(true);
             await WaitUntilAsync(
-                () => Task.FromResult(Volatile.Read(ref issued) > 1),
+                () => Task.FromResult(Volatile.Read(ref enqueueWrites) > 1),
                 "the drainer to issue more than one write");
-            observed = Volatile.Read(ref issued);
+            observed = Volatile.Read(ref enqueueWrites);
         }
         finally
         {
-            // Open the gate even when the wait times out, so disposal can drain the
-            // blocked write instead of hanging the test.
-            gate.TrySetResult(true);
+            // Release every held write even when a wait fails, so disposal can drain
+            // the channel instead of hanging the test.
+            releaseFirstWrite.TrySetResult(true);
+            releaseEnqueueWrites.TrySetResult(true);
         }
 
         Assert.InRange(observed, 2, 16);
@@ -1353,12 +1241,7 @@ public sealed class RedisStreamRouteEngineTests
     [Fact]
     public async Task Pipelined_batch_preserves_per_queue_stream_order()
     {
-        IDatabase? db = TryConnectRedis();
-        if (db is null)
-        {
-            return;
-        }
-
+        IDatabase db = TryConnectRedis();
         string vhost = $"/order-{Guid.NewGuid():N}";
         string queueKey = RedisKeys.QueueKey(vhost, "q");
         await using var engine = new RedisStreamRouteEngine(
@@ -1387,12 +1270,7 @@ public sealed class RedisStreamRouteEngineTests
     [Fact]
     public async Task Pipelined_batch_failure_does_not_fail_neighbours()
     {
-        IDatabase? db = TryConnectRedis();
-        if (db is null)
-        {
-            return;
-        }
-
+        IDatabase db = TryConnectRedis();
         string vhost = $"/partial-{Guid.NewGuid():N}";
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 64,
@@ -1415,12 +1293,7 @@ public sealed class RedisStreamRouteEngineTests
     [Fact]
     public async Task Max_length_eviction_under_pipelined_burst_is_mirrored()
     {
-        IDatabase? db = TryConnectRedis();
-        if (db is null)
-        {
-            return;
-        }
-
+        IDatabase db = TryConnectRedis();
         string vhost = $"/maxlen-batch-{Guid.NewGuid():N}";
         string queueKey = RedisKeys.QueueKey(vhost, "q");
         await using var engine = new RedisStreamRouteEngine(
@@ -1449,12 +1322,7 @@ public sealed class RedisStreamRouteEngineTests
     [Fact]
     public async Task Shutdown_completes_issued_batch_and_abandons_the_rest()
     {
-        IDatabase? db = TryConnectRedis();
-        if (db is null)
-        {
-            return;
-        }
-
+        IDatabase db = TryConnectRedis();
         string vhost = $"/shutdown-{Guid.NewGuid():N}";
         var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         int issued = 0;
@@ -1506,11 +1374,6 @@ public sealed class RedisStreamRouteEngineTests
     public async Task Runtime_vhost_add_predeclares_defaults_and_mirrors_them()
     {
         var db = TryConnectRedis();
-        if (db is null)
-        {
-            return; // Redis unavailable: skip gracefully
-        }
-
         string vhost = $"/add-vhost-{Guid.NewGuid():N}";
 
         await using var engine = new RedisStreamRouteEngine(
@@ -1529,11 +1392,6 @@ public sealed class RedisStreamRouteEngineTests
     public async Task Runtime_vhost_remove_is_empty_only()
     {
         var db = TryConnectRedis();
-        if (db is null)
-        {
-            return; // Redis unavailable: skip gracefully
-        }
-
         string occupied = $"/remove-occupied-{Guid.NewGuid():N}";
         string empty = $"/remove-empty-{Guid.NewGuid():N}";
 
@@ -1727,18 +1585,469 @@ public sealed class ReclaimTests
             enforceEvictionGate: false,
             diagnostics: diag);
 
-        // Declare two queues: each should get a consumer group
+        // Declare two queues: each should get a consumer group. Group creation is
+        // queued to the drainer, so poll briefly until both XGROUP calls arrive.
         engine.DeclareQueue(new QueueInfo(vhost, "q1"));
         engine.DeclareQueue(new QueueInfo(vhost, "q2"));
 
-        // Each group starts at $ (new messages only), with MKSTREAM
+        // Each group starts at $ (new messages only), with MKSTREAM.
         string stream1 = RedisKeys.QueueKey(vhost, "q1");
         string stream2 = RedisKeys.QueueKey(vhost, "q2");
-        string expected1 = $"{stream1} redismq $ MKSTREAM";
-        string expected2 = $"{stream2} redismq $ MKSTREAM";
+        string expected1 = $"{stream1} redismq:{vhost}:q1 $ MKSTREAM";
+        string expected2 = $"{stream2} redismq:{vhost}:q2 $ MKSTREAM";
 
+        await WaitUntilAsync(
+            () => Task.FromResult(
+                createdGroups.Contains(expected1) && createdGroups.Contains(expected2)),
+            "consumer groups to be created for both queues");
         Assert.Contains(expected1, createdGroups);
         Assert.Contains(expected2, createdGroups);
+    }
+
+    private static async Task WaitUntilAsync(Func<Task<bool>> condition, string what)
+    {
+        DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            if (await condition())
+            {
+                return;
+            }
+
+            await Task.Delay(10, TestContext.Current.CancellationToken);
+        }
+
+        Assert.Fail($"Timed out waiting for {what}");
+    }
+
+    [Fact]
+    public async Task Reclaim_xautoclaim_replays_missing_entry_and_skips_in_flight_duplicate()
+    {
+        const string vhost = "/";
+        string queue = "q-reclaim";
+        string streamKey = RedisKeys.QueueKey(vhost, queue);
+        var record = new EnvelopeRecord(
+            EnvelopeId: 77,
+            Exchange: "fex",
+            RoutingKey: "rk",
+            Body: [9, 8],
+            Properties: new ContentProperties(),
+            ExpiresAt: null,
+            DeliveryCount: 2,
+            Redelivered: true);
+        RedisResult entry = StreamEntry("10-0", record);
+        RedisResult claimedReply = RedisResult.Create(new RedisResult[]
+        {
+            Text("0-0"),
+            RedisResult.Create(new RedisResult[] { entry }),
+        });
+
+        string? seenGroup = null;
+        string? seenConsumer = null;
+        var db = ScriptedRedis.Create((command, args) =>
+        {
+            switch (command.ToUpperInvariant())
+            {
+                case "PING": return Text("PONG");
+                case "INFO": return InfoReply(args, version: "7.4.12");
+                case "CLUSTER": return Text("cluster_enabled:0\r\ncluster_state:ok\r\n");
+                case "CONFIG": return ConfigReply(args);
+                case "COMMAND": return CommandPresent();
+                case "XGROUP": return Text("OK");
+                case "XAUTOCLAIM":
+                    seenGroup = args.Length > 1 ? args[1]?.ToString() : null;
+                    seenConsumer = args.Length > 2 ? args[2]?.ToString() : null;
+                    return claimedReply;
+                default: return null;
+            }
+        });
+        var diag = new BrokerDiagnostics("reclaim-xautoclaim");
+        await using var engine = new RedisStreamRouteEngine(
+            db,
+            [vhost],
+            replayOnStart: false,
+            enforceEvictionGate: false,
+            diagnostics: diag,
+            mirrorPolicy: new RedisMirrorPolicy { ReclaimInterval = TimeSpan.FromSeconds(10) });
+        engine.DeclareQueue(new QueueInfo(vhost, queue));
+
+        await engine.ReclaimOnceForTestAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal($"redismq:{vhost}:{queue}", seenGroup);
+        Assert.StartsWith("redismq-consumer-", seenConsumer);
+        Assert.NotEqual("redismq-consumer-1", seenConsumer);
+        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet(vhost, queue, out InMemoryMessage? first, out _));
+        Assert.NotNull(first);
+        Assert.Equal(77UL, first!.EnvelopeId);
+        Assert.Equal([9, 8], first.Body);
+        Assert.True(first.Redelivered);
+
+        // The message is now in flight (not in the ready buffer) and still part of
+        // the in-memory system of record: the next sweep must not duplicate it.
+        await engine.ReclaimOnceForTestAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(GetClaimOutcome.Empty, engine.TryClaimForGet(vhost, queue, out _, out _));
+        EngineHealth health = engine.GetEngineHealth();
+        Assert.Equal(0, health.ReclaimFailures);
+        Assert.NotNull(health.LastReclaimUtc);
+    }
+
+    [Fact]
+    public async Task Reclaim_xclaim_fallback_claims_idle_pending_entry()
+    {
+        const string vhost = "/";
+        string queue = "q-fallback";
+        string streamKey = RedisKeys.QueueKey(vhost, queue);
+        var record = new EnvelopeRecord(
+            EnvelopeId: 88,
+            Exchange: "fex",
+            RoutingKey: "rk",
+            Body: [5, 6],
+            Properties: new ContentProperties(),
+            ExpiresAt: null,
+            DeliveryCount: 0,
+            Redelivered: false);
+        RedisResult pendingEntry = RedisResult.Create(new RedisResult[]
+        {
+            Text("123-0"), Text("dead-consumer"), Text("60000"), Text("1"),
+        });
+        RedisResult pendingReply = RedisResult.Create(new RedisResult[] { pendingEntry });
+        RedisResult claimedReply = RedisResult.Create(new RedisResult[]
+        {
+            StreamEntry("123-0", record),
+        });
+
+        List<string> xclaimArgs = [];
+        var db = ScriptedRedis.Create((command, args) =>
+        {
+            switch (command.ToUpperInvariant())
+            {
+                case "PING": return Text("PONG");
+                case "INFO": return InfoReply(args, version: "6.0.20");
+                case "CLUSTER": return Text("cluster_enabled:0\r\ncluster_state:ok\r\n");
+                case "CONFIG": return ConfigReply(args);
+                case "COMMAND": throw new RedisServerException("NOPERM COMMAND is disabled");
+                case "XGROUP": return Text("OK");
+                case "XPENDING": return pendingReply;
+                case "XCLAIM":
+                    xclaimArgs = args.Select(arg => arg?.ToString() ?? string.Empty).ToList();
+                    return claimedReply;
+                default: return null;
+            }
+        });
+        await using var engine = new RedisStreamRouteEngine(
+            db,
+            [vhost],
+            replayOnStart: false,
+            enforceEvictionGate: false,
+            mirrorPolicy: new RedisMirrorPolicy { ReclaimInterval = TimeSpan.FromSeconds(10) });
+        engine.DeclareQueue(new QueueInfo(vhost, queue));
+
+        await engine.ReclaimOnceForTestAsync(TestContext.Current.CancellationToken);
+
+        Assert.NotEmpty(xclaimArgs);
+        Assert.Equal(streamKey, xclaimArgs[0]);
+        Assert.Equal($"redismq:{vhost}:{queue}", xclaimArgs[1]);
+        Assert.StartsWith("redismq-consumer-", xclaimArgs[2]);
+        Assert.Equal("10000", xclaimArgs[3]);
+        Assert.Equal("123-0", xclaimArgs[4]);
+        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet(vhost, queue, out InMemoryMessage? message, out _));
+        Assert.Equal(88UL, message!.EnvelopeId);
+        Assert.Equal([5, 6], message.Body);
+    }
+
+    [Fact]
+    public async Task Reclaim_failure_is_contained_recorded_in_health_and_recovers()
+    {
+        const string vhost = "/";
+        string queue = "q-fail";
+        bool fail = true;
+        var db = ScriptedRedis.Create((command, args) =>
+        {
+            switch (command.ToUpperInvariant())
+            {
+                case "PING": return Text("PONG");
+                case "INFO": return InfoReply(args);
+                case "CLUSTER": return Text("cluster_enabled:0\r\ncluster_state:ok\r\n");
+                case "CONFIG": return ConfigReply(args);
+                case "COMMAND": return CommandPresent();
+                case "XGROUP": return Text("OK");
+                case "XREADGROUP" when fail:
+                    throw new InvalidOperationException("reclaim boom");
+                default: return null;
+            }
+        });
+        await using var engine = new RedisStreamRouteEngine(
+            db,
+            [vhost],
+            replayOnStart: false,
+            enforceEvictionGate: false,
+            mirrorPolicy: new RedisMirrorPolicy { ReclaimInterval = TimeSpan.FromSeconds(10) });
+        engine.DeclareQueue(new QueueInfo(vhost, queue));
+
+        await engine.ReclaimOnceForTestAsync(TestContext.Current.CancellationToken);
+        EngineHealth failed = engine.GetEngineHealth();
+        Assert.Equal(1, failed.ReclaimFailures);
+        Assert.NotNull(failed.LastReclaimFailureUtc);
+        Assert.NotNull(failed.LastReclaimUtc);
+
+        fail = false;
+        await engine.ReclaimOnceForTestAsync(TestContext.Current.CancellationToken);
+        EngineHealth recovered = engine.GetEngineHealth();
+        Assert.Equal(1, recovered.ReclaimFailures);
+    }
+
+    [Fact]
+    public async Task ReconcileConnection_deletes_only_queues_owned_by_that_connection()
+    {
+        const string vhost = "/";
+        var db = ScriptedRedis.Create(ProbeHandler);
+        await using var engine = new RedisStreamRouteEngine(
+            db, [vhost], replayOnStart: false, enforceEvictionGate: false);
+
+        engine.DeclareQueue(new QueueInfo(vhost, "q-a", Exclusive: true));
+        engine.DeclareQueue(new QueueInfo(vhost, "q-b", Exclusive: true));
+        engine.DeclareQueue(new QueueInfo(vhost, "q-unowned", Exclusive: true));
+
+        // Declaring an exclusive queue does not itself assign ownership.
+        engine.ReconcileConnection("conn-A");
+        Assert.NotNull(engine.GetQueue(vhost, "q-a"));
+        Assert.NotNull(engine.GetQueue(vhost, "q-b"));
+        Assert.NotNull(engine.GetQueue(vhost, "q-unowned"));
+
+        engine.RegisterExclusiveQueueOwner(vhost, "q-a", "conn-A");
+        engine.RegisterExclusiveQueueOwner(vhost, "q-b", "conn-B");
+        engine.ReconcileConnection("conn-A");
+
+        Assert.Null(engine.GetQueue(vhost, "q-a"));
+        Assert.NotNull(engine.GetQueue(vhost, "q-b"));
+        Assert.NotNull(engine.GetQueue(vhost, "q-unowned"));
+    }
+
+    [Fact]
+    public async Task Last_consumer_leaving_auto_delete_queue_removes_it_and_mirrors_delete()
+    {
+        const string vhost = "/";
+        var db = ScriptedRedis.Create(ProbeHandler);
+        await using var engine = new RedisStreamRouteEngine(
+            db, [vhost], replayOnStart: false, enforceEvictionGate: false);
+        List<WriteCommand> commands = [];
+        engine.WriteOverrideForTest = command =>
+        {
+            lock (commands)
+            {
+                commands.Add(command);
+            }
+
+            return Task.CompletedTask;
+        };
+
+        engine.DeclareQueue(new QueueInfo(vhost, "auto-q", AutoDelete: true));
+        engine.DeclareQueue(new QueueInfo(vhost, "keep-q"));
+        Assert.Equal(
+            ConsumeRegisterOutcome.Registered,
+            engine.RegisterConsumer(vhost, "auto-q", new TestQueueConsumer("c1")));
+        Assert.Equal(
+            ConsumeRegisterOutcome.Registered,
+            engine.RegisterConsumer(vhost, "auto-q", new TestQueueConsumer("c2")));
+
+        engine.UnregisterConsumer(vhost, "auto-q", "c1");
+        Assert.NotNull(engine.GetQueue(vhost, "auto-q"));
+
+        engine.UnregisterConsumer(vhost, "auto-q", "c2");
+        Assert.Null(engine.GetQueue(vhost, "auto-q"));
+
+        await WaitUntilAsync(
+            () =>
+            {
+                lock (commands)
+                {
+                    return Task.FromResult(commands.Any(command =>
+                        command.Kind == WriteCommandKind.DeleteQueue
+                        && command.Vhost == vhost
+                        && command.Queue == "auto-q"));
+                }
+            },
+            "auto-delete queue removal to be mirrored");
+
+        engine.RegisterConsumer(vhost, "keep-q", new TestQueueConsumer("k1"));
+        engine.UnregisterConsumer(vhost, "keep-q", "k1");
+        Assert.NotNull(engine.GetQueue(vhost, "keep-q"));
+    }
+
+    [Fact]
+    public async Task Ack_xacks_the_queue_consumer_group_in_one_command()
+    {
+        const string vhost = "/";
+        string queue = "q-ack";
+        List<string[]> xackCalls = [];
+        var db = ScriptedRedis.Create((command, args) =>
+        {
+            switch (command.ToUpperInvariant())
+            {
+                case "PING": return Text("PONG");
+                case "INFO": return InfoReply(args);
+                case "CLUSTER": return Text("cluster_enabled:0\r\ncluster_state:ok\r\n");
+                case "CONFIG": return ConfigReply(args);
+                case "COMMAND": return CommandPresent();
+                case "XGROUP": return Text("OK");
+                case "XACK":
+                    lock (xackCalls)
+                    {
+                        xackCalls.Add(args.Select(arg => arg?.ToString() ?? string.Empty).ToArray());
+                    }
+
+                    return Text("1");
+                default: return null;
+            }
+        });
+        await using var engine = new RedisStreamRouteEngine(
+            db, [vhost], replayOnStart: false, enforceEvictionGate: false);
+        engine.DeclareQueue(new QueueInfo(vhost, queue));
+        EnqueueReceipt receipt = engine.Enqueue(
+            vhost, queue, new ContentProperties(), [1], "fex", "rk");
+        Assert.True(await receipt.Durable);
+        Assert.Equal(
+            GetClaimOutcome.Claimed,
+            engine.TryClaimForGet(vhost, queue, out InMemoryMessage? claimed, out _));
+        engine.Acknowledge(vhost, queue, claimed!);
+
+        await WaitUntilAsync(
+            () =>
+            {
+                lock (xackCalls)
+                {
+                    return Task.FromResult(xackCalls.Count > 0);
+                }
+            },
+            "ack to XACK the stream entry");
+        string[] call;
+        lock (xackCalls)
+        {
+            call = Assert.Single(xackCalls);
+        }
+
+        Assert.Equal(RedisKeys.QueueKey(vhost, queue), call[0]);
+        Assert.Equal($"redismq:{vhost}:{queue}", call[1]);
+        Assert.True(call.Length >= 3);
+    }
+
+    [Fact]
+    public async Task Reclaim_nogroup_re_requests_consumer_group_without_counting_failure()
+    {
+        const string vhost = "/";
+        string queue = "q-nogroup";
+        string streamKey = RedisKeys.QueueKey(vhost, queue);
+        List<string> createdGroups = [];
+        bool noGroup = true;
+        var db = ScriptedRedis.Create((command, args) =>
+        {
+            switch (command.ToUpperInvariant())
+            {
+                case "PING": return Text("PONG");
+                case "INFO": return InfoReply(args);
+                case "CLUSTER": return Text("cluster_enabled:0\r\ncluster_state:ok\r\n");
+                case "CONFIG": return ConfigReply(args);
+                case "COMMAND": return CommandPresent();
+                case "XGROUP":
+                    lock (createdGroups)
+                    {
+                        createdGroups.Add(string.Join(' ', args.Select(a => a?.ToString() ?? string.Empty)));
+                    }
+
+                    return Text("OK");
+                case "XREADGROUP" when noGroup:
+                    throw new RedisServerException(
+                        $"NOGROUP No such key '{streamKey}' or consumer group");
+                case "XREADGROUP":
+                    return RedisResult.Create(Array.Empty<RedisValue>());
+                case "XAUTOCLAIM":
+                    return RedisResult.Create(new RedisResult[]
+                    {
+                        Text("0-0"),
+                        RedisResult.Create(Array.Empty<RedisResult>()),
+                    });
+                default: return null;
+            }
+        });
+        await using var engine = new RedisStreamRouteEngine(
+            db,
+            [vhost],
+            replayOnStart: false,
+            enforceEvictionGate: false,
+            mirrorPolicy: new RedisMirrorPolicy { ReclaimInterval = TimeSpan.FromSeconds(10) });
+        engine.DeclareQueue(new QueueInfo(vhost, queue));
+
+        string expectedGroup = $"CREATE {streamKey} redismq:{vhost}:{queue} $ MKSTREAM";
+        await WaitUntilAsync(
+            () =>
+            {
+                lock (createdGroups)
+                {
+                    return Task.FromResult(createdGroups.Contains(expectedGroup));
+                }
+            },
+            "initial consumer group creation");
+        lock (createdGroups)
+        {
+            createdGroups.Clear();
+        }
+
+        await engine.ReclaimOnceForTestAsync(TestContext.Current.CancellationToken);
+
+        await WaitUntilAsync(
+            () =>
+            {
+                lock (createdGroups)
+                {
+                    return Task.FromResult(createdGroups.Contains(expectedGroup));
+                }
+            },
+            "NOGROUP to re-request consumer-group creation");
+        EngineHealth health = engine.GetEngineHealth();
+        Assert.Equal(0, health.ReclaimFailures);
+        Assert.NotNull(health.LastReclaimUtc);
+
+        // Once the group exists the next sweep proceeds normally.
+        noGroup = false;
+        await engine.ReclaimOnceForTestAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(0, engine.GetEngineHealth().ReclaimFailures);
+    }
+
+    private static RedisResult StreamEntry(string id, EnvelopeRecord record)
+    {
+        RedisValue[] values = StreamCodec.EncodeEnqueue(record)
+            .SelectMany(pair => new RedisValue[] { pair.Field, pair.Value })
+            .ToArray();
+        return RedisResult.Create(new RedisResult[]
+        {
+            Text(id),
+            RedisResult.Create(values),
+        });
+    }
+
+    private static RedisResult? ProbeHandler(string command, object[] args)
+    {
+        switch (command.ToUpperInvariant())
+        {
+            case "PING": return Text("PONG");
+            case "INFO": return InfoReply(args);
+            case "CLUSTER": return Text("cluster_enabled:0\r\ncluster_state:ok\r\n");
+            case "CONFIG": return ConfigReply(args);
+            case "COMMAND": return CommandPresent();
+            case "XGROUP": return Text("OK");
+            default: return null;
+        }
+    }
+
+    private sealed class TestQueueConsumer(string tag) : IQueueConsumer
+    {
+        public string ConsumerTag => tag;
+
+        public bool IsExclusive => false;
+
+        public bool TryAdmitForDelivery(InMemoryMessage message) => false;
+
+        public Task DrainDeliveryWritesAsync() => Task.CompletedTask;
     }
 
     private static RedisResult? InfoReply(object[] args, string version = "7.4.12")
@@ -1775,23 +2084,4 @@ public sealed class ReclaimTests
 
     private static RedisResult CommandPresent() =>
         RedisResult.Create(new RedisValue[] { "1" });
-
-    private static IDatabase? TryConnectRedis()
-    {
-        try
-        {
-            var connectTask = ConnectionMultiplexer.ConnectAsync("127.0.0.1:6379");
-            if (connectTask.Wait(TimeSpan.FromSeconds(2)))
-            {
-                return connectTask.Result.GetDatabase();
-            }
-        }
-        catch
-        {
-            // Redis unavailable
-        }
-
-        return null;
-    }
-
 }

@@ -57,6 +57,20 @@ internal sealed class InMemoryQueue
     /// <summary>Appends one message to the ready tail (caller holds the engine gate).</summary>
     internal void AppendAlreadyLocked(InMemoryMessage message) => _ready.Add(message);
 
+    /// <summary>True when a ready message with this envelope id is already buffered.</summary>
+    internal bool ContainsEnvelopeAlreadyLocked(ulong envelopeId)
+    {
+        foreach (InMemoryMessage message in _ready)
+        {
+            if (message.EnvelopeId == envelopeId)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     internal void SnapshotReadyAlreadyLocked(List<InMemoryMessage> into)
     {
         foreach (InMemoryMessage message in _ready)
@@ -118,13 +132,14 @@ internal sealed class InMemoryQueue
     }
 
     /// <summary>Removes a consumer by tag; unknown tags are silent. A cursor left out
-    /// of bounds is wrapped so the cycle stays deterministic. Caller holds the gate.</summary>
-    internal void UnregisterConsumerAlreadyLocked(string consumerTag)
+    /// of bounds is wrapped so the cycle stays deterministic. Caller holds the gate.
+    /// Returns true when a registration was actually removed.</summary>
+    internal bool UnregisterConsumerAlreadyLocked(string consumerTag)
     {
         int index = _consumers.FindIndex(consumer => consumer.ConsumerTag == consumerTag);
         if (index < 0)
         {
-            return;
+            return false;
         }
 
         _consumers.RemoveAt(index);
@@ -134,6 +149,7 @@ internal sealed class InMemoryQueue
         }
 
         WakeAlreadyLocked();
+        return true;
     }
 
     /// <summary>Arms (respawns) the pump when there is deliverable work and no pump is

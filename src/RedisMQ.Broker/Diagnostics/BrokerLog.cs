@@ -49,6 +49,7 @@ public enum BrokerLogEvent
     ConnectionRefused,
     RedisProfileDetected,
     RedisDurabilityWarning,
+    RedisReclaimFailed,
 }
 
 /// <summary>One structured log record: the event id is stable, the message is

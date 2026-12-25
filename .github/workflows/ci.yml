@@ -35,6 +35,17 @@ jobs:
       - name: Test
         run: dotnet test RedisMQ.sln --no-restore --no-build
 
+      - name: Verify Redis tests did not skip
+        shell: bash
+        run: |
+          set -o pipefail
+          output="$(dotnet test tests/RedisMQ.Redis.Tests/RedisMQ.Redis.Tests.csproj --no-restore --no-build 2>&1)"
+          printf '%s\n' "$output"
+          if grep -Eq 'skipped: [1-9]' <<<"$output"; then
+            echo "Redis tests reported skips; expected the redis:7 service to serve every test"
+            exit 1
+          fi
+
   perf:
     runs-on: ubuntu-latest
     timeout-minutes: 20

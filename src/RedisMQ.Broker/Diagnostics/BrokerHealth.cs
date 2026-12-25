@@ -38,6 +38,18 @@ public sealed record EngineHealth(
     /// <summary>True when the detected profile is experimental (managed, serverless or
     /// a recognized cloud provider); null when no profile was probed.</summary>
     public bool? ProfileExperimental { get; init; }
+
+    /// <summary>When the startup capability probe ran; null for memory-only engines.</summary>
+    public DateTimeOffset? ProbedAtUtc { get; init; }
+
+    /// <summary>Consumer-group reclaim sweeps that failed (sanitized, best-effort).</summary>
+    public long ReclaimFailures { get; init; }
+
+    /// <summary>When the last reclaim sweep completed (successfully or with per-queue failures).</summary>
+    public DateTimeOffset? LastReclaimUtc { get; init; }
+
+    /// <summary>When the last reclaim failure was recorded.</summary>
+    public DateTimeOffset? LastReclaimFailureUtc { get; init; }
 }
 
 /// <summary>A synchronous health snapshot for a host's liveness/readiness endpoint.
