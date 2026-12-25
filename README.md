@@ -71,13 +71,13 @@ Expected results:
 |-------|-------|--------|----------|
 | `RedisMQ.Broker.Tests` | 461 | 0 | 0 |
 | `RedisMQ.Conformance` | 22 | 0 | 0 |
-| `RedisMQ.Redis.Tests` | 137 | 0 | 0 |
+| `RedisMQ.Redis.Tests` | 138 | 0 | 0 |
 | `RedisMQ.Hosting.Tests` | 16 | 0 | 0 |
 | `RedisMQ.Management.Tests` | 39 | 0 | 0 |
 | `dotnet build RedisMQ.sln` | — | 0 | 0 |
 
 Without a local Redis at `127.0.0.1:6379`, `RedisMQ.Redis.Tests` reports the 49
-live-Redis tests as skipped (88 pass); CI requires all 137 to pass with zero skips.
+live-Redis tests as skipped (89 pass); CI requires all 138 to pass with zero skips.
 
 ### Run in Docker
 
