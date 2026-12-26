@@ -96,6 +96,41 @@ public sealed class ManagementVhostTests
         Assert.Equal(["/"], await ListVhostsAsync(client));
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("not json")]
+    [InlineData("[]")]
+    [InlineData("null")]
+    [InlineData("""{"name":123}""")]
+    [InlineData("""{"other":"team"}""")]
+    public async Task A_malformed_vhost_put_is_refused(string json)
+    {
+        await using TestManagementHost host = await TestManagementHost.StartAsync();
+        using HttpClient client = host.CreateClient();
+
+        using HttpResponseMessage response = await client.PutAsync(
+            "v1/vhosts", TestManagementHost.Json(json), Cancellation);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(["/"], host.Broker.Accounts.Vhosts);
+    }
+
+    [Fact]
+    public async Task Deleting_a_vhost_without_a_name_is_refused()
+    {
+        await using TestManagementHost host = await TestManagementHost.StartAsync();
+        using HttpClient client = host.CreateClient();
+
+        using HttpResponseMessage missing =
+            await client.DeleteAsync("v1/vhosts", Cancellation);
+        using HttpResponseMessage empty =
+            await client.DeleteAsync("v1/vhosts?name=", Cancellation);
+
+        Assert.Equal(HttpStatusCode.BadRequest, missing.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, empty.StatusCode);
+        Assert.Equal(["/"], await ListVhostsAsync(client));
+    }
+
     [Fact]
     public async Task A_vhost_name_containing_a_slash_round_trips()
     {

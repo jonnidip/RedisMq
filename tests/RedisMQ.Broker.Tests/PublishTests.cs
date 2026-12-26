@@ -648,6 +648,67 @@ public sealed class PublishTests
         }
     }
 
+    [Fact]
+    public async Task Empty_body_publish_completes_at_its_header_and_is_delivered()
+    {
+        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer();
+        try
+        {
+            await HandshakeAsync(client);
+            _ = await client.ReadMethodAsync(10, 41);
+            await client.SendAsync(MethodFrameOn(1, ChannelOpenFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 20, 11);
+            await DeclareQueueAsync(client, 1, "empty-body");
+
+            await client.SendAsync(MethodFrameOn(1, PublishFrame(1, "", "empty-body")));
+            await client.SendAsync(ContentHeaderFrameOn(
+                1, bodySize: 0, new ContentProperties(ContentType: "text/plain")));
+
+            // The passive redeclare is the fence: no body frame is needed for a
+            // zero-length declared body.
+            await DeclareQueueAsync(client, 1, "empty-body", passive: true);
+
+            IReadOnlyList<InMemoryMessage> messages = engine.PeekQueue("empty-body");
+            Assert.Single(messages);
+            Assert.Empty(messages[0].Body);
+            Assert.Equal("text/plain", messages[0].Props.ContentType);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Content_header_while_body_is_expected_closes_the_channel_with_unexpected_frame()
+    {
+        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        try
+        {
+            await HandshakeAsync(client);
+            _ = await client.ReadMethodAsync(10, 41);
+            await client.SendAsync(MethodFrameOn(1, ChannelOpenFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 20, 11);
+
+            await client.SendAsync(MethodFrameOn(1, PublishFrame(1, "", "q")));
+            await client.SendAsync(ContentHeaderFrameOn(1, bodySize: 3, new ContentProperties()));
+            await client.SendAsync(ContentHeaderFrameOn(1, bodySize: 3, new ContentProperties()));
+
+            (ushort code, string text, ushort classId, ushort methodId) =
+                await ReadChannelCloseAsync(client, 1);
+            Assert.Equal(AmqpConstants.UnexpectedFrame, code);
+            Assert.Equal(
+                "UNEXPECTED_FRAME - expected content body, got non content body frame instead",
+                text);
+            Assert.Equal((ushort)60, classId);
+            Assert.Equal((ushort)40, methodId);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
     // ---------- helpers ----------
 
     private static BrokerServerOptions NewOptions() => new()

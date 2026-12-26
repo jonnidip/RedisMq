@@ -207,6 +207,17 @@ public sealed class ManagementServerTests
     }
 
     [Fact]
+    public async Task A_disposed_server_cannot_start_again()
+    {
+        await using TestManagementHost host = await TestManagementHost.StartAsync();
+
+        await host.Management.DisposeAsync();
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(
+            () => host.Management.StartAsync(Cancellation));
+    }
+
+    [Fact]
     public async Task An_oversized_body_is_refused_before_parsing()
     {
         await using TestManagementHost host = await TestManagementHost.StartAsync(

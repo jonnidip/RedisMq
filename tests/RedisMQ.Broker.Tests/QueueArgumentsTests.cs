@@ -108,6 +108,29 @@ public sealed class QueueArgumentsTests
         }
     }
 
+    [Theory]
+    [InlineData("x-dead-letter-exchange")]
+    [InlineData("x-dead-letter-routing-key")]
+    public async Task Non_string_dead_letter_argument_returns_precondition_failed(string arg)
+    {
+        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        try
+        {
+            await OpenChannelAsync(client);
+
+            var arguments = new FieldTable([new(arg, FieldValue.From(5L))]);
+            await client.SendAsync(MethodFrameOn(1, QueueDeclareFrame(1, "q", arguments)));
+
+            (ushort code, string text) = await ReadChannelCloseAsync(client, 1);
+            Assert.Equal(AmqpConstants.PreconditionFailed, code);
+            Assert.Contains($"invalid arg '{arg}'", text);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
     [Fact]
     public async Task Redeclare_with_a_different_dlx_arg_is_inequivalent()
     {

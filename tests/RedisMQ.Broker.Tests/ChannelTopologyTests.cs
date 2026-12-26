@@ -238,6 +238,107 @@ public sealed class ChannelTopologyTests
         }
     }
 
+    [Theory]
+    [InlineData("type")]
+    [InlineData("auto-delete")]
+    [InlineData("internal")]
+    public async Task Exchange_redeclare_with_inequivalent_flag_closes_with_precondition_failed(string option)
+    {
+        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        try
+        {
+            await HandshakeAsync(client);
+            _ = await client.ReadMethodAsync(10, 41);
+            await client.SendAsync(MethodFrameOn(1, ChannelOpenFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 20, 11);
+
+            await client.SendAsync(MethodFrameOn(1, ExchangeDeclareFrame(1, "ex", durable: true)));
+            _ = await client.ReadMethodOnChannelAsync(1, 40, 11);
+
+            AmqpMethod redeclare = option switch
+            {
+                "type" => ExchangeDeclareFrame(1, "ex", durable: true, type: "fanout"),
+                "auto-delete" => ExchangeDeclareFrame(1, "ex", durable: true, autoDelete: true),
+                _ => ExchangeDeclareFrame(1, "ex", durable: true, exchangeInternal: true),
+            };
+            await client.SendAsync(MethodFrameOn(1, redeclare));
+
+            (ushort code, string text) close = await ReadChannelCloseAsync(client, 1);
+            Assert.Equal(AmqpConstants.PreconditionFailed, close.code);
+            string expected = option switch
+            {
+                "type" => "PRECONDITION_FAILED - inequivalent arg 'type' for exchange 'ex' in vhost '/': received 'fanout' but current is 'direct'",
+                "auto-delete" => "PRECONDITION_FAILED - inequivalent arg 'auto-delete' for exchange 'ex' in vhost '/': received 'true' but current is 'false'",
+                _ => "PRECONDITION_FAILED - inequivalent arg 'internal' for exchange 'ex' in vhost '/': received 'true' but current is 'false'",
+            };
+            Assert.Equal(expected, close.text);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Theory]
+    [InlineData("auto-delete")]
+    [InlineData("x-expires")]
+    [InlineData("x-max-length")]
+    [InlineData("x-dead-letter-routing-key")]
+    [InlineData("x-delivery-limit")]
+    public async Task Queue_redeclare_with_inequivalent_option_closes_with_precondition_failed(string option)
+    {
+        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        try
+        {
+            await HandshakeAsync(client);
+            _ = await client.ReadMethodAsync(10, 41);
+            await client.SendAsync(MethodFrameOn(1, ChannelOpenFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 20, 11);
+
+            FieldTable? firstArguments = option switch
+            {
+                "x-expires" => new FieldTable([new("x-expires", FieldValue.From(1_000L))]),
+                "x-max-length" => new FieldTable([new("x-max-length", FieldValue.From(2L))]),
+                "x-dead-letter-routing-key" => new FieldTable(
+                    [new("x-dead-letter-routing-key", FieldValue.From("a"))]),
+                "x-delivery-limit" => new FieldTable([new("x-delivery-limit", FieldValue.From(1L))]),
+                _ => null,
+            };
+            FieldTable? secondArguments = option switch
+            {
+                "x-expires" => new FieldTable([new("x-expires", FieldValue.From(2_000L))]),
+                "x-max-length" => new FieldTable([new("x-max-length", FieldValue.From(3L))]),
+                "x-dead-letter-routing-key" => new FieldTable(
+                    [new("x-dead-letter-routing-key", FieldValue.From("b"))]),
+                "x-delivery-limit" => new FieldTable([new("x-delivery-limit", FieldValue.From(2L))]),
+                _ => null,
+            };
+
+            await client.SendAsync(MethodFrameOn(1, QueueDeclareFrame(
+                1, "q", autoDelete: option == "auto-delete", arguments: firstArguments)));
+            _ = await client.ReadMethodOnChannelAsync(1, 50, 11);
+
+            await client.SendAsync(MethodFrameOn(1, QueueDeclareFrame(
+                1, "q", autoDelete: false, arguments: secondArguments)));
+
+            (ushort code, string text) close = await ReadChannelCloseAsync(client, 1);
+            Assert.Equal(AmqpConstants.PreconditionFailed, close.code);
+            string expected = option switch
+            {
+                "auto-delete" => "PRECONDITION_FAILED - inequivalent arg 'auto-delete' for queue 'q' in vhost '/': received 'false' but current is 'true'",
+                "x-expires" => "PRECONDITION_FAILED - inequivalent arg 'x-expires' for queue 'q' in vhost '/': received '2000' but current is '1000'",
+                "x-max-length" => "PRECONDITION_FAILED - inequivalent arg 'x-max-length' for queue 'q' in vhost '/': received '3' but current is '2'",
+                "x-dead-letter-routing-key" => "PRECONDITION_FAILED - inequivalent arg 'x-dead-letter-routing-key' for queue 'q' in vhost '/': received 'b' but current is 'a'",
+                _ => "PRECONDITION_FAILED - inequivalent arg 'x-delivery-limit' for queue 'q' in vhost '/': received '2' but current is '1'",
+            };
+            Assert.Equal(expected, close.text);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
     // ---------- passive declares and not-found routing ----------
 
     [Fact]
@@ -594,6 +695,14 @@ public sealed class ChannelTopologyTests
             close = await ReadChannelCloseAsync(client, 2);
             Assert.Equal(AmqpConstants.AccessRefused, close.code);
             Assert.Equal("ACCESS_REFUSED - operation not permitted on the default exchange", close.text);
+
+            // Passive declares take the same default-exchange refusal before any lookup.
+            await client.SendAsync(MethodFrameOn(3, ChannelOpenFrame()));
+            _ = await client.ReadMethodOnChannelAsync(3, 20, 11);
+            await client.SendAsync(MethodFrameOn(3, ExchangeDeclareFrame(3, "", durable: false, passive: true)));
+            close = await ReadChannelCloseAsync(client, 3);
+            Assert.Equal(AmqpConstants.AccessRefused, close.code);
+            Assert.Equal("ACCESS_REFUSED - operation not permitted on the default exchange", close.text);
         }
         finally
         {
@@ -899,6 +1008,58 @@ public sealed class ChannelTopologyTests
     }
 
     [Fact]
+    public async Task Content_on_channel_zero_is_ignored_while_serving()
+    {
+        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        try
+        {
+            await HandshakeAsync(client);
+            _ = await client.ReadMethodAsync(10, 41);
+
+            await client.SendAsync(ContentHeaderFrameOn(0));
+
+            // The connection stays alive and opens channels normally afterwards.
+            await client.SendAsync(MethodFrameOn(1, ChannelOpenFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 20, 11);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Content_and_channel_methods_on_a_mourning_channel_are_silently_discarded()
+    {
+        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        try
+        {
+            await HandshakeAsync(client);
+            _ = await client.ReadMethodAsync(10, 41);
+            await client.SendAsync(MethodFrameOn(1, ChannelOpenFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 20, 11);
+
+            await client.SendAsync(MethodFrameOn(1, ExchangeDeclareFrame(1, "amq.reserved", durable: true)));
+            _ = await ReadChannelCloseAsync(client, 1); // mourning on channel 1
+
+            // Content and an unrecognized class-20 method on the mourning channel are
+            // discarded without a reply: the next strict read must be the close-ok.
+            await client.SendAsync(ContentHeaderFrameOn(1));
+            await client.SendAsync(MethodFrameOn(1, ChannelFlowFrame(1, active: true)));
+            await client.SendAsync(MethodFrameOn(1, ClientChannelCloseFrame(1)));
+            _ = await client.ReadMethodOnChannelAsync(1, 20, 41); // close-ok still mourning
+
+            // The connection itself remains healthy.
+            await client.SendAsync(MethodFrameOn(0, 10, 50, CloseArgsBytes(200, "bye")));
+            _ = await client.ReadMethodAsync(10, 51);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
     public async Task Method_frame_on_a_nonzero_channel_during_the_handshake_is_an_unexpected_frame()
     {
         (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
@@ -1040,6 +1201,34 @@ public sealed class ChannelTopologyTests
             Assert.Equal(AmqpConstants.NotImplemented, close.code);
             Assert.Equal("NOT_IMPLEMENTED - arguments are not supported in M0 for queue.declare", close.text);
             Assert.Equal((ushort)50, close.classId);
+            Assert.Equal((ushort)10, close.methodId);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Exchange_declare_arguments_are_refused_with_not_implemented()
+    {
+        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        try
+        {
+            await HandshakeAsync(client);
+            _ = await client.ReadMethodAsync(10, 41);
+            await client.SendAsync(MethodFrameOn(1, ChannelOpenFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 20, 11);
+
+            var args = new FieldTable([new("alternate-exchange", FieldValue.From("ae"))]);
+            await client.SendAsync(MethodFrameOn(
+                1, ExchangeDeclareFrame(1, "ex", durable: true, arguments: args)));
+
+            (ushort code, string text, ushort classId, ushort methodId) close =
+                await ReadConnectionCloseAsync(client);
+            Assert.Equal(AmqpConstants.NotImplemented, close.code);
+            Assert.Equal("NOT_IMPLEMENTED - arguments are not supported in M0 for exchange.declare", close.text);
+            Assert.Equal((ushort)40, close.classId);
             Assert.Equal((ushort)10, close.methodId);
         }
         finally

@@ -62,7 +62,7 @@ Commits added for this work:
 
 ### Tests and docs
 
-- `tests/RedisMQ.Redis.Tests/CapabilityProfileTests.cs`: 27 profile/gate/engine tests,
+- `tests/RedisMQ.Redis.Tests/CapabilityProfileTests.cs`: 47 profile/gate/engine tests,
   including deterministic probe fallbacks using `ScriptedRedis.cs` (`DispatchProxy`
   fake `IDatabase` / `IConnectionMultiplexer`), so probe behavior is tested without a
   live Redis.
@@ -88,16 +88,16 @@ dotnet build RedisMQ.sln -c Release --nologo
 .\tests\RedisMQ.Management.Tests\bin\Release\net10.0\RedisMQ.Management.Tests.exe
 ```
 
-Expected results as of 2026-12-25:
+Expected results as of 2026-12-26:
 
 | Suite | Result |
 |---|---|
 | Build (Debug/Release) | 0 warnings, 0 errors |
-| `RedisMQ.Broker.Tests` | 485 passed |
+| `RedisMQ.Broker.Tests` | 518 passed |
 | `RedisMQ.Conformance` | 22 passed |
-| `RedisMQ.Redis.Tests` | 150 (100 passed + 50 skipped without Redis on `127.0.0.1:6379`; CI runs all 150 against `redis:7` and fails if any skip) |
+| `RedisMQ.Redis.Tests` | 171 (121 passed + 50 skipped without Redis on `127.0.0.1:6379`; CI runs all 171 against `redis:7` and fails if any skip) |
 | `RedisMQ.Hosting.Tests` | 16 passed |
-| `RedisMQ.Management.Tests` | 39 passed |
+| `RedisMQ.Management.Tests` | 52 passed |
 
 Useful filtered run:
 

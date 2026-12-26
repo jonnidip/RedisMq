@@ -921,6 +921,357 @@ public sealed class CapabilityProfileTests
             sink.Entries, entry => entry.Event == BrokerLogEvent.RedisProfileDetected);
     }
 
+    [Fact]
+    public void Classifier_parses_v_prefix_and_major_only_versions_and_malformed_info()
+    {
+        Assert.Equal(new Version(7, 4, 12), RedisCapabilityClassifier.ParseVersion("v7.4.12"));
+        Assert.Equal(new Version(8, 0), RedisCapabilityClassifier.ParseVersion("V8"));
+        Assert.Equal(new Version(7, 0), RedisCapabilityClassifier.ParseVersion("7"));
+        Assert.Equal(new Version(7, 2), RedisCapabilityClassifier.ParseVersion("v7.2"));
+        Assert.Equal(
+            "7.4.12",
+            RedisCapabilityClassifier.TryParseInfo(
+                "malformed\r\n:leading\r\nredis_version:7.4.12\r\n",
+                "redis_version"));
+        Assert.Equal(
+            "7.4.12",
+            RedisCapabilityClassifier.TryParseInfo("redis_version : 7.4.12 ", "redis_version"));
+    }
+
+    [Fact]
+    public void Classifier_detects_provider_from_info_text()
+    {
+        Assert.Equal("Upstash", RedisCapabilityClassifier.DetectProviderFromInfo("server:upstash-7"));
+        Assert.Equal("ElastiCache", RedisCapabilityClassifier.DetectProviderFromInfo("# Elasticache"));
+        Assert.Equal("Memorystore", RedisCapabilityClassifier.DetectProviderFromInfo("provider:Memorystore"));
+        Assert.Equal("Redis Cloud", RedisCapabilityClassifier.DetectProviderFromInfo("provider:RedisLabs"));
+        Assert.Equal("Redis Cloud", RedisCapabilityClassifier.DetectProviderFromInfo("provider:redis-cloud"));
+        Assert.Null(RedisCapabilityClassifier.DetectProviderFromInfo(""));
+        Assert.Null(RedisCapabilityClassifier.DetectProviderFromInfo(null));
+        Assert.Null(RedisCapabilityClassifier.DetectProviderFromInfo("redis_version:7.4.12"));
+    }
+
+    [Fact]
+    public void Probe_resolves_dns_and_missing_endpoints_for_provider_hint()
+    {
+        IScriptedDatabase dns = ScriptedRedis.Create(HealthyHandler, host: "eu1.upstash.io");
+        RedisCapabilities hosted = RedisCapabilityProbe.Probe(dns);
+        Assert.Equal("Upstash", hosted.Provider);
+        Assert.Equal(RedisDeploymentProfile.Serverless, hosted.Profile);
+
+        IScriptedDatabase noEndpoint = ScriptedRedis.Create(HealthyHandler, host: null);
+        RedisCapabilities none = RedisCapabilityProbe.Probe(noEndpoint);
+        Assert.Null(none.Provider);
+        Assert.Equal(RedisDeploymentProfile.Standard, none.Profile);
+    }
+
+    [Fact]
+    public void Probe_info_redis_mode_cluster_marks_cluster_even_without_cluster_info()
+    {
+        IScriptedDatabase db = ScriptedRedis.Create((command, args) =>
+        {
+            if (command.Equals("INFO", StringComparison.OrdinalIgnoreCase)
+                && args.Length > 0 && args[0]?.ToString() == "server")
+            {
+                return Text("redis_version:7.4.12\r\nredis_mode:cluster\r\n");
+            }
+
+            if (command.Equals("INFO", StringComparison.OrdinalIgnoreCase)
+                && args.Length > 0 && args[0]?.ToString() == "cluster")
+            {
+                return Text(string.Empty);
+            }
+
+            if (command.Equals("CLUSTER", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            return HealthyHandler(command, args);
+        });
+
+        RedisCapabilities capabilities = RedisCapabilityProbe.Probe(db);
+
+        Assert.Equal(RedisDeploymentProfile.Cluster, capabilities.Profile);
+        Assert.True(capabilities.ClusterEnabled);
+        Assert.Null(capabilities.ClusterState);
+        Assert.Null(capabilities.ProbeError);
+        Assert.False(capabilities.Experimental);
+    }
+
+    [Fact]
+    public void Probe_cluster_info_connection_failure_records_error_and_falls_back_to_info()
+    {
+        IScriptedDatabase db = ScriptedRedis.Create((command, args) =>
+        {
+            if (command.Equals("CLUSTER", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new RedisConnectionException(
+                    ConnectionFailureType.SocketFailure, "cluster socket failure");
+            }
+
+            if (command.Equals("INFO", StringComparison.OrdinalIgnoreCase)
+                && args.Length > 0 && args[0]?.ToString() == "cluster")
+            {
+                return Text("cluster_enabled:0\r\n");
+            }
+
+            return HealthyHandler(command, args);
+        });
+
+        RedisCapabilities capabilities = RedisCapabilityProbe.Probe(db);
+
+        Assert.Equal(RedisDeploymentProfile.Standard, capabilities.Profile);
+        Assert.False(capabilities.ClusterEnabled);
+        Assert.Null(capabilities.ClusterState);
+        Assert.NotNull(capabilities.ProbeError);
+        Assert.Contains("RedisConnectionException", capabilities.ProbeError);
+        RedisDurabilityIssue issue = Assert.Single(RedisDurabilityGate.Evaluate(capabilities));
+        Assert.Equal(RedisDurabilityIssueKind.ProbeFailed, issue.Kind);
+    }
+
+    [Fact]
+    public void Probe_config_appendonly_connection_failure_leaves_aof_unknown_and_records_error()
+    {
+        IScriptedDatabase db = ScriptedRedis.Create((command, args) =>
+        {
+            if (command.Equals("CONFIG", StringComparison.OrdinalIgnoreCase)
+                && args.Length > 1 && args[1]?.ToString() == "appendonly")
+            {
+                throw new RedisConnectionException(
+                    ConnectionFailureType.SocketFailure, "appendonly socket failure");
+            }
+
+            if (command.Equals("INFO", StringComparison.OrdinalIgnoreCase)
+                && args.Length > 0 && args[0]?.ToString() == "persistence")
+            {
+                return Text(string.Empty);
+            }
+
+            return HealthyHandler(command, args);
+        });
+
+        RedisCapabilities capabilities = RedisCapabilityProbe.Probe(db);
+
+        Assert.Equal(RedisDeploymentProfile.Standard, capabilities.Profile);
+        Assert.Null(capabilities.ConfigAccessible);
+        Assert.Null(capabilities.AofEnabled);
+        Assert.Equal("everysec", capabilities.AofFsync);
+        Assert.Null(capabilities.AofAckWindow);
+        Assert.NotNull(capabilities.ProbeError);
+        Assert.Contains("RedisConnectionException", capabilities.ProbeError);
+    }
+
+    [Fact]
+    public void Probe_config_appendfsync_connection_failure_leaves_fsync_unknown_and_records_error()
+    {
+        IScriptedDatabase db = ScriptedRedis.Create((command, args) =>
+        {
+            if (command.Equals("CONFIG", StringComparison.OrdinalIgnoreCase)
+                && args.Length > 1 && args[1]?.ToString() == "appendfsync")
+            {
+                throw new RedisConnectionException(
+                    ConnectionFailureType.SocketFailure, "appendfsync socket failure");
+            }
+
+            return HealthyHandler(command, args);
+        });
+
+        RedisCapabilities capabilities = RedisCapabilityProbe.Probe(db);
+
+        Assert.Equal(RedisDeploymentProfile.Standard, capabilities.Profile);
+        Assert.Null(capabilities.ConfigAccessible);
+        Assert.True(capabilities.AofEnabled);
+        Assert.Null(capabilities.AofFsync);
+        Assert.Null(capabilities.AofAckWindow);
+        Assert.NotNull(capabilities.ProbeError);
+        Assert.Contains("RedisConnectionException", capabilities.ProbeError);
+    }
+
+    [Fact]
+    public void Probe_command_connection_failure_leaves_command_facts_unknown_and_records_error()
+    {
+        IScriptedDatabase db = ScriptedRedis.Create((command, args) =>
+        {
+            if (command.Equals("COMMAND", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new RedisConnectionException(
+                    ConnectionFailureType.SocketFailure, "command socket failure");
+            }
+
+            return HealthyHandler(command, args);
+        });
+
+        RedisCapabilities capabilities = RedisCapabilityProbe.Probe(db);
+
+        Assert.Equal(RedisDeploymentProfile.Standard, capabilities.Profile);
+        Assert.Null(capabilities.BlockingCommandsSupported);
+        Assert.Null(capabilities.LuaSupported);
+        Assert.True(capabilities.AutoClaimSupported);
+        Assert.NotNull(capabilities.ProbeError);
+        Assert.Contains("RedisConnectionException", capabilities.ProbeError);
+    }
+
+    [Fact]
+    public void Probe_info_connection_failure_records_error_and_leaves_version_unknown()
+    {
+        IScriptedDatabase db = ScriptedRedis.Create((command, args) =>
+        {
+            if (command.Equals("INFO", StringComparison.OrdinalIgnoreCase)
+                && args.Length > 0 && args[0]?.ToString() == "server")
+            {
+                throw new RedisConnectionException(
+                    ConnectionFailureType.SocketFailure, "server info socket failure");
+            }
+
+            if (command.Equals("INFO", StringComparison.OrdinalIgnoreCase)
+                && args.Length > 0 && args[0]?.ToString() == "cluster")
+            {
+                return Text("cluster_enabled:0\r\n");
+            }
+
+            return HealthyHandler(command, args);
+        });
+
+        RedisCapabilities capabilities = RedisCapabilityProbe.Probe(db);
+
+        Assert.Equal(RedisDeploymentProfile.Standard, capabilities.Profile);
+        Assert.Null(capabilities.RedisVersion);
+        Assert.Null(capabilities.VersionAtLeast7);
+        Assert.False(capabilities.ClusterEnabled);
+        Assert.NotNull(capabilities.ProbeError);
+        Assert.Contains("RedisConnectionException", capabilities.ProbeError);
+    }
+
+    [Fact]
+    public void Probe_sanitizes_and_truncates_a_long_ping_failure()
+    {
+        IScriptedDatabase db = ScriptedRedis.Create((command, _) =>
+        {
+            if (command.Equals("PING", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new RedisServerException(
+                    "password=supersecret redis://user:pass@host/0 " + new string('x', 250));
+            }
+
+            return null;
+        });
+
+        RedisCapabilities capabilities = RedisCapabilityProbe.Probe(db);
+
+        Assert.NotNull(capabilities.ProbeError);
+        Assert.StartsWith("RedisServerException: ", capabilities.ProbeError);
+        Assert.Contains("password=***", capabilities.ProbeError);
+        Assert.Contains("redis://***", capabilities.ProbeError);
+        Assert.DoesNotContain("supersecret", capabilities.ProbeError);
+        Assert.DoesNotContain("user:pass", capabilities.ProbeError);
+        Assert.EndsWith("...", capabilities.ProbeError);
+        Assert.True(capabilities.ProbeError.Length < 240, capabilities.ProbeError);
+    }
+
+    [Fact]
+    public void Probe_unknown_config_values_leave_persistence_facts_unknown()
+    {
+        IScriptedDatabase db = ScriptedRedis.Create((command, args) =>
+        {
+            if (command.Equals("CONFIG", StringComparison.OrdinalIgnoreCase)
+                && args.Length > 1 && args[1]?.ToString() == "appendonly")
+            {
+                return ConfigPair("appendonly", "maybe");
+            }
+
+            if (command.Equals("CONFIG", StringComparison.OrdinalIgnoreCase)
+                && args.Length > 1 && args[1]?.ToString() == "appendfsync")
+            {
+                return ConfigPair("appendfsync", "custom");
+            }
+
+            if (command.Equals("INFO", StringComparison.OrdinalIgnoreCase)
+                && args.Length > 0 && args[0]?.ToString() == "persistence")
+            {
+                return Text("aof_enabled:maybe\r\n");
+            }
+
+            return HealthyHandler(command, args);
+        });
+
+        RedisCapabilities capabilities = RedisCapabilityProbe.Probe(db);
+
+        Assert.Equal(RedisDeploymentProfile.Standard, capabilities.Profile);
+        Assert.True(capabilities.ConfigAccessible);
+        Assert.Null(capabilities.AofEnabled);
+        Assert.Equal("custom", capabilities.AofFsync);
+        Assert.Null(capabilities.AofAckWindow);
+        Assert.Null(capabilities.ProbeError);
+    }
+
+    [Fact]
+    public void Probe_command_info_scalar_or_null_results_leave_that_fact_unknown()
+    {
+        IScriptedDatabase db = ScriptedRedis.Create((command, args) =>
+        {
+            if (command.Equals("COMMAND", StringComparison.OrdinalIgnoreCase))
+            {
+                return args.Length > 1
+                    ? args[1]?.ToString() switch
+                    {
+                        "BLPOP" => Text("scalar-reply"),
+                        "EVAL" => null,
+                        _ => CommandPresent(),
+                    }
+                    : null;
+            }
+
+            return HealthyHandler(command, args);
+        });
+
+        RedisCapabilities capabilities = RedisCapabilityProbe.Probe(db);
+
+        Assert.Null(capabilities.BlockingCommandsSupported);
+        Assert.False(capabilities.LuaSupported);
+        Assert.True(capabilities.AutoClaimSupported);
+        Assert.Null(capabilities.ProbeError);
+    }
+
+    [Fact]
+    public void Probe_config_scalar_reply_leaves_memory_policy_unknown()
+    {
+        IScriptedDatabase db = ScriptedRedis.Create((command, args) =>
+        {
+            if (command.Equals("CONFIG", StringComparison.OrdinalIgnoreCase)
+                && args.Length > 1 && args[1]?.ToString() == "maxmemory-policy")
+            {
+                return Text("scalar-reply");
+            }
+
+            if (command.Equals("INFO", StringComparison.OrdinalIgnoreCase)
+                && args.Length > 0 && args[0]?.ToString() == "memory")
+            {
+                return Text(string.Empty);
+            }
+
+            return HealthyHandler(command, args);
+        });
+
+        RedisCapabilities capabilities = RedisCapabilityProbe.Probe(db);
+
+        Assert.Equal(RedisDeploymentProfile.Standard, capabilities.Profile);
+        Assert.True(capabilities.ConfigAccessible);
+        Assert.Null(capabilities.MaxMemoryPolicy);
+        Assert.Null(capabilities.ProbeError);
+    }
+
+    private static RedisResult? HealthyHandler(string command, object[] args) =>
+        command.ToUpperInvariant() switch
+        {
+            "PING" => Text("PONG"),
+            "INFO" => InfoReply(args),
+            "CLUSTER" => Text("cluster_enabled:0\r\n"),
+            "CONFIG" => ConfigReply(args),
+            "COMMAND" => CommandPresent(),
+            _ => null,
+        };
+
     private static RedisResult? UnsafeHandler(string command, object[] args) =>
         command.ToUpperInvariant() switch
         {

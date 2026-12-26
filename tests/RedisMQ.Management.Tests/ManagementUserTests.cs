@@ -224,6 +224,38 @@ public sealed class ManagementUserTests
         Assert.Equal("orders.*", user.Permissions![0].Write);
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("not json")]
+    [InlineData("null")]
+    [InlineData("[]")]
+    public async Task A_malformed_user_put_is_refused(string json)
+    {
+        await using TestManagementHost host = await TestManagementHost.StartAsync();
+        using HttpClient client = host.CreateClient();
+
+        using HttpResponseMessage response = await PutUserAsync(client, json);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(["guest"], host.Broker.Accounts.Users.Select(user => user.Name));
+    }
+
+    [Fact]
+    public async Task Deleting_a_user_without_a_name_is_refused()
+    {
+        await using TestManagementHost host = await TestManagementHost.StartAsync();
+        using HttpClient client = host.CreateClient();
+
+        using HttpResponseMessage missing =
+            await client.DeleteAsync("v1/users", Cancellation);
+        using HttpResponseMessage empty =
+            await client.DeleteAsync("v1/users?name=", Cancellation);
+
+        Assert.Equal(HttpStatusCode.BadRequest, missing.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, empty.StatusCode);
+        Assert.NotNull(host.Broker.Accounts.FindUser("guest"));
+    }
+
     [Fact]
     public async Task A_new_user_without_a_credential_is_refused()
     {
