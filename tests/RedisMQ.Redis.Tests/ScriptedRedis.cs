@@ -12,6 +12,8 @@ public interface IScriptedDatabase : IDatabase
     string? Host { get; set; }
 
     Func<string, object[], RedisResult?>? Handler { get; set; }
+
+    Action<string>? KeyDeleteHandler { get; set; }
 }
 
 /// <summary>Test seam exposing connection state on a fake IConnectionMultiplexer.</summary>
@@ -42,6 +44,7 @@ public class ScriptedDatabaseProxy : DispatchProxy
     private bool _connected = true;
     private string? _host = "127.0.0.1";
     private Func<string, object[], RedisResult?>? _handler;
+    private Action<string>? _keyDeleteHandler;
     private IConnectionMultiplexer? _multiplexer;
     private long _nextStreamId;
 
@@ -69,6 +72,11 @@ public class ScriptedDatabaseProxy : DispatchProxy
             case "set_Handler":
                 _handler = (Func<string, object[], RedisResult?>?)args![0];
                 return null;
+            case "get_KeyDeleteHandler":
+                return _keyDeleteHandler;
+            case "set_KeyDeleteHandler":
+                _keyDeleteHandler = (Action<string>?)args![0];
+                return null;
             case "get_Multiplexer":
                 return _multiplexer ??= ScriptedMultiplexerProxy.Create(_connected, _host);
             case "Execute":
@@ -94,6 +102,7 @@ public class ScriptedDatabaseProxy : DispatchProxy
             case "StreamDeleteAsync":
                 return Task.FromResult<long>(0);
             case "KeyDeleteAsync":
+                _keyDeleteHandler?.Invoke(args![0]?.ToString() ?? string.Empty);
                 return Task.FromResult(true);
             case "KeyRenameAsync":
                 return Task.FromResult(true);

@@ -468,6 +468,301 @@ public sealed class ConnectionFsmTests
         }
     }
 
+    // ---------- public constructor and protocol edge paths ----------
+
+    [Fact]
+    public async Task Public_constructor_drives_a_plaintext_connection_through_handshake_and_close()
+    {
+        BrokerServerOptions options = NewOptions();
+        var engine = new InMemoryEngine(options.Vhosts);
+        TransportPair pair = TransportPair.Create();
+        var connection = new WireConnection(options, engine, pair.TransportServer, connectionId: "public-conn");
+        var client = new WireClient(pair.TransportClient);
+        try
+        {
+            Task run = connection.RunAsync(TestContext.Current.CancellationToken);
+            await HandshakeAsync(client, heartbeatTuneOk: 60);
+            _ = await client.ReadMethodAsync(10, 41); // connection.open-ok
+
+            await client.SendAsync(MethodFrame(0, 10, 50, CloseArgsBytes(200, "bye")));
+            _ = await client.ReadMethodAsync(10, 51); // connection.close-ok
+            await run.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+            Assert.Same(engine, connection.Routes);
+        }
+        finally
+        {
+            await client.DisposeAsync();
+            await connection.DisposeAsync(); // second dispose is a no-op
+        }
+    }
+
+    [Fact]
+    public async Task Mismatched_protocol_header_receives_the_server_header_and_closes()
+    {
+        (AmqpBrokerServer server, WireClient client) = SpawnServer(NewOptions());
+        try
+        {
+            await client.SendAsync("AMQP\x00\x00\x00\x00"u8.ToArray());
+
+            byte[] reply = await client.ReadRawAsync(ProtocolHeaderBytes.Length);
+            Assert.Equal(ProtocolHeaderBytes, reply);
+            Assert.True(
+                await client.WaitForEofAsync(TimeSpan.FromSeconds(3)),
+                "the mismatched header should end the transport after the version reply");
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Peer_vanishing_mid_protocol_header_ends_the_connection_without_a_reply()
+    {
+        (AmqpBrokerServer server, WireClient client) = SpawnServer(NewOptions());
+        try
+        {
+            await client.SendAsync("AMQP"u8.ToArray());
+            await client.CompleteWriterAsync();
+
+            Assert.True(
+                await client.WaitForEofAsync(TimeSpan.FromSeconds(3)),
+                "a peer that closes after a partial header should end cleanly");
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Theory]
+    [InlineData("AMQPLAIN")]
+    [InlineData("PLAIN")]
+    public async Task Non_plain_or_malformed_start_ok_closes_with_access_refused(string mechanism)
+    {
+        (AmqpBrokerServer server, WireClient client) = SpawnServer(NewOptions());
+        try
+        {
+            await SendHeaderAsync(client);
+            _ = await client.ReadMethodAsync(10, 10);
+
+            byte[] response = mechanism == "PLAIN"
+                ? "not-a-three-part-plain-response"u8.ToArray()
+                : PlainResponse("guest", "guest");
+            await client.SendAsync(StartOkFrame(response, mechanism));
+
+            (ushort code, string text) close = await ReadConnectionCloseAsync(client);
+            Assert.Equal(AmqpConstants.AccessRefused, close.code);
+            Assert.Equal(
+                "ACCESS_REFUSED - Login was refused using authentication mechanism PLAIN. For details see the broker logfile.",
+                close.text);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Theory]
+    [InlineData("AwaitStartOk")]
+    [InlineData("AwaitTuneOk")]
+    [InlineData("AwaitOpen")]
+    [InlineData("Serving")]
+    public async Task Connection_method_out_of_state_closes_with_unexpected_frame(string state)
+    {
+        (AmqpBrokerServer server, WireClient client) = SpawnServer(NewOptions());
+        try
+        {
+            await SendHeaderAsync(client);
+            _ = await client.ReadMethodAsync(10, 10);
+
+            string methodName;
+            if (state == "AwaitStartOk")
+            {
+                await client.SendAsync(TuneOkFrame(2047, 131072, 0));
+                methodName = "connection.tune-ok";
+            }
+            else
+            {
+                await client.SendAsync(StartOkFrame(PlainResponse("guest", "guest")));
+                _ = await client.ReadMethodAsync(10, 30);
+                if (state == "AwaitTuneOk")
+                {
+                    await client.SendAsync(OpenFrame("/"));
+                    methodName = "connection.open";
+                }
+                else
+                {
+                    await client.SendAsync(TuneOkFrame(2047, 131072, 0));
+                    if (state == "AwaitOpen")
+                    {
+                        await client.SendAsync(StartOkFrame(PlainResponse("guest", "guest")));
+                        methodName = "connection.start-ok";
+                    }
+                    else
+                    {
+                        await client.SendAsync(OpenFrame("/"));
+                        _ = await client.ReadMethodAsync(10, 41);
+                        await client.SendAsync(StartOkFrame(PlainResponse("guest", "guest")));
+                        methodName = "connection.start-ok";
+                    }
+                }
+            }
+
+            (ushort code, string text) close = await ReadConnectionCloseAsync(client);
+            Assert.Equal(AmqpConstants.UnexpectedFrame, close.code);
+            Assert.Equal(
+                $"UNEXPECTED_FRAME - {methodName} is not expected in state {state}",
+                close.text);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Theory]
+    [InlineData("AwaitStartOk")]
+    [InlineData("AwaitTuneOk")]
+    [InlineData("AwaitOpen")]
+    public async Task Client_close_during_the_handshake_yields_close_ok(string state)
+    {
+        (AmqpBrokerServer server, WireClient client) = SpawnServer(NewOptions());
+        try
+        {
+            await SendHeaderAsync(client);
+            _ = await client.ReadMethodAsync(10, 10);
+            if (state != "AwaitStartOk")
+            {
+                await client.SendAsync(StartOkFrame(PlainResponse("guest", "guest")));
+                _ = await client.ReadMethodAsync(10, 30);
+            }
+
+            if (state == "AwaitOpen")
+            {
+                await client.SendAsync(TuneOkFrame(2047, 131072, 0));
+            }
+
+            await client.SendAsync(MethodFrame(0, 10, 50, CloseArgsBytes(200, "bye")));
+            _ = await client.ReadMethodAsync(10, 51); // connection.close-ok
+            Assert.True(await client.WaitForEofAsync(TimeSpan.FromSeconds(3)));
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Theory]
+    [InlineData((ushort)0, (ushort)10, (ushort)40, "connection.open")]
+    [InlineData((ushort)1, (ushort)20, (ushort)10, "channel.open")]
+    public async Task Malformed_method_payload_closes_with_syntax_error(
+        ushort channel,
+        ushort classId,
+        ushort methodId,
+        string methodName)
+    {
+        (AmqpBrokerServer server, WireClient client) = SpawnServer(NewOptions());
+        try
+        {
+            await HandshakeAsync(client, heartbeatTuneOk: 60);
+            _ = await client.ReadMethodAsync(10, 41);
+
+            await client.SendAsync(MethodFrame(channel, classId, methodId, []));
+
+            (ushort code, string text) = await ReadConnectionCloseAsync(client);
+            Assert.Equal(AmqpConstants.SyntaxError, code);
+            Assert.StartsWith(
+                $"SYNTAX_ERROR - malformed method payload for {methodName}: ",
+                text);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Blocked_unblocked_and_channel_zero_content_frames_are_ignored_while_serving()
+    {
+        (AmqpBrokerServer server, WireClient client) = SpawnServer(NewOptions());
+        try
+        {
+            await HandshakeAsync(client, heartbeatTuneOk: 60);
+            _ = await client.ReadMethodAsync(10, 41);
+
+            AmqpMethod blocked = NewMethod("connection.blocked");
+            blocked.Set("reason", "busy");
+            await client.SendAsync(MethodFrame(blocked));
+            await client.SendAsync(MethodFrame(0, 10, 61, [])); // connection.unblocked
+            await client.SendAsync(ContentHeaderFrameOn(0));
+
+            // The connection is still serving: client close is answered normally.
+            await client.SendAsync(MethodFrame(0, 10, 50, CloseArgsBytes(200, "bye")));
+            _ = await client.ReadMethodAsync(10, 51);
+            await client.CompleteWriterAsync();
+            Assert.False(await client.PeekUnexpectedFrameAsync(TimeSpan.FromMilliseconds(200)));
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Server_close_wait_skips_heartbeats_and_completes_on_close_ok()
+    {
+        (AmqpBrokerServer server, WireClient client) = SpawnServer(NewOptions());
+        try
+        {
+            await SendHeaderAsync(client);
+            _ = await client.ReadMethodAsync(10, 10);
+            await client.SendAsync(StartOkFrame(PlainResponse("guest", "wrongpassword")));
+            (ushort code, string text) close = await ReadConnectionCloseAsync(client);
+            Assert.Equal(AmqpConstants.AccessRefused, close.code);
+            Assert.StartsWith("ACCESS_REFUSED", close.text);
+
+            await client.SendAsync(HeartbeatFrameOn(0));
+            await client.SendAsync(MethodFrame(0, 10, 51, [])); // connection.close-ok
+
+            Assert.True(
+                await client.WaitForEofAsync(TimeSpan.FromSeconds(3)),
+                "close-ok should finish the server-initiated close");
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Silent_client_is_dropped_after_the_negotiated_heartbeat_silence_window()
+    {
+        BrokerServerOptions options = NewOptions();
+        options.Heartbeat = 1;
+        (AmqpBrokerServer server, WireClient client) = SpawnServer(options);
+        try
+        {
+            await SendHeaderAsync(client);
+            _ = await client.ReadMethodAsync(10, 10);
+            await client.SendAsync(StartOkFrame(PlainResponse("guest", "guest")));
+            AmqpMethod tune = await client.ReadMethodAsync(10, 30);
+            Assert.Equal((short)1, tune.Get("heartbeat"));
+            await client.SendAsync(TuneOkFrame(2047, 131072, 1));
+            await client.SendAsync(OpenFrame("/"));
+            _ = await client.ReadMethodAsync(10, 41);
+
+            Assert.True(
+                await client.WaitForEofAsync(TimeSpan.FromSeconds(5)),
+                "a silent client should be dropped at twice the negotiated heartbeat interval");
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
     // ---------- helpers ----------
 
     private static BrokerServerOptions NewOptions() => new()
@@ -516,7 +811,7 @@ public sealed class ConnectionFsmTests
         return Encoding.UTF8.GetBytes($"\0{username}\0{password}");
     }
 
-    private static byte[] StartOkFrame(byte[] plainResponse)
+    private static byte[] StartOkFrame(byte[] plainResponse, string mechanism = "PLAIN")
     {
         var clientProperties = new FieldTable(
         [
@@ -524,7 +819,7 @@ public sealed class ConnectionFsmTests
         ]);
         AmqpMethod method = NewMethod("connection.start-ok");
         method.Set("client-properties", clientProperties);
-        method.Set("mechanism", "PLAIN");
+        method.Set("mechanism", mechanism);
         method.Set("response", plainResponse);
         method.Set("locale", "en_US");
         return MethodFrame(method);
@@ -565,6 +860,23 @@ public sealed class ConnectionFsmTests
     {
         var frame = new ByteWriter();
         FrameWriter.WriteMethod(ref frame, channel, classId, methodId, args);
+        return frame.ToArray();
+    }
+
+    private static byte[] ContentHeaderFrameOn(ushort channel)
+    {
+        var frame = new ByteWriter();
+        FrameWriter.WriteContentHeader(ref frame, channel, classId: 60, bodySize: 0, new ContentProperties());
+        return frame.ToArray();
+    }
+
+    private static byte[] HeartbeatFrameOn(ushort channel)
+    {
+        var frame = new ByteWriter();
+        frame.WriteOctet(AmqpFrame.FrameHeartbeat);
+        frame.WriteUShort(channel);
+        frame.WriteLong(0);
+        frame.WriteOctet(AmqpFrame.FrameEnd);
         return frame.ToArray();
     }
 
@@ -874,6 +1186,38 @@ public sealed class ConnectionFsmTests
             bytes.AsSpan().CopyTo(span);
             writer.Advance(bytes.Length);
             await writer.FlushAsync();
+        }
+
+        /// <summary>Reads a fixed count of raw bytes, bypassing AMQP frame
+        /// decoding (needed for the protocol-header mismatch reply).</summary>
+        public async Task<byte[]> ReadRawAsync(int count, int timeoutMs = 5_000)
+        {
+            using var cts = new CancellationTokenSource(timeoutMs);
+            byte[] result = new byte[count];
+            int filled = 0;
+            while (filled < count)
+            {
+                ReadResult read = await side.Reader.ReadAsync(cts.Token);
+                ReadOnlySequence<byte> buffer = read.Buffer;
+                int take = (int)Math.Min(buffer.Length, count - filled);
+                if (take > 0)
+                {
+                    buffer.Slice(0, take).CopyTo(result.AsSpan(filled, take));
+                    filled += take;
+                    side.Reader.AdvanceTo(buffer.GetPosition(take));
+                }
+                else if (read.IsCompleted)
+                {
+                    throw new InvalidOperationException(
+                        $"The broker closed the transport after {filled} of {count} bytes");
+                }
+                else
+                {
+                    side.Reader.AdvanceTo(buffer.Start, buffer.End);
+                }
+            }
+
+            return result;
         }
 
         public async ValueTask CompleteWriterAsync() => await side.Writer.CompleteAsync();

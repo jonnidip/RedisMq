@@ -99,6 +99,37 @@ public sealed class PermissionWireTests
     }
 
     [Fact]
+    public async Task Restricted_user_is_denied_passive_declares_without_configure()
+    {
+        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(
+            Options(Restricted(new BrokerPermission("/", "^allowed$", ".*", ".*"))));
+        try
+        {
+            await OpenChannelAsync(client);
+
+            await client.SendAsync(MethodFrameOn(
+                1, ExchangeDeclareFrame(1, "denied", "direct", passive: true)));
+            (ushort code, string text) = await ReadChannelCloseAsync(client, 1);
+            Assert.Equal(AmqpConstants.AccessRefused, code);
+            Assert.Equal(
+                "ACCESS_REFUSED - access to exchange 'denied' in vhost '/' refused for user 'restricted'",
+                text);
+
+            await ReopenChannelAsync(client, 1);
+            await client.SendAsync(MethodFrameOn(1, QueueDeclareFrame(1, "denied", passive: true)));
+            (code, text) = await ReadChannelCloseAsync(client, 1);
+            Assert.Equal(AmqpConstants.AccessRefused, code);
+            Assert.Equal(
+                "ACCESS_REFUSED - access to queue 'denied' in vhost '/' refused for user 'restricted'",
+                text);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
     public async Task Restricted_user_is_denied_bind_without_write_on_the_exchange()
     {
         // (a) configure is fine, the exchange write is not.
