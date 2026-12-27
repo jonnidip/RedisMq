@@ -94,15 +94,15 @@ Expected results:
 
 | Suite | Total | Failed | Warnings |
 |-------|-------|--------|----------|
-| `RedisMQ.Broker.Tests` | 518 | 0 | 0 |
+| `RedisMQ.Broker.Tests` | 521 | 0 | 0 |
 | `RedisMQ.Conformance` | 22 | 0 | 0 |
-| `RedisMQ.Redis.Tests` | 171 | 0 | 0 |
+| `RedisMQ.Redis.Tests` | 180 | 0 | 0 |
 | `RedisMQ.Hosting.Tests` | 16 | 0 | 0 |
 | `RedisMQ.Management.Tests` | 52 | 0 | 0 |
 | `dotnet build RedisMQ.sln` | — | 0 | 0 |
 
 Without a local Redis at `127.0.0.1:6379`, `RedisMQ.Redis.Tests` reports the 50
-live-Redis tests as skipped (121 pass); CI requires all 171 to pass with zero skips.
+live-Redis tests as skipped (130 pass); CI requires all 180 to pass with zero skips.
 
 ### Run in Docker
 
@@ -663,13 +663,13 @@ the MTP client/server handshake - useful for fast, filtered runs or for isolatin
 runner problem. Build first (`dotnet build RedisMQ.sln`), then:
 
 ```bash
-# Unit tests (518 expected)
+# Unit tests (521 expected)
 dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dll
 
 # Conformance suite (22 expected)
 dotnet exec tests\RedisMQ.Conformance\bin\Debug\net10.0\RedisMQ.Conformance.dll
 
-# Redis mirror/replay/profile tests (171 expected; needs Redis on localhost:6379)
+# Redis mirror/replay/profile tests (180 expected; needs Redis on localhost:6379)
 dotnet exec tests\RedisMQ.Redis.Tests\bin\Debug\net10.0\RedisMQ.Redis.Tests.dll
 
 # Hosting/configuration tests (16 expected)

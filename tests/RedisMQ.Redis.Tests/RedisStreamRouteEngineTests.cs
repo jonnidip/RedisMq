@@ -2726,6 +2726,359 @@ public sealed class ReclaimTests
         Assert.False(engine.TopologyDirtyForTest);
     }
 
+    [Fact]
+    public void Constructor_requires_a_non_empty_vhost_set()
+    {
+        Assert.Throws<ArgumentNullException>(() =>
+            new RedisStreamRouteEngine(null!, (IReadOnlyList<string>)null!, replayOnStart: false));
+        ArgumentException exception = Assert.Throws<ArgumentException>(() =>
+            new RedisStreamRouteEngine(null!, [], replayOnStart: false));
+
+        Assert.Equal("vhosts", exception.ParamName);
+        Assert.Contains("At least one vhost is required", exception.Message);
+    }
+
+    [Fact]
+    public void Startup_replay_failure_is_counted_logged_and_rethrown()
+    {
+        var sink = new RedisRecordingLogSink();
+        using var diag = new BrokerDiagnostics("replay-fail", sink);
+        using var meter = new RedisMeterCollector();
+        var db = ScriptedRedis.Create((command, args) =>
+        {
+            if (command.Equals("XRANGE", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new RedisServerException("ERR replay unavailable");
+            }
+
+            return ProbeHandler(command, args);
+        });
+
+        RedisServerException exception = Assert.Throws<RedisServerException>(() =>
+            new RedisStreamRouteEngine(
+                db, ["/"], replayOnStart: true, enforceEvictionGate: false, diagnostics: diag));
+
+        Assert.Contains("replay unavailable", exception.Message);
+        Assert.Equal(
+            1,
+            meter.For("redismq.redis.replay.failures")
+                .Count(record => record.Tags["broker.instance"] is "replay-fail"));
+        BrokerLogEntry failure = Assert.Single(
+            sink.Entries,
+            entry => entry.Event == BrokerLogEvent.RedisMirrorFailed);
+        Assert.Equal(BrokerLogLevel.Error, failure.Level);
+        Assert.Equal("redis replay failed", failure.Message);
+    }
+
+    [Fact]
+    public async Task Saturated_drainer_logs_a_warning_when_it_refuses_a_publish()
+    {
+        var sink = new RedisRecordingLogSink();
+        using var diag = new BrokerDiagnostics("sat-log", sink);
+        await using var engine = new RedisStreamRouteEngine(
+            ScriptedRedis.Create(ProbeHandler), ["/"], replayOnStart: false, drainerCapacity: 1,
+            enforceEvictionGate: false, diagnostics: diag);
+        SemaphoreSlim slots = engine.DrainerSlotsForTest!;
+        Assert.True(slots.Wait(0, TestContext.Current.CancellationToken));
+        try
+        {
+            EnqueueReceipt refused = engine.Enqueue("/", "q", new ContentProperties(), [1], "", "q");
+
+            Assert.Equal(0UL, refused.EnvelopeId);
+            Assert.False(await refused.Durable);
+        }
+        finally
+        {
+            slots.Release();
+        }
+
+        BrokerLogEntry warning = Assert.Single(
+            sink.Entries,
+            entry => entry.Event == BrokerLogEvent.DrainerSaturated);
+        Assert.Equal(BrokerLogLevel.Warning, warning.Level);
+        Assert.Equal("publish refused: redis drainer saturated", warning.Message);
+    }
+
+    [Fact]
+    public async Task Delta_mirror_channel_drop_updates_memory_and_is_counted()
+    {
+        const string vhost = "/delta-drop";
+        using var diag = new BrokerDiagnostics("delta-drop");
+        using var meter = new RedisMeterCollector();
+        await using var engine = new RedisStreamRouteEngine(
+            ScriptedRedis.Create(ProbeHandler), [vhost], replayOnStart: false,
+            enforceEvictionGate: false, diagnostics: diag);
+        engine.DeclareQueue(new QueueInfo(vhost, "q"));
+        EnqueueReceipt receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "fex", "rk");
+        Assert.True(await receipt.Durable);
+        Assert.Equal(
+            GetClaimOutcome.Claimed,
+            engine.TryClaimForGet(vhost, "q", out InMemoryMessage? claimed, out _));
+        Assert.True(engine.CompleteDrainerForTest());
+
+        EngineDelta delta = engine.Requeue(vhost, "q", claimed!);
+
+        Assert.Single(delta.Enqueued);
+        Assert.Single(delta.Removed);
+        Assert.Equal(
+            GetClaimOutcome.Claimed,
+            engine.TryClaimForGet(vhost, "q", out InMemoryMessage? requeued, out _));
+        Assert.Equal(receipt.EnvelopeId, requeued!.EnvelopeId);
+        Assert.True(requeued.Redelivered);
+        EngineHealth health = engine.GetEngineHealth();
+        Assert.Equal(1, health.MirrorDropped);
+        Assert.NotNull(health.LastMirrorDropUtc);
+        Assert.Equal(0, health.MirrorFailures);
+        Assert.Null(health.LastError);
+        Assert.False(engine.TopologyDirtyForTest);
+        MeasurementRecord dropped = Assert.Single(
+            meter.For("redismq.redis.mirror.dropped"),
+            record => record.Tags["broker.instance"] is "delta-drop");
+        Assert.Equal("Delta", dropped.Tags["kind"]);
+        Assert.Equal("channel_full", dropped.Tags["reason"]);
+        Assert.DoesNotContain(
+            meter.For("redismq.redis.mirror.commands"),
+            record => record.Tags["broker.instance"] is "delta-drop"
+                && (string?)record.Tags["kind"] == "Delta");
+    }
+
+    [Fact]
+    public async Task Max_length_removal_drop_is_counted_when_the_channel_is_full()
+    {
+        const string vhost = "/maxlen-drop";
+        using var diag = new BrokerDiagnostics("maxlen-drop");
+        using var meter = new RedisMeterCollector();
+        await using var engine = new RedisStreamRouteEngine(
+            ScriptedRedis.Create(ProbeHandler), [vhost], replayOnStart: false,
+            drainerCapacity: 2, enforceEvictionGate: false, diagnostics: diag, drainerBatchSize: 1);
+        engine.DeclareQueue(new QueueInfo(vhost, "q", MaxLength: 1));
+        EnqueueReceipt first = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
+        Assert.True(await first.Durable);
+
+        var blockerStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseBlocker = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        engine.WriteOverrideForTest = async command =>
+        {
+            if (command.Kind == WriteCommandKind.DeclareExchange && command.Name == "blocker")
+            {
+                blockerStarted.TrySetResult(true);
+                await releaseBlocker.Task;
+            }
+        };
+        EnqueueReceipt? pending = null;
+        try
+        {
+            engine.DeclareExchange(new ExchangeInfo(vhost, "blocker", "direct"));
+            await blockerStarted.Task.WaitAsync(
+                TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+            // One queued command leaves one slot free: the enqueue write fits, the
+            // follow-up removal does not.
+            engine.DeclareExchange(new ExchangeInfo(vhost, "queued", "direct"));
+            EnqueueReceipt current = engine.Enqueue(vhost, "q", new ContentProperties(), [2], "", "q");
+            pending = current;
+
+            Assert.Equal([first.EnvelopeId], current.DroppedEnvelopeIds);
+            EngineHealth health = engine.GetEngineHealth();
+            Assert.Equal(1, health.MirrorDropped);
+            Assert.Equal(0, health.MirrorFailures);
+            Assert.Null(health.LastError);
+            Assert.False(engine.TopologyDirtyForTest);
+            Assert.Equal(
+                GetClaimOutcome.Claimed,
+                engine.TryClaimForGet(vhost, "q", out InMemoryMessage? survivor, out _));
+            Assert.Equal(current.EnvelopeId, survivor!.EnvelopeId);
+            Assert.Equal([2], survivor.Body);
+            MeasurementRecord dropped = Assert.Single(
+                meter.For("redismq.redis.mirror.dropped"),
+                record => record.Tags["broker.instance"] is "maxlen-drop");
+            Assert.Equal("Remove", dropped.Tags["kind"]);
+            Assert.Equal("channel_full", dropped.Tags["reason"]);
+        }
+        finally
+        {
+            releaseBlocker.TrySetResult(true);
+        }
+
+        Assert.True(pending.HasValue);
+        Assert.True(await pending.Value.Durable.AsTask().WaitAsync(
+            TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task Shutdown_cancellation_of_an_in_flight_write_is_not_a_mirror_failure()
+    {
+        var sink = new RedisRecordingLogSink();
+        using var diag = new BrokerDiagnostics("cancel-inflight", sink);
+        await using var engine = new RedisStreamRouteEngine(
+            ScriptedRedis.Create(ProbeHandler), ["/cancel-inflight"], replayOnStart: false,
+            enforceEvictionGate: false, diagnostics: diag, drainerBatchSize: 1,
+            mirrorPolicy: new RedisMirrorPolicy
+            {
+                RetryCount = 0,
+                ResyncTopologyOnReconnect = false,
+            });
+        var writeStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseWrite = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        engine.WriteOverrideForTest = async command =>
+        {
+            if (command.Kind == WriteCommandKind.Enqueue)
+            {
+                writeStarted.TrySetResult(true);
+                await releaseWrite.Task;
+                throw new OperationCanceledException();
+            }
+        };
+        EnqueueReceipt receipt = default!;
+        try
+        {
+            engine.DeclareQueue(new QueueInfo("/cancel-inflight", "q"));
+            receipt = engine.Enqueue("/cancel-inflight", "q", new ContentProperties(), [1], "", "q");
+            await writeStarted.Task.WaitAsync(
+                TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+            ValueTask disposal = engine.DisposeAsync();
+            releaseWrite.TrySetResult(true);
+            await disposal.AsTask().WaitAsync(
+                TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        }
+        finally
+        {
+            releaseWrite.TrySetResult(true);
+        }
+
+        Assert.False(await receipt.Durable);
+        EngineHealth health = engine.GetEngineHealth();
+        Assert.Equal(0, health.MirrorFailures);
+        Assert.Equal(0, health.MirrorDropped);
+        Assert.Null(health.LastError);
+        Assert.DoesNotContain(sink.Entries, entry => entry.Event == BrokerLogEvent.RedisMirrorFailed);
+    }
+
+    [Fact]
+    public async Task Dispose_during_retry_backoff_abandons_the_write_without_a_failure()
+    {
+        var sink = new RedisRecordingLogSink();
+        using var diag = new BrokerDiagnostics("cancel-retry", sink);
+        using var meter = new RedisMeterCollector();
+        await using var engine = new RedisStreamRouteEngine(
+            ScriptedRedis.Create(ProbeHandler), ["/cancel-retry"], replayOnStart: false,
+            enforceEvictionGate: false, diagnostics: diag, drainerBatchSize: 1,
+            mirrorPolicy: new RedisMirrorPolicy
+            {
+                RetryCount = 1,
+                RetryDelay = TimeSpan.FromSeconds(1),
+                ResyncTopologyOnReconnect = false,
+            });
+        int attempts = 0;
+        var writeAttempted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        engine.WriteOverrideForTest = command =>
+        {
+            if (command.Kind == WriteCommandKind.Enqueue)
+            {
+                Interlocked.Increment(ref attempts);
+                writeAttempted.TrySetResult(true);
+                throw new RedisConnectionException(ConnectionFailureType.UnableToConnect, "transient");
+            }
+
+            return Task.CompletedTask;
+        };
+
+        engine.DeclareQueue(new QueueInfo("/cancel-retry", "q"));
+        EnqueueReceipt receipt = engine.Enqueue("/cancel-retry", "q", new ContentProperties(), [1], "", "q");
+        await writeAttempted.Task.WaitAsync(
+            TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        await WaitUntilAsync(
+            () => Task.FromResult(meter.For("redismq.redis.mirror.retries").Count(
+                record => record.Tags["broker.instance"] is "cancel-retry"
+                    && (string?)record.Tags["kind"] == "Enqueue") == 1),
+            "the drainer to enter retry backoff");
+
+        await engine.DisposeAsync().AsTask().WaitAsync(
+            TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        Assert.False(await receipt.Durable);
+        Assert.Equal(1, Volatile.Read(ref attempts));
+        EngineHealth health = engine.GetEngineHealth();
+        Assert.Equal(0, health.MirrorFailures);
+        Assert.Null(health.LastError);
+        Assert.DoesNotContain(sink.Entries, entry => entry.Event == BrokerLogEvent.RedisMirrorFailed);
+    }
+
+    [Fact]
+    public async Task Xack_failure_is_ignored_and_ack_write_still_succeeds()
+    {
+        const string vhost = "/xack-failure";
+        using var diag = new BrokerDiagnostics("xack-failure");
+        using var meter = new RedisMeterCollector();
+        int xackCalls = 0;
+        var db = ScriptedRedis.Create((command, args) =>
+        {
+            if (command.Equals("XACK", StringComparison.OrdinalIgnoreCase))
+            {
+                Interlocked.Increment(ref xackCalls);
+                throw new RedisServerException("NOPERM xack denied");
+            }
+
+            return ProbeHandler(command, args);
+        });
+        await using var engine = new RedisStreamRouteEngine(
+            db, [vhost], replayOnStart: false, enforceEvictionGate: false, diagnostics: diag);
+        engine.DeclareQueue(new QueueInfo(vhost, "q"));
+        EnqueueReceipt receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
+        Assert.True(await receipt.Durable);
+        Assert.Equal(
+            GetClaimOutcome.Claimed,
+            engine.TryClaimForGet(vhost, "q", out InMemoryMessage? claimed, out _));
+
+        engine.Acknowledge(vhost, "q", claimed!);
+
+        await WaitUntilAsync(
+            () => Task.FromResult(meter.For("redismq.redis.mirror.commands").Any(
+                record => record.Tags["broker.instance"] is "xack-failure"
+                    && (string?)record.Tags["kind"] == "RemoveStreamIds"
+                    && (string?)record.Tags["outcome"] == "success")),
+            "the ack mirror write to succeed despite the XACK failure");
+        Assert.Equal(1, Volatile.Read(ref xackCalls));
+        EngineHealth health = engine.GetEngineHealth();
+        Assert.Equal(0, health.MirrorFailures);
+        Assert.Equal("healthy", health.MirrorState);
+        Assert.Null(health.LastError);
+    }
+
+    [Fact]
+    public async Task Mirror_failure_health_error_is_sanitized_to_one_bounded_line()
+    {
+        const string vhost = "/sanitize-error";
+        await using var engine = new RedisStreamRouteEngine(
+            ScriptedRedis.Create(ProbeHandler), [vhost], replayOnStart: false,
+            enforceEvictionGate: false,
+            mirrorPolicy: new RedisMirrorPolicy { RetryCount = 0, ResyncTopologyOnReconnect = false });
+        string longMessage = new('x', 250);
+        Exception[] failures =
+        [
+            new InvalidOperationException("first line\nsecond line"),
+            new InvalidOperationException(longMessage),
+            new InvalidOperationException(string.Empty),
+        ];
+        string[] expected =
+        [
+            "first line",
+            new string('x', 200),
+            nameof(InvalidOperationException),
+        ];
+        int nextFailure = -1;
+        engine.WriteOverrideForTest = _ => throw failures[Interlocked.Increment(ref nextFailure)];
+
+        for (int i = 0; i < failures.Length; i++)
+        {
+            EnqueueReceipt failed = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
+
+            Assert.False(await failed.Durable);
+            Assert.Equal(expected[i], engine.GetEngineHealth().LastError);
+        }
+    }
+
     private static RedisResult StreamEntry(string id, EnvelopeRecord record)
     {
         RedisValue[] values = StreamCodec.EncodeEnqueue(record)

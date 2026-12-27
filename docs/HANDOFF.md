@@ -88,14 +88,14 @@ dotnet build RedisMQ.sln -c Release --nologo
 .\tests\RedisMQ.Management.Tests\bin\Release\net10.0\RedisMQ.Management.Tests.exe
 ```
 
-Expected results as of 2026-12-26:
+Expected results as of 2026-12-27:
 
 | Suite | Result |
 |---|---|
 | Build (Debug/Release) | 0 warnings, 0 errors |
-| `RedisMQ.Broker.Tests` | 518 passed |
+| `RedisMQ.Broker.Tests` | 521 passed |
 | `RedisMQ.Conformance` | 22 passed |
-| `RedisMQ.Redis.Tests` | 171 (121 passed + 50 skipped without Redis on `127.0.0.1:6379`; CI runs all 171 against `redis:7` and fails if any skip) |
+| `RedisMQ.Redis.Tests` | 180 (130 passed + 50 skipped without Redis on `127.0.0.1:6379`; CI runs all 180 against `redis:7` and fails if any skip) |
 | `RedisMQ.Hosting.Tests` | 16 passed |
 | `RedisMQ.Management.Tests` | 52 passed |
 

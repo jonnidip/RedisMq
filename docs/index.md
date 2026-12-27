@@ -19,9 +19,9 @@ src/RedisMQ.Broker/          # core engine (zero external deps, net10.0)
 src/RedisMQ.Redis/           # Redis Streams write-ahead engine (StackExchange.Redis)
 src/RedisMQ.Hosting/         # IConfiguration binding, DI and hosted lifecycle
 src/RedisMQ.Management/      # optional API-key-protected HTTP JSON management API
-tests/RedisMQ.Broker.Tests/  # codec/FSM/engine/server/permission/TLS tests (518)
+tests/RedisMQ.Broker.Tests/  # codec/FSM/engine/server/permission/TLS tests (521)
 tests/RedisMQ.Conformance/   # RabbitMQ.Client 7.x conformance over sockets (22)
-tests/RedisMQ.Redis.Tests/   # Redis mirror/replay/profile/dedupe/reclaim tests (171)
+tests/RedisMQ.Redis.Tests/   # Redis mirror/replay/profile/dedupe/reclaim tests (180)
 tests/RedisMQ.Hosting.Tests/ # configuration binding, DI lifecycle, Dockerfile sync (16)
 tests/RedisMQ.Management.Tests/ # options + real loopback HTTP endpoints (52)
 benchmarks/RedisMQ.Benchmarks/ # real-client performance gate and JSON report
@@ -32,9 +32,9 @@ benchmarks/RedisMQ.Benchmarks/ # real-client performance gate and JSON report
 
 | Suite | Total | Failed | Warnings | Runner |
 |-------|-------|--------|----------|--------|
-| `RedisMQ.Broker.Tests` | 518 | 0 | 0 | `dotnet test` |
+| `RedisMQ.Broker.Tests` | 521 | 0 | 0 | `dotnet test` |
 | `RedisMQ.Conformance` | 22 | 0 | 0 | `dotnet test` |
-| `RedisMQ.Redis.Tests` | 171 | 0 | 0 | `dotnet test` (50 skipped without Redis; CI requires none) |
+| `RedisMQ.Redis.Tests` | 180 | 0 | 0 | `dotnet test` (50 skipped without Redis; CI requires none) |
 | `RedisMQ.Hosting.Tests` | 16 | 0 | 0 | `dotnet test` |
 | `RedisMQ.Management.Tests` | 52 | 0 | 0 | `dotnet test` |
 | `dotnet build RedisMQ.sln` | — | — | 0 | — |

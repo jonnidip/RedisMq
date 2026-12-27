@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
+using RedisMQ.Broker.Diagnostics;
 using RedisMQ.Broker.Server;
 using RedisMQ.Broker.Transport;
 using Xunit;
@@ -60,6 +61,20 @@ public sealed class TlsTransportTests
             CertificatePath = certs.ServerCertPemPath,
             CertificateKeyPath = missing,
         }));
+    }
+
+    [Fact]
+    public void Invalid_certificate_path_is_reported_as_configuration_error()
+    {
+        using var certs = new TestCertificates();
+        BrokerTlsOptions options = ServerOptions(certs);
+        options.CertificateReloadInterval = TimeSpan.Zero;
+        options.CertificatePath = "C:\\bad\0path";
+
+        BrokerConfigurationException failure = Assert.Throws<BrokerConfigurationException>(
+            () => new TlsSocketListener(options));
+
+        Assert.Contains("does not exist", failure.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -221,6 +236,57 @@ public sealed class TlsTransportTests
             byte[] payload = [13, 14];
             await ssl.WriteAsync(payload, TestContext.Current.CancellationToken);
             Assert.Equal(payload, await TlsTestClient.ReadExactlyAsync(side.Reader, payload.Length));
+        }
+    }
+
+    [Fact]
+    public async Task Disposing_the_listener_ends_a_pending_accept_with_null()
+    {
+        using var certs = new TestCertificates();
+        BrokerTlsOptions options = ServerOptions(certs);
+        options.CertificateReloadInterval = TimeSpan.Zero;
+        var listener = new TlsSocketListener(options);
+
+        ValueTask<TransportSide?> pending = listener.AcceptAsync(TestContext.Current.CancellationToken);
+        await listener.DisposeAsync();
+
+        Assert.Null(await pending.AsTask().WaitAsync(
+            TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+        Assert.Null(await listener.AcceptAsync(TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task Poller_recovers_after_a_failed_reload()
+    {
+        using var certs = new TestCertificates();
+        using var diag = new BrokerDiagnostics("reload-poller-recover");
+        using var meter = new MeterCollector();
+        BrokerTlsOptions options = ServerOptions(certs);
+        options.CertificateReloadInterval = TimeSpan.FromMilliseconds(50);
+        await using var listener = new TlsSocketListener(options, diag);
+
+        certs.CorruptServerPfx();
+        await TlsTestClient.WaitUntilAsync(
+            () => meter.For("redismq.tls.certificate.reloads").Any(
+                r => r.Tags["broker.instance"] is "reload-poller-recover"
+                    && (string?)r.Tags["result"] == "failure"),
+            TimeSpan.FromSeconds(5));
+
+        certs.ReplaceServerPfx();
+        await TlsTestClient.WaitUntilAsync(
+            () => meter.For("redismq.tls.certificate.reloads").Any(
+                r => r.Tags["broker.instance"] is "reload-poller-recover"
+                    && (string?)r.Tags["result"] == "success"),
+            TimeSpan.FromSeconds(5));
+
+        ValueTask<TransportSide?> accepted = listener.AcceptAsync(TestContext.Current.CancellationToken);
+        (TcpClient tcp, SslStream ssl) = await TlsTestClient.ConnectAsync(
+            listener.AnnouncedPort, cancellationToken: TestContext.Current.CancellationToken);
+        using (tcp)
+        using (ssl)
+        {
+            Assert.Equal("CN=localhost-rotated", TlsTestClient.Subject(ssl));
+            _ = Assert.IsType<TransportSide>(await accepted);
         }
     }
 
