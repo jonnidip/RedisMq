@@ -1,6 +1,3 @@
-using System;
-using System.Collections.Generic;
-using System.Linq;
 using RedisMQ.Broker.Codec;
 using RedisMQ.Broker.Diagnostics;
 using RedisMQ.Broker.Memory;
@@ -31,7 +28,7 @@ public sealed class CapabilityProfileTests
     [Fact]
     public void Standard_self_managed_redis_7_classifies_with_ack_window_and_reclaim_command()
     {
-        RedisCapabilities capabilities = RedisCapabilityClassifier.Classify(StandardFacts());
+        var capabilities = RedisCapabilityClassifier.Classify(StandardFacts());
 
         Assert.Equal(RedisDeploymentProfile.Standard, capabilities.Profile);
         Assert.False(capabilities.Experimental);
@@ -55,23 +52,23 @@ public sealed class CapabilityProfileTests
     [Fact]
     public void Aof_ack_window_is_zero_for_always_and_null_when_aof_or_fsync_is_unknown()
     {
-        RedisProbeFacts always = StandardFacts() with { AofFsync = "always" };
+        var always = StandardFacts() with { AofFsync = "always" };
         Assert.Equal(TimeSpan.Zero, RedisCapabilityClassifier.Classify(always).AofAckWindow);
 
-        RedisProbeFacts disabled = StandardFacts() with { AofEnabled = false };
+        var disabled = StandardFacts() with { AofEnabled = false };
         Assert.Null(RedisCapabilityClassifier.Classify(disabled).AofAckWindow);
 
-        RedisProbeFacts unknownFsync = StandardFacts() with { AofFsync = null };
+        var unknownFsync = StandardFacts() with { AofFsync = null };
         Assert.Null(RedisCapabilityClassifier.Classify(unknownFsync).AofAckWindow);
 
-        RedisProbeFacts noFsync = StandardFacts() with { AofFsync = "no" };
+        var noFsync = StandardFacts() with { AofFsync = "no" };
         Assert.Null(RedisCapabilityClassifier.Classify(noFsync).AofAckWindow);
     }
 
     [Fact]
     public void ElastiCache_host_classifies_managed_experimental_and_service_governed()
     {
-        RedisCapabilities capabilities = RedisCapabilityClassifier.Classify(
+        var capabilities = RedisCapabilityClassifier.Classify(
             StandardFacts() with
             {
                 Host = "my.cache.amazonaws.com",
@@ -99,7 +96,7 @@ public sealed class CapabilityProfileTests
     [Fact]
     public void Restricted_config_on_unknown_host_still_classifies_managed()
     {
-        RedisCapabilities capabilities = RedisCapabilityClassifier.Classify(
+        var capabilities = RedisCapabilityClassifier.Classify(
             StandardFacts() with { ConfigAccessible = false, MaxMemoryPolicy = null });
 
         Assert.Equal(RedisDeploymentProfile.Managed, capabilities.Profile);
@@ -111,7 +108,7 @@ public sealed class CapabilityProfileTests
     [Fact]
     public void Upstash_classifies_serverless_and_only_uses_autoclaim_when_confirmed()
     {
-        RedisCapabilities confirmed = RedisCapabilityClassifier.Classify(
+        var confirmed = RedisCapabilityClassifier.Classify(
             StandardFacts() with
             {
                 Host = "eu1.upstash.io",
@@ -127,7 +124,7 @@ public sealed class CapabilityProfileTests
         Assert.Equal("XAUTOCLAIM", confirmed.ReclaimCommand);
         Assert.True(confirmed.PersistenceGovernedByService);
 
-        RedisCapabilities old = RedisCapabilityClassifier.Classify(
+        var old = RedisCapabilityClassifier.Classify(
             StandardFacts() with
             {
                 Host = "eu1.upstash.io",
@@ -139,7 +136,7 @@ public sealed class CapabilityProfileTests
             });
         Assert.Equal("XCLAIM", old.ReclaimCommand);
 
-        RedisCapabilities unknown = RedisCapabilityClassifier.Classify(
+        var unknown = RedisCapabilityClassifier.Classify(
             StandardFacts() with
             {
                 Host = "eu1.upstash.io",
@@ -156,13 +153,13 @@ public sealed class CapabilityProfileTests
     [Fact]
     public void Cluster_precedence_keeps_self_managed_standard_and_provider_managed_experimental()
     {
-        RedisCapabilities selfManaged = RedisCapabilityClassifier.Classify(
+        var selfManaged = RedisCapabilityClassifier.Classify(
             StandardFacts() with { ClusterEnabled = true, ClusterState = "ok" });
         Assert.Equal(RedisDeploymentProfile.Cluster, selfManaged.Profile);
         Assert.False(selfManaged.Experimental);
         Assert.False(selfManaged.PersistenceGovernedByService);
 
-        RedisCapabilities hosted = RedisCapabilityClassifier.Classify(
+        var hosted = RedisCapabilityClassifier.Classify(
             StandardFacts() with
             {
                 ProviderHint = "ElastiCache",
@@ -179,14 +176,14 @@ public sealed class CapabilityProfileTests
     [Fact]
     public void Explicit_profile_override_beats_detection()
     {
-        RedisCapabilities standard = RedisCapabilityClassifier.Classify(
+        var standard = RedisCapabilityClassifier.Classify(
             StandardFacts() with { ProviderHint = "Upstash" },
             RedisDeploymentProfile.Standard);
         Assert.Equal(RedisDeploymentProfile.Standard, standard.Profile);
         Assert.Equal("Upstash", standard.Provider);
         Assert.True(standard.Experimental);
 
-        RedisCapabilities serverless = RedisCapabilityClassifier.Classify(
+        var serverless = RedisCapabilityClassifier.Classify(
             StandardFacts(),
             RedisDeploymentProfile.Serverless);
         Assert.Equal(RedisDeploymentProfile.Serverless, serverless.Profile);
@@ -215,7 +212,7 @@ public sealed class CapabilityProfileTests
         Assert.Null(RedisCapabilityClassifier.ParseVersion("not-a-version"));
         Assert.Null(RedisCapabilityClassifier.ParseVersion(null));
 
-        string info = "# Server\r\nredis_version:7.4.12\r\nvalkey_version:8.0.1\r\n\r\nredis_mode:standalone\r\n";
+        var info = "# Server\r\nredis_version:7.4.12\r\nvalkey_version:8.0.1\r\n\r\nredis_mode:standalone\r\n";
         Assert.Equal("7.4.12", RedisCapabilityClassifier.TryParseInfo(info, "redis_version"));
         Assert.Equal("standalone", RedisCapabilityClassifier.TryParseInfo(info, "redis_mode"));
         Assert.Null(RedisCapabilityClassifier.TryParseInfo(info, "missing"));
@@ -241,8 +238,8 @@ public sealed class CapabilityProfileTests
     [Fact]
     public void Probe_returns_profile_and_no_error_against_live_redis()
     {
-        IDatabase db = TryConnectRedis();
-        RedisCapabilities capabilities = RedisCapabilityProbe.Probe(db);
+        var db = TryConnectRedis();
+        var capabilities = RedisCapabilityProbe.Probe(db);
 
         Assert.NotNull(capabilities);
         Assert.Null(capabilities.ProbeError);
@@ -271,7 +268,7 @@ public sealed class CapabilityProfileTests
     [Fact]
     public void Gate_reports_probe_failure()
     {
-        RedisCapabilities capabilities = RedisCapabilityClassifier.Classify(
+        var capabilities = RedisCapabilityClassifier.Classify(
             StandardFacts() with
             {
                 ProbeError = "RedisConnectionException: Redis endpoint is not connected",
@@ -279,7 +276,7 @@ public sealed class CapabilityProfileTests
                 AofEnabled = null,
             });
 
-        RedisDurabilityIssue issue = Assert.Single(RedisDurabilityGate.Evaluate(capabilities));
+        var issue = Assert.Single(RedisDurabilityGate.Evaluate(capabilities));
         Assert.Equal(RedisDurabilityIssueKind.ProbeFailed, issue.Kind);
         Assert.Contains("not connected", issue.Detail);
     }
@@ -287,7 +284,7 @@ public sealed class CapabilityProfileTests
     [Fact]
     public void Gate_reports_eviction_policy_for_any_profile()
     {
-        RedisCapabilities managed = RedisCapabilityClassifier.Classify(
+        var managed = RedisCapabilityClassifier.Classify(
             StandardFacts() with
             {
                 ProviderHint = "ElastiCache",
@@ -297,11 +294,11 @@ public sealed class CapabilityProfileTests
                 AofFsync = null,
             });
 
-        RedisDurabilityIssue issue = Assert.Single(RedisDurabilityGate.Evaluate(managed));
+        var issue = Assert.Single(RedisDurabilityGate.Evaluate(managed));
         Assert.Equal(RedisDurabilityIssueKind.Eviction, issue.Kind);
         Assert.Contains("allkeys-lru", issue.Detail);
 
-        RedisCapabilities safe = RedisCapabilityClassifier.Classify(
+        var safe = RedisCapabilityClassifier.Classify(
             StandardFacts() with { MaxMemoryPolicy = "noeviction" });
         Assert.Empty(RedisDurabilityGate.Evaluate(safe));
     }
@@ -309,25 +306,25 @@ public sealed class CapabilityProfileTests
     [Fact]
     public void Gate_requires_aof_for_standard_and_self_managed_cluster()
     {
-        RedisCapabilities standardDisabled = RedisCapabilityClassifier.Classify(
+        var standardDisabled = RedisCapabilityClassifier.Classify(
             StandardFacts() with { AofEnabled = false });
-        RedisDurabilityIssue standardIssue = Assert.Single(
+        var standardIssue = Assert.Single(
             RedisDurabilityGate.Evaluate(standardDisabled));
         Assert.Equal(RedisDurabilityIssueKind.MissingAof, standardIssue.Kind);
 
-        RedisCapabilities standardNoFsync = RedisCapabilityClassifier.Classify(
+        var standardNoFsync = RedisCapabilityClassifier.Classify(
             StandardFacts() with { AofFsync = "no" });
         Assert.Equal(
             RedisDurabilityIssueKind.MissingAof,
             Assert.Single(RedisDurabilityGate.Evaluate(standardNoFsync)).Kind);
 
-        RedisCapabilities clusterDisabled = RedisCapabilityClassifier.Classify(
+        var clusterDisabled = RedisCapabilityClassifier.Classify(
             StandardFacts() with { ClusterEnabled = true, ClusterState = "ok", AofEnabled = false });
-        RedisDurabilityIssue clusterIssue = Assert.Single(
+        var clusterIssue = Assert.Single(
             RedisDurabilityGate.Evaluate(clusterDisabled));
         Assert.Equal(RedisDurabilityIssueKind.ClusterNonAof, clusterIssue.Kind);
 
-        RedisCapabilities clusterNoFsync = RedisCapabilityClassifier.Classify(
+        var clusterNoFsync = RedisCapabilityClassifier.Classify(
             StandardFacts() with { ClusterEnabled = true, ClusterState = "ok", AofFsync = "no" });
         Assert.Equal(
             RedisDurabilityIssueKind.ClusterNonAof,
@@ -337,7 +334,7 @@ public sealed class CapabilityProfileTests
     [Fact]
     public void Gate_skips_aof_checks_when_the_cloud_service_governs_persistence()
     {
-        RedisCapabilities managed = RedisCapabilityClassifier.Classify(
+        var managed = RedisCapabilityClassifier.Classify(
             StandardFacts() with
             {
                 ProviderHint = "ElastiCache",
@@ -347,7 +344,7 @@ public sealed class CapabilityProfileTests
             });
         Assert.Empty(RedisDurabilityGate.Evaluate(managed));
 
-        RedisCapabilities serverless = RedisCapabilityClassifier.Classify(
+        var serverless = RedisCapabilityClassifier.Classify(
             StandardFacts() with
             {
                 ProviderHint = "Upstash",
@@ -357,7 +354,7 @@ public sealed class CapabilityProfileTests
             });
         Assert.Empty(RedisDurabilityGate.Evaluate(serverless));
 
-        RedisCapabilities hostedCluster = RedisCapabilityClassifier.Classify(
+        var hostedCluster = RedisCapabilityClassifier.Classify(
             StandardFacts() with
             {
                 ProviderHint = "ElastiCache",
@@ -373,10 +370,10 @@ public sealed class CapabilityProfileTests
     [Fact]
     public void Gate_refuse_throws_with_profile_and_remediation()
     {
-        RedisCapabilities capabilities = RedisCapabilityClassifier.Classify(
+        var capabilities = RedisCapabilityClassifier.Classify(
             StandardFacts() with { AofEnabled = false });
 
-        BrokerConfigurationException ex = Assert.Throws<BrokerConfigurationException>(
+        var ex = Assert.Throws<BrokerConfigurationException>(
             () => RedisDurabilityGate.Enforce(
                 capabilities, RedisDurabilityPolicy.Refuse, new BrokerDiagnostics("gate")));
 
@@ -388,14 +385,14 @@ public sealed class CapabilityProfileTests
     [Fact]
     public void Gate_warn_logs_warning_and_off_is_silent()
     {
-        RedisCapabilities capabilities = RedisCapabilityClassifier.Classify(
+        var capabilities = RedisCapabilityClassifier.Classify(
             StandardFacts() with { AofEnabled = false });
 
         var sink = new RedisRecordingLogSink();
         using var diag = new BrokerDiagnostics("gate-warn", sink);
         RedisDurabilityGate.Enforce(capabilities, RedisDurabilityPolicy.Warn, diag);
 
-        BrokerLogEntry warning = Assert.Single(sink.Entries);
+        var warning = Assert.Single(sink.Entries);
         Assert.Equal(BrokerLogEvent.RedisDurabilityWarning, warning.Event);
         Assert.Equal(BrokerLogLevel.Warning, warning.Level);
         Assert.NotNull(warning.Data);
@@ -410,7 +407,7 @@ public sealed class CapabilityProfileTests
 
         var cleanSink = new RedisRecordingLogSink();
         using var cleanDiag = new BrokerDiagnostics("gate-clean", cleanSink);
-        RedisCapabilities safe = RedisCapabilityClassifier.Classify(StandardFacts());
+        var safe = RedisCapabilityClassifier.Classify(StandardFacts());
         RedisDurabilityGate.Enforce(safe, RedisDurabilityPolicy.Warn, cleanDiag);
         Assert.Empty(cleanSink.Entries);
     }
@@ -419,7 +416,7 @@ public sealed class CapabilityProfileTests
     public async Task Engine_without_database_has_no_capabilities_or_health_profile()
     {
         await using var engine = new RedisStreamRouteEngine(null!, ["/"], replayOnStart: false);
-        EngineHealth health = engine.GetEngineHealth();
+        var health = engine.GetEngineHealth();
 
         Assert.Null(engine.Capabilities);
         Assert.Null(health.Profile);
@@ -429,10 +426,10 @@ public sealed class CapabilityProfileTests
     [Fact]
     public async Task Engine_probes_capabilities_logs_profile_and_surfaces_health()
     {
-        IDatabase db = TryConnectRedis();
+        var db = TryConnectRedis();
         var sink = new RedisRecordingLogSink();
         using var diag = new BrokerDiagnostics("profile-engine", sink);
-        string vhost = $"/profile-{Guid.NewGuid():N}";
+        var vhost = $"/profile-{Guid.NewGuid():N}";
         await using var engine = new RedisStreamRouteEngine(
             db,
             [vhost],
@@ -440,14 +437,14 @@ public sealed class CapabilityProfileTests
             enforceEvictionGate: false,
             diagnostics: diag);
 
-        RedisCapabilities? capabilities = engine.Capabilities;
+        var capabilities = engine.Capabilities;
         Assert.NotNull(capabilities);
-        Assert.Null(capabilities!.ProbeError);
-        EngineHealth health = engine.GetEngineHealth();
+        Assert.Null(capabilities.ProbeError);
+        var health = engine.GetEngineHealth();
         Assert.Equal(capabilities.Profile.ToString().ToLowerInvariant(), health.Profile);
         Assert.Equal(capabilities.Experimental, health.ProfileExperimental);
 
-        BrokerLogEntry detected = Assert.Single(
+        var detected = Assert.Single(
             sink.Entries, entry => entry.Event == BrokerLogEvent.RedisProfileDetected);
         Assert.Equal(BrokerLogLevel.Information, detected.Level);
         Assert.Contains(detected.Data!, pair => pair.Key == "profile"
@@ -457,7 +454,7 @@ public sealed class CapabilityProfileTests
     [Fact]
     public void Probe_denied_config_falls_back_to_info_and_classifies_managed()
     {
-        IScriptedDatabase db = ScriptedRedis.Create((command, args) =>
+        var db = ScriptedRedis.Create((command, args) =>
         {
             switch (command.ToUpperInvariant())
             {
@@ -477,7 +474,7 @@ public sealed class CapabilityProfileTests
             }
         });
 
-        RedisCapabilities capabilities = RedisCapabilityProbe.Probe(db);
+        var capabilities = RedisCapabilityProbe.Probe(db);
 
         Assert.Equal(RedisDeploymentProfile.Managed, capabilities.Profile);
         Assert.True(capabilities.Experimental);
@@ -494,8 +491,8 @@ public sealed class CapabilityProfileTests
     [Fact]
     public void Probe_denied_cluster_info_falls_back_to_info_cluster()
     {
-        int clusterInfoCalls = 0;
-        IScriptedDatabase db = ScriptedRedis.Create((command, args) =>
+        var clusterInfoCalls = 0;
+        var db = ScriptedRedis.Create((command, args) =>
         {
             switch (command.ToUpperInvariant())
             {
@@ -521,7 +518,7 @@ public sealed class CapabilityProfileTests
             }
         });
 
-        RedisCapabilities capabilities = RedisCapabilityProbe.Probe(db);
+        var capabilities = RedisCapabilityProbe.Probe(db);
 
         Assert.Equal(1, clusterInfoCalls);
         Assert.Equal(RedisDeploymentProfile.Cluster, capabilities.Profile);
@@ -533,7 +530,7 @@ public sealed class CapabilityProfileTests
     [Fact]
     public void Probe_config_connection_failure_leaves_config_unknown_and_records_probe_error()
     {
-        IScriptedDatabase db = ScriptedRedis.Create((command, args) =>
+        var db = ScriptedRedis.Create((command, args) =>
         {
             switch (command.ToUpperInvariant())
             {
@@ -553,7 +550,7 @@ public sealed class CapabilityProfileTests
             }
         });
 
-        RedisCapabilities capabilities = RedisCapabilityProbe.Probe(db);
+        var capabilities = RedisCapabilityProbe.Probe(db);
 
         Assert.Equal(RedisDeploymentProfile.Standard, capabilities.Profile);
         Assert.False(capabilities.Experimental);
@@ -562,14 +559,14 @@ public sealed class CapabilityProfileTests
         Assert.Contains("RedisConnectionException", capabilities.ProbeError);
         Assert.Equal("noeviction", capabilities.MaxMemoryPolicy);
         Assert.True(capabilities.AofEnabled);
-        RedisDurabilityIssue issue = Assert.Single(RedisDurabilityGate.Evaluate(capabilities));
+        var issue = Assert.Single(RedisDurabilityGate.Evaluate(capabilities));
         Assert.Equal(RedisDurabilityIssueKind.ProbeFailed, issue.Kind);
     }
 
     [Fact]
     public void Probe_denied_command_info_leaves_command_facts_unknown_and_uses_version_fallback()
     {
-        IScriptedDatabase db = ScriptedRedis.Create((command, args) =>
+        var db = ScriptedRedis.Create((command, args) =>
         {
             switch (command.ToUpperInvariant())
             {
@@ -588,7 +585,7 @@ public sealed class CapabilityProfileTests
             }
         });
 
-        RedisCapabilities capabilities = RedisCapabilityProbe.Probe(db);
+        var capabilities = RedisCapabilityProbe.Probe(db);
 
         Assert.Equal(RedisDeploymentProfile.Standard, capabilities.Profile);
         Assert.True(capabilities.ConfigAccessible);
@@ -607,7 +604,7 @@ public sealed class CapabilityProfileTests
     public void Probe_command_info_null_or_empty_entry_marks_unsupported_and_errors_unknown(
         bool emptyEntry)
     {
-        IScriptedDatabase db = ScriptedRedis.Create((command, args) =>
+        var db = ScriptedRedis.Create((command, args) =>
         {
             switch (command.ToUpperInvariant())
             {
@@ -636,7 +633,7 @@ public sealed class CapabilityProfileTests
             }
         });
 
-        RedisCapabilities capabilities = RedisCapabilityProbe.Probe(db);
+        var capabilities = RedisCapabilityProbe.Probe(db);
 
         Assert.Null(capabilities.ProbeError);
         Assert.False(capabilities.BlockingCommandsSupported);
@@ -648,7 +645,7 @@ public sealed class CapabilityProfileTests
     [Fact]
     public void Restricted_config_on_self_managed_cluster_skips_aof_gate()
     {
-        RedisCapabilities capabilities = RedisCapabilityClassifier.Classify(
+        var capabilities = RedisCapabilityClassifier.Classify(
             StandardFacts() with
             {
                 ClusterEnabled = true,
@@ -668,19 +665,19 @@ public sealed class CapabilityProfileTests
     [Fact]
     public void Gate_aggregates_eviction_and_missing_aof_issues_in_refusal()
     {
-        RedisCapabilities capabilities = RedisCapabilityClassifier.Classify(
+        var capabilities = RedisCapabilityClassifier.Classify(
             StandardFacts() with
             {
                 MaxMemoryPolicy = "allkeys-lru",
                 AofEnabled = false,
             });
 
-        IReadOnlyList<RedisDurabilityIssue> issues = RedisDurabilityGate.Evaluate(capabilities);
+        var issues = RedisDurabilityGate.Evaluate(capabilities);
         Assert.Equal(2, issues.Count);
         Assert.Contains(issues, issue => issue.Kind == RedisDurabilityIssueKind.Eviction);
         Assert.Contains(issues, issue => issue.Kind == RedisDurabilityIssueKind.MissingAof);
 
-        BrokerConfigurationException ex = Assert.Throws<BrokerConfigurationException>(
+        var ex = Assert.Throws<BrokerConfigurationException>(
             () => RedisDurabilityGate.Enforce(
                 capabilities, RedisDurabilityPolicy.Refuse, new BrokerDiagnostics("gate-multi")));
         Assert.Contains("allkeys-lru", ex.Message);
@@ -690,11 +687,11 @@ public sealed class CapabilityProfileTests
     [Fact]
     public async Task Engine_refuses_unsafe_capabilities_by_default_and_warn_logs_all_issues()
     {
-        IScriptedDatabase db = ScriptedRedis.Create(UnsafeHandler);
+        var db = ScriptedRedis.Create(UnsafeHandler);
         var refuseSink = new RedisRecordingLogSink();
         using var refuseDiag = new BrokerDiagnostics("engine-refuse", refuseSink);
 
-        BrokerConfigurationException ex = Assert.Throws<BrokerConfigurationException>(
+        var ex = Assert.Throws<BrokerConfigurationException>(
             () => new RedisStreamRouteEngine(
                 db, ["/"], replayOnStart: false, diagnostics: refuseDiag));
         Assert.Contains("allkeys-lru", ex.Message);
@@ -715,14 +712,14 @@ public sealed class CapabilityProfileTests
             });
 
         Assert.NotNull(engine.Capabilities);
-        EngineHealth health = engine.GetEngineHealth();
+        var health = engine.GetEngineHealth();
         Assert.Equal("standard", health.Profile);
         Assert.False(health.ProfileExperimental);
         Assert.Contains(
             warnSink.Entries,
             entry => entry.Event == BrokerLogEvent.RedisProfileDetected
                 && entry.Level == BrokerLogLevel.Information);
-        BrokerLogEntry warning = Assert.Single(
+        var warning = Assert.Single(
             warnSink.Entries, entry => entry.Event == BrokerLogEvent.RedisDurabilityWarning);
         Assert.Equal(BrokerLogLevel.Warning, warning.Level);
         Assert.Contains(
@@ -735,7 +732,7 @@ public sealed class CapabilityProfileTests
     [Fact]
     public async Task Engine_profile_override_is_exposed_and_controls_durability_gate()
     {
-        IScriptedDatabase db = ScriptedRedis.Create((command, args) =>
+        var db = ScriptedRedis.Create((command, args) =>
         {
             switch (command.ToUpperInvariant())
             {
@@ -760,7 +757,7 @@ public sealed class CapabilityProfileTests
             }
         });
 
-        BrokerConfigurationException exception = Assert.Throws<BrokerConfigurationException>(
+        var exception = Assert.Throws<BrokerConfigurationException>(
             () => new RedisStreamRouteEngine(db, ["/"], replayOnStart: false));
         Assert.Contains("standard", exception.Message);
         Assert.Contains("AOF persistence is disabled", exception.Message);
@@ -778,7 +775,7 @@ public sealed class CapabilityProfileTests
         Assert.Equal(RedisDeploymentProfile.Managed, engine.Capabilities!.Profile);
         Assert.False(engine.Capabilities.AofEnabled);
         Assert.True(engine.Capabilities.PersistenceGovernedByService);
-        EngineHealth health = engine.GetEngineHealth();
+        var health = engine.GetEngineHealth();
         Assert.Equal("managed", health.Profile);
         Assert.True(health.ProfileExperimental);
     }
@@ -787,7 +784,7 @@ public sealed class CapabilityProfileTests
     public async Task Engine_xack_command_does_not_append_a_null_argument()
     {
         var xackArguments = new TaskCompletionSource<object[]>(TaskCreationOptions.RunContinuationsAsynchronously);
-        IScriptedDatabase db = ScriptedRedis.Create((command, args) =>
+        var db = ScriptedRedis.Create((command, args) =>
         {
             if (command.Equals("XACK", StringComparison.OrdinalIgnoreCase))
             {
@@ -800,15 +797,15 @@ public sealed class CapabilityProfileTests
         await using var engine = new RedisStreamRouteEngine(
             db, ["/"], replayOnStart: false, enforceEvictionGate: false);
         engine.DeclareQueue(new QueueInfo("/", "q"));
-        EnqueueReceipt receipt = engine.Enqueue("/", "q", new ContentProperties(), [1], "", "q");
+        var receipt = engine.Enqueue("/", "q", new ContentProperties(), [1], "", "q");
         Assert.True(await receipt.Durable);
 
         Assert.Equal(
             GetClaimOutcome.Claimed,
-            engine.TryClaimForGet("/", "q", out InMemoryMessage? claimed, out _));
+            engine.TryClaimForGet("/", "q", out var claimed, out _));
         engine.Acknowledge("/", "q", claimed!);
 
-        object[] args = await xackArguments.Task.WaitAsync(
+        var args = await xackArguments.Task.WaitAsync(
             TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
         Assert.Equal(3, args.Length);
@@ -820,7 +817,7 @@ public sealed class CapabilityProfileTests
     [Fact]
     public async Task Engine_enforceEvictionGate_false_overrides_refuse_policy()
     {
-        IScriptedDatabase db = ScriptedRedis.Create(UnsafeHandler);
+        var db = ScriptedRedis.Create(UnsafeHandler);
         var sink = new RedisRecordingLogSink();
         using var diag = new BrokerDiagnostics("engine-opt-out", sink);
 
@@ -841,7 +838,7 @@ public sealed class CapabilityProfileTests
     [Fact]
     public async Task Engine_probe_connection_failure_after_partial_detection_omits_profile_from_health_and_detection_log()
     {
-        IScriptedDatabase db = ScriptedRedis.Create((command, args) =>
+        var db = ScriptedRedis.Create((command, args) =>
         {
             switch (command.ToUpperInvariant())
             {
@@ -874,7 +871,7 @@ public sealed class CapabilityProfileTests
         Assert.NotNull(engine.Capabilities!.ProbeError);
         Assert.Equal(RedisDeploymentProfile.Standard, engine.Capabilities.Profile);
         Assert.Contains("RedisConnectionException", engine.Capabilities.ProbeError);
-        EngineHealth health = engine.GetEngineHealth();
+        var health = engine.GetEngineHealth();
         Assert.Null(health.Profile);
         Assert.Null(health.ProfileExperimental);
         Assert.DoesNotContain(
@@ -889,8 +886,8 @@ public sealed class CapabilityProfileTests
         string expectedProbeError,
         int expectedPingCalls)
     {
-        int pingCalls = 0;
-        IScriptedDatabase db = ScriptedRedis.Create((command, _) =>
+        var pingCalls = 0;
+        var db = ScriptedRedis.Create((command, _) =>
         {
             if (command.Equals("PING", StringComparison.OrdinalIgnoreCase))
             {
@@ -914,7 +911,7 @@ public sealed class CapabilityProfileTests
         Assert.NotNull(engine.Capabilities);
         Assert.Contains(expectedProbeError, engine.Capabilities!.ProbeError);
         Assert.Equal(expectedPingCalls, pingCalls);
-        EngineHealth health = engine.GetEngineHealth();
+        var health = engine.GetEngineHealth();
         Assert.Null(health.Profile);
         Assert.Null(health.ProfileExperimental);
         Assert.DoesNotContain(
@@ -954,13 +951,13 @@ public sealed class CapabilityProfileTests
     [Fact]
     public void Probe_resolves_dns_and_missing_endpoints_for_provider_hint()
     {
-        IScriptedDatabase dns = ScriptedRedis.Create(HealthyHandler, host: "eu1.upstash.io");
-        RedisCapabilities hosted = RedisCapabilityProbe.Probe(dns);
+        var dns = ScriptedRedis.Create(HealthyHandler, host: "eu1.upstash.io");
+        var hosted = RedisCapabilityProbe.Probe(dns);
         Assert.Equal("Upstash", hosted.Provider);
         Assert.Equal(RedisDeploymentProfile.Serverless, hosted.Profile);
 
-        IScriptedDatabase noEndpoint = ScriptedRedis.Create(HealthyHandler, host: null);
-        RedisCapabilities none = RedisCapabilityProbe.Probe(noEndpoint);
+        var noEndpoint = ScriptedRedis.Create(HealthyHandler, host: null);
+        var none = RedisCapabilityProbe.Probe(noEndpoint);
         Assert.Null(none.Provider);
         Assert.Equal(RedisDeploymentProfile.Standard, none.Profile);
     }
@@ -968,7 +965,7 @@ public sealed class CapabilityProfileTests
     [Fact]
     public void Probe_info_redis_mode_cluster_marks_cluster_even_without_cluster_info()
     {
-        IScriptedDatabase db = ScriptedRedis.Create((command, args) =>
+        var db = ScriptedRedis.Create((command, args) =>
         {
             if (command.Equals("INFO", StringComparison.OrdinalIgnoreCase)
                 && args.Length > 0 && args[0]?.ToString() == "server")
@@ -990,7 +987,7 @@ public sealed class CapabilityProfileTests
             return HealthyHandler(command, args);
         });
 
-        RedisCapabilities capabilities = RedisCapabilityProbe.Probe(db);
+        var capabilities = RedisCapabilityProbe.Probe(db);
 
         Assert.Equal(RedisDeploymentProfile.Cluster, capabilities.Profile);
         Assert.True(capabilities.ClusterEnabled);
@@ -1002,7 +999,7 @@ public sealed class CapabilityProfileTests
     [Fact]
     public void Probe_cluster_info_connection_failure_records_error_and_falls_back_to_info()
     {
-        IScriptedDatabase db = ScriptedRedis.Create((command, args) =>
+        var db = ScriptedRedis.Create((command, args) =>
         {
             if (command.Equals("CLUSTER", StringComparison.OrdinalIgnoreCase))
             {
@@ -1019,21 +1016,21 @@ public sealed class CapabilityProfileTests
             return HealthyHandler(command, args);
         });
 
-        RedisCapabilities capabilities = RedisCapabilityProbe.Probe(db);
+        var capabilities = RedisCapabilityProbe.Probe(db);
 
         Assert.Equal(RedisDeploymentProfile.Standard, capabilities.Profile);
         Assert.False(capabilities.ClusterEnabled);
         Assert.Null(capabilities.ClusterState);
         Assert.NotNull(capabilities.ProbeError);
         Assert.Contains("RedisConnectionException", capabilities.ProbeError);
-        RedisDurabilityIssue issue = Assert.Single(RedisDurabilityGate.Evaluate(capabilities));
+        var issue = Assert.Single(RedisDurabilityGate.Evaluate(capabilities));
         Assert.Equal(RedisDurabilityIssueKind.ProbeFailed, issue.Kind);
     }
 
     [Fact]
     public void Probe_config_appendonly_connection_failure_leaves_aof_unknown_and_records_error()
     {
-        IScriptedDatabase db = ScriptedRedis.Create((command, args) =>
+        var db = ScriptedRedis.Create((command, args) =>
         {
             if (command.Equals("CONFIG", StringComparison.OrdinalIgnoreCase)
                 && args.Length > 1 && args[1]?.ToString() == "appendonly")
@@ -1051,7 +1048,7 @@ public sealed class CapabilityProfileTests
             return HealthyHandler(command, args);
         });
 
-        RedisCapabilities capabilities = RedisCapabilityProbe.Probe(db);
+        var capabilities = RedisCapabilityProbe.Probe(db);
 
         Assert.Equal(RedisDeploymentProfile.Standard, capabilities.Profile);
         Assert.Null(capabilities.ConfigAccessible);
@@ -1065,7 +1062,7 @@ public sealed class CapabilityProfileTests
     [Fact]
     public void Probe_config_appendfsync_connection_failure_leaves_fsync_unknown_and_records_error()
     {
-        IScriptedDatabase db = ScriptedRedis.Create((command, args) =>
+        var db = ScriptedRedis.Create((command, args) =>
         {
             if (command.Equals("CONFIG", StringComparison.OrdinalIgnoreCase)
                 && args.Length > 1 && args[1]?.ToString() == "appendfsync")
@@ -1077,7 +1074,7 @@ public sealed class CapabilityProfileTests
             return HealthyHandler(command, args);
         });
 
-        RedisCapabilities capabilities = RedisCapabilityProbe.Probe(db);
+        var capabilities = RedisCapabilityProbe.Probe(db);
 
         Assert.Equal(RedisDeploymentProfile.Standard, capabilities.Profile);
         Assert.Null(capabilities.ConfigAccessible);
@@ -1091,7 +1088,7 @@ public sealed class CapabilityProfileTests
     [Fact]
     public void Probe_command_connection_failure_leaves_command_facts_unknown_and_records_error()
     {
-        IScriptedDatabase db = ScriptedRedis.Create((command, args) =>
+        var db = ScriptedRedis.Create((command, args) =>
         {
             if (command.Equals("COMMAND", StringComparison.OrdinalIgnoreCase))
             {
@@ -1102,7 +1099,7 @@ public sealed class CapabilityProfileTests
             return HealthyHandler(command, args);
         });
 
-        RedisCapabilities capabilities = RedisCapabilityProbe.Probe(db);
+        var capabilities = RedisCapabilityProbe.Probe(db);
 
         Assert.Equal(RedisDeploymentProfile.Standard, capabilities.Profile);
         Assert.Null(capabilities.BlockingCommandsSupported);
@@ -1115,7 +1112,7 @@ public sealed class CapabilityProfileTests
     [Fact]
     public void Probe_info_connection_failure_records_error_and_leaves_version_unknown()
     {
-        IScriptedDatabase db = ScriptedRedis.Create((command, args) =>
+        var db = ScriptedRedis.Create((command, args) =>
         {
             if (command.Equals("INFO", StringComparison.OrdinalIgnoreCase)
                 && args.Length > 0 && args[0]?.ToString() == "server")
@@ -1133,7 +1130,7 @@ public sealed class CapabilityProfileTests
             return HealthyHandler(command, args);
         });
 
-        RedisCapabilities capabilities = RedisCapabilityProbe.Probe(db);
+        var capabilities = RedisCapabilityProbe.Probe(db);
 
         Assert.Equal(RedisDeploymentProfile.Standard, capabilities.Profile);
         Assert.Null(capabilities.RedisVersion);
@@ -1146,7 +1143,7 @@ public sealed class CapabilityProfileTests
     [Fact]
     public void Probe_sanitizes_and_truncates_a_long_ping_failure()
     {
-        IScriptedDatabase db = ScriptedRedis.Create((command, _) =>
+        var db = ScriptedRedis.Create((command, _) =>
         {
             if (command.Equals("PING", StringComparison.OrdinalIgnoreCase))
             {
@@ -1157,7 +1154,7 @@ public sealed class CapabilityProfileTests
             return null;
         });
 
-        RedisCapabilities capabilities = RedisCapabilityProbe.Probe(db);
+        var capabilities = RedisCapabilityProbe.Probe(db);
 
         Assert.NotNull(capabilities.ProbeError);
         Assert.StartsWith("RedisServerException: ", capabilities.ProbeError);
@@ -1172,7 +1169,7 @@ public sealed class CapabilityProfileTests
     [Fact]
     public void Probe_unknown_config_values_leave_persistence_facts_unknown()
     {
-        IScriptedDatabase db = ScriptedRedis.Create((command, args) =>
+        var db = ScriptedRedis.Create((command, args) =>
         {
             if (command.Equals("CONFIG", StringComparison.OrdinalIgnoreCase)
                 && args.Length > 1 && args[1]?.ToString() == "appendonly")
@@ -1195,7 +1192,7 @@ public sealed class CapabilityProfileTests
             return HealthyHandler(command, args);
         });
 
-        RedisCapabilities capabilities = RedisCapabilityProbe.Probe(db);
+        var capabilities = RedisCapabilityProbe.Probe(db);
 
         Assert.Equal(RedisDeploymentProfile.Standard, capabilities.Profile);
         Assert.True(capabilities.ConfigAccessible);
@@ -1208,7 +1205,7 @@ public sealed class CapabilityProfileTests
     [Fact]
     public void Probe_command_info_scalar_or_null_results_leave_that_fact_unknown()
     {
-        IScriptedDatabase db = ScriptedRedis.Create((command, args) =>
+        var db = ScriptedRedis.Create((command, args) =>
         {
             if (command.Equals("COMMAND", StringComparison.OrdinalIgnoreCase))
             {
@@ -1225,7 +1222,7 @@ public sealed class CapabilityProfileTests
             return HealthyHandler(command, args);
         });
 
-        RedisCapabilities capabilities = RedisCapabilityProbe.Probe(db);
+        var capabilities = RedisCapabilityProbe.Probe(db);
 
         Assert.Null(capabilities.BlockingCommandsSupported);
         Assert.False(capabilities.LuaSupported);
@@ -1236,7 +1233,7 @@ public sealed class CapabilityProfileTests
     [Fact]
     public void Probe_config_scalar_reply_leaves_memory_policy_unknown()
     {
-        IScriptedDatabase db = ScriptedRedis.Create((command, args) =>
+        var db = ScriptedRedis.Create((command, args) =>
         {
             if (command.Equals("CONFIG", StringComparison.OrdinalIgnoreCase)
                 && args.Length > 1 && args[1]?.ToString() == "maxmemory-policy")
@@ -1253,7 +1250,7 @@ public sealed class CapabilityProfileTests
             return HealthyHandler(command, args);
         });
 
-        RedisCapabilities capabilities = RedisCapabilityProbe.Probe(db);
+        var capabilities = RedisCapabilityProbe.Probe(db);
 
         Assert.Equal(RedisDeploymentProfile.Standard, capabilities.Profile);
         Assert.True(capabilities.ConfigAccessible);
@@ -1289,7 +1286,7 @@ public sealed class CapabilityProfileTests
 
     private static RedisResult? InfoReply(object[] args, string version = "7.4.12")
     {
-        string section = args.Length > 0 ? args[0]?.ToString() ?? string.Empty : string.Empty;
+        var section = args.Length > 0 ? args[0]?.ToString() ?? string.Empty : string.Empty;
         return section.ToLowerInvariant() switch
         {
             "server" => Text($"redis_version:{version}\r\nredis_mode:standalone\r\n"),
@@ -1307,7 +1304,7 @@ public sealed class CapabilityProfileTests
             return null;
         }
 
-        string key = args[1]?.ToString() ?? string.Empty;
+        var key = args[1]?.ToString() ?? string.Empty;
         return key switch
         {
             "maxmemory-policy" => ConfigPair(key, "noeviction"),
@@ -1321,15 +1318,15 @@ public sealed class CapabilityProfileTests
         RedisResult.Create((RedisValue)value);
 
     private static RedisResult ConfigPair(string key, string value) =>
-        RedisResult.Create(new RedisValue[] { key, value });
+        RedisResult.Create([key, value]);
 
     private static RedisResult CommandPresent() =>
-        RedisResult.Create(new RedisValue[] { "1" });
+        RedisResult.Create(["1"]);
 
     private static RedisResult CommandAbsent(bool emptyEntry) =>
         emptyEntry
             ? RedisResult.Create(Array.Empty<RedisValue>())
-            : RedisResult.Create(new RedisValue[] { RedisValue.Null });
+            : RedisResult.Create([RedisValue.Null]);
 
     private static IDatabase TryConnectRedis() => RedisTestConnection.GetDatabase();
 }

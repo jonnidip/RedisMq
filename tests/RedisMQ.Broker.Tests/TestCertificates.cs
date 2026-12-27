@@ -24,30 +24,30 @@ public sealed class TestCertificates : IDisposable
         _directory = Path.Combine(Path.GetTempPath(), $"redismq-tls-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_directory);
 
-        using (RSA serverKey = RSA.Create(2048))
+        using (var serverKey = RSA.Create(2048))
         {
-            CertificateRequest request = ServerRequest(serverKey);
-            using X509Certificate2 certificate = request.CreateSelfSigned(NotBefore, NotAfter);
+            var request = ServerRequest(serverKey);
+            using var certificate = request.CreateSelfSigned(NotBefore, NotAfter);
             ServerPfxPath = Write("server.pfx", certificate.Export(X509ContentType.Pkcs12, Password));
             ServerCertPemPath = WriteText("server.cert.pem", certificate.ExportCertificatePem());
             ServerKeyPemPath = WriteText("server.key.pem", serverKey.ExportPkcs8PrivateKeyPem());
         }
 
-        using (RSA caKey = RSA.Create(2048))
+        using (var caKey = RSA.Create(2048))
         {
             var caRequest = new CertificateRequest(
                 "CN=RedisMQ Test CA", caKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
             caRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, true, 0, critical: true));
             caRequest.CertificateExtensions.Add(
                 new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, critical: true));
-            using X509Certificate2 ca = caRequest.CreateSelfSigned(NotBefore, NotAfter);
+            using var ca = caRequest.CreateSelfSigned(NotBefore, NotAfter);
             CaPemPath = WriteText("ca.pem", ca.ExportCertificatePem());
 
-            using RSA clientKey = RSA.Create(2048);
-            CertificateRequest clientRequest = ClientRequest(clientKey);
-            using X509Certificate2 issued = clientRequest.Create(
+            using var clientKey = RSA.Create(2048);
+            var clientRequest = ClientRequest(clientKey);
+            using var issued = clientRequest.Create(
                 ca, NotBefore, NotAfter, RandomNumberGenerator.GetBytes(16));
-            using X509Certificate2 client = issued.CopyWithPrivateKey(clientKey);
+            using var client = issued.CopyWithPrivateKey(clientKey);
             ClientPfxPath = Write("client.pfx", client.Export(X509ContentType.Pkcs12, Password));
             ClientCertPemPath = WriteText("client.cert.pem", client.ExportCertificatePem());
             ClientKeyPemPath = WriteText("client.key.pem", clientKey.ExportPkcs8PrivateKeyPem());
@@ -75,16 +75,16 @@ public sealed class TestCertificates : IDisposable
 
     public string WriteReplacementServerPfx(string commonName = "CN=localhost-rotated")
     {
-        using RSA key = RSA.Create(2048);
-        CertificateRequest request = ServerRequest(key, commonName);
-        using X509Certificate2 certificate = request.CreateSelfSigned(NotBefore, NotAfter);
+        using var key = RSA.Create(2048);
+        var request = ServerRequest(key, commonName);
+        using var certificate = request.CreateSelfSigned(NotBefore, NotAfter);
         return Write($"server-{Guid.NewGuid():N}.pfx",
             certificate.Export(X509ContentType.Pkcs12, Password));
     }
 
     public void ReplaceServerPfx(string commonName = "CN=localhost-rotated")
     {
-        string replacement = WriteReplacementServerPfx(commonName);
+        var replacement = WriteReplacementServerPfx(commonName);
         // Stamp before publishing: a poller that sees the moved file must see the final
         // stamp, otherwise it can reload once for the move and again for the timestamp.
         File.SetLastWriteTimeUtc(replacement, DateTime.UtcNow.AddSeconds(1));
@@ -99,35 +99,35 @@ public sealed class TestCertificates : IDisposable
 
     public void ReplaceServerPem(string commonName = "CN=localhost-rotated")
     {
-        using RSA key = RSA.Create(2048);
-        CertificateRequest request = ServerRequest(key, commonName);
-        using X509Certificate2 certificate = request.CreateSelfSigned(NotBefore, NotAfter);
+        using var key = RSA.Create(2048);
+        var request = ServerRequest(key, commonName);
+        using var certificate = request.CreateSelfSigned(NotBefore, NotAfter);
         File.WriteAllText(ServerCertPemPath, certificate.ExportCertificatePem());
         File.WriteAllText(ServerKeyPemPath, key.ExportPkcs8PrivateKeyPem());
-        DateTime stamp = DateTime.UtcNow.AddSeconds(1);
+        var stamp = DateTime.UtcNow.AddSeconds(1);
         File.SetLastWriteTimeUtc(ServerCertPemPath, stamp);
         File.SetLastWriteTimeUtc(ServerKeyPemPath, stamp);
     }
 
     public X509Certificate2 ReplaceClientAuthority()
     {
-        using RSA caKey = RSA.Create(2048);
+        using var caKey = RSA.Create(2048);
         var caRequest = new CertificateRequest(
             "CN=RedisMQ Rotated Test CA", caKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         caRequest.CertificateExtensions.Add(
             new X509BasicConstraintsExtension(true, true, 0, critical: true));
         caRequest.CertificateExtensions.Add(
             new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, critical: true));
-        using X509Certificate2 ca = caRequest.CreateSelfSigned(NotBefore, NotAfter);
+        using var ca = caRequest.CreateSelfSigned(NotBefore, NotAfter);
         File.WriteAllText(CaPemPath, ca.ExportCertificatePem());
         File.SetLastWriteTimeUtc(CaPemPath, DateTime.UtcNow.AddSeconds(1));
 
-        using RSA clientKey = RSA.Create(2048);
-        CertificateRequest clientRequest = ClientRequest(clientKey);
-        using X509Certificate2 issued = clientRequest.Create(
+        using var clientKey = RSA.Create(2048);
+        var clientRequest = ClientRequest(clientKey);
+        using var issued = clientRequest.Create(
             ca, NotBefore, NotAfter, RandomNumberGenerator.GetBytes(16));
-        using X509Certificate2 client = issued.CopyWithPrivateKey(clientKey);
-        byte[] pfx = client.Export(X509ContentType.Pkcs12, Password);
+        using var client = issued.CopyWithPrivateKey(clientKey);
+        var pfx = client.Export(X509ContentType.Pkcs12, Password);
         return X509CertificateLoader.LoadPkcs12(pfx, Password);
     }
 
@@ -179,7 +179,7 @@ public sealed class TestCertificates : IDisposable
 
     private string Write(string name, byte[] contents)
     {
-        string path = Path.Combine(_directory, name);
+        var path = Path.Combine(_directory, name);
         File.WriteAllBytes(path, contents);
         return path;
     }

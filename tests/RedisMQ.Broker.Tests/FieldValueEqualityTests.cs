@@ -8,14 +8,14 @@ public sealed class FieldValueEqualityTests
     [Fact]
     public void Equal_values_have_equal_hash_codes_for_each_supported_payload()
     {
-        FieldTable firstTable = CreateTable(
+        var firstTable = CreateTable(
             ("alpha", FieldValue.From(1)),
             ("beta", FieldValue.From("value")));
-        FieldTable secondTable = CreateTable(
+        var secondTable = CreateTable(
             ("beta", FieldValue.From("value")),
             ("alpha", FieldValue.From(1)));
         DateTimeOffset utc = new(2025, 1, 2, 3, 4, 5, TimeSpan.Zero);
-        DateTimeOffset sameInstantWithOffset = utc.ToOffset(TimeSpan.FromHours(2));
+        var sameInstantWithOffset = utc.ToOffset(TimeSpan.FromHours(2));
 
         (FieldValue Left, FieldValue Right)[] equalValues =
         [
@@ -32,14 +32,14 @@ public sealed class FieldValueEqualityTests
             (FieldValue.From(2.5d), FieldValue.From(2.5d)),
             (FieldValue.From(3.125m), FieldValue.From(3.125m)),
             (FieldValue.From("value"), FieldValue.From("value")),
-            (FieldValue.From(new byte[] { 1, 2, 3 }), FieldValue.From(new byte[] { 1, 2, 3 })),
+            (FieldValue.From([1, 2, 3]), FieldValue.From([1, 2, 3])),
             (FieldValue.From(utc), FieldValue.From(sameInstantWithOffset)),
             (FieldValue.From(firstTable), FieldValue.From(secondTable)),
             (FieldValue.List(FieldValue.From(1), FieldValue.From("two")),
                 FieldValue.List(FieldValue.From(1), FieldValue.From("two"))),
         ];
 
-        foreach ((FieldValue left, FieldValue right) in equalValues)
+        foreach (var (left, right) in equalValues)
         {
             Assert.Equal(left, right);
             Assert.Equal(left.GetHashCode(), right.GetHashCode());
@@ -52,7 +52,7 @@ public sealed class FieldValueEqualityTests
     {
         Assert.NotEqual(FieldValue.From((sbyte)1), FieldValue.From((byte)1));
         Assert.NotEqual(FieldValue.From("value"), FieldValue.From("Value"));
-        Assert.NotEqual(FieldValue.From(new byte[] { 1, 2 }), FieldValue.From(new byte[] { 1, 3 }));
+        Assert.NotEqual(FieldValue.From([1, 2]), FieldValue.From([1, 3]));
         Assert.NotEqual(
             FieldValue.From(CreateTable(("key", FieldValue.From(1)))),
             FieldValue.From(CreateTable(("key", FieldValue.From(2)))));
@@ -71,15 +71,15 @@ public sealed class FieldValueEqualityTests
             FieldValue.List(FieldValue.From(1)),
             FieldValue.List(FieldValue.From(1), FieldValue.From(2)));
         Assert.NotEqual(FieldValue.Null, default);
-        Assert.False(FieldValue.Null.Equals((object?)null));
-        Assert.False(FieldValue.Null.Equals((object)"not a field value"));
+        Assert.False(FieldValue.Null.Equals(null));
+        Assert.False(FieldValue.Null.Equals("not a field value"));
     }
 
     [Fact]
     public void To_string_formats_null_bytes_arrays_and_scalar_values()
     {
         Assert.Equal("('V', null)", FieldValue.Null.ToString());
-        Assert.Equal("('x', byte[2])", FieldValue.From(new byte[] { 1, 2 }).ToString());
+        Assert.Equal("('x', byte[2])", FieldValue.From([1, 2]).ToString());
         Assert.Equal("('A', FieldValue[1])", FieldValue.List(FieldValue.From(1)).ToString());
         Assert.Equal("('I', 42)", FieldValue.From(42).ToString());
     }
@@ -87,7 +87,7 @@ public sealed class FieldValueEqualityTests
     private static FieldTable CreateTable(params (string Key, FieldValue Value)[] entries)
     {
         var table = new FieldTable();
-        foreach ((string key, FieldValue value) in entries)
+        foreach (var (key, value) in entries)
         {
             table.Add(key, value);
         }
@@ -98,7 +98,7 @@ public sealed class FieldValueEqualityTests
     {
         byte[] wire = [0, 0, 0, 11, 1, (byte)'k', (byte)'L', 0, 0, 0, 0, 0, 0, 0, 42];
         var reader = new ByteReader(wire);
-        Assert.True(reader.TryReadFieldTable(out FieldTable table));
+        Assert.True(reader.TryReadFieldTable(out var table));
         return table["k"];
     }
 }

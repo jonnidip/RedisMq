@@ -17,7 +17,7 @@ public sealed class BrokerDiagnosticsTests
         using var meter = new MeterCollector();
         diag.Count(diag.ReaperSweeps, new TagList());
 
-        MeasurementRecord record = Assert.Single(
+        var record = Assert.Single(
             meter.For("redismq.reaper.sweeps"),
             r => r.Tags["broker.instance"] is "inst1");
         Assert.Equal(1, record.LongValue);
@@ -29,14 +29,14 @@ public sealed class BrokerDiagnosticsTests
     {
         using var diag = new BrokerDiagnostics("inst-gauge");
         using var meter = new MeterCollector();
-        using IDisposable first = diag.RegisterObservableGauge(
+        using var first = diag.RegisterObservableGauge(
             "test.gauge", "{item}", "test", () => [new Measurement<long>(1,
                 new TagList { { "vhost", "/" }, { "queue", "q" } })]);
-        using IDisposable second = diag.RegisterObservableGauge(
+        using var second = diag.RegisterObservableGauge(
             "test.gauge", "{item}", "test", () => [new Measurement<long>(2,
                 new TagList { { "vhost", "/" }, { "queue", "q" } })]);
 
-        MeasurementRecord record = Assert.Single(meter.ObserveGauges("test.gauge"));
+        var record = Assert.Single(meter.ObserveGauges("test.gauge"));
         Assert.Equal(3, record.LongValue);
         Assert.Equal("inst-gauge", record.Tags["broker.instance"]);
     }
@@ -57,7 +57,7 @@ public sealed class BrokerDiagnosticsTests
         var sink = new RecordingLogSink { ThrowOnLog = true };
         using var diag = new BrokerDiagnostics("inst-throw", sink);
 
-        Exception? thrown = Record.Exception(() =>
+        var thrown = Record.Exception(() =>
             diag.WriteLog(BrokerLogLevel.Error, BrokerLogEvent.ReaperFailed, "boom"));
 
         Assert.Null(thrown);

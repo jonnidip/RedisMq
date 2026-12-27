@@ -1,6 +1,4 @@
-using System;
 using System.Buffers;
-using System.Collections.Generic;
 using System.IO.Pipelines;
 using System.Text;
 using RedisMQ.Broker.Codec;
@@ -50,7 +48,7 @@ public sealed class ConsumeTests
     [Fact]
     public async Task Consume_delivers_ready_messages_in_order_with_the_full_deliver_fields_and_content()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -63,8 +61,8 @@ public sealed class ConsumeTests
             await LoadAsync(client, 1, "q", "m-one", "m-two");
 
             await client.SendAsync(MethodFrameOn(1, ConsumeFrame(1, "q", consumerTag: "")));
-            AmqpMethod consumeOk = await client.ReadMethodOnChannelAsync(1, 60, 21);
-            string consumerTag = Assert.IsType<string>(consumeOk.Get("consumer-tag"));
+            var consumeOk = await client.ReadMethodOnChannelAsync(1, 60, 21);
+            var consumerTag = Assert.IsType<string>(consumeOk.Get("consumer-tag"));
 
             (AmqpMethod method, ContentHeader header, byte[] body) one =
                 await ReadDeliverAsync(client, 1);
@@ -91,7 +89,7 @@ public sealed class ConsumeTests
     [Fact]
     public async Task Consume_ok_precedes_the_first_delivery_when_the_queue_already_has_messages()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -104,16 +102,16 @@ public sealed class ConsumeTests
             // consumer after the reply. Registering wakes the queue pump, so the broker
             // must not let it claim a ready message ahead of the reply. Read strictly
             // (no parking) so an out-of-order deliver fails the test.
-            for (int i = 0; i < 12; i++)
+            for (var i = 0; i < 12; i++)
             {
-                string tag = $"t{i}";
+                var tag = $"t{i}";
                 await LoadAsync(client, 1, "q", $"m-{i}");
 
                 await client.SendAsync(MethodFrameOn(1, ConsumeFrame(1, "q", consumerTag: tag)));
-                AmqpMethod consumeOk = await client.ReadMethodAsync(60, 21);
+                var consumeOk = await client.ReadMethodAsync(60, 21);
                 Assert.Equal(tag, consumeOk.Get("consumer-tag"));
 
-                (AmqpMethod deliver, ContentHeader _, byte[] body) = await ReadDeliverAsync(client, 1);
+                var (deliver, _, body) = await ReadDeliverAsync(client, 1);
                 Assert.Equal(tag, deliver.Get("consumer-tag"));
                 Assert.Equal($"m-{i}", Encoding.UTF8.GetString(body));
 
@@ -131,7 +129,7 @@ public sealed class ConsumeTests
     [Fact]
     public async Task Qos_prefetch_count_gates_delivery_until_a_message_is_acked()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -146,7 +144,7 @@ public sealed class ConsumeTests
 
             await client.SendAsync(MethodFrameOn(1, ConsumeFrame(1, "q", consumerTag: "ct")));
             _ = await client.ReadMethodOnChannelAsync(1, 60, 21);
-            (AmqpMethod oneMethod, ContentHeader _, byte[] bodyOne) = await ReadDeliverAsync(client, 1);
+            var (oneMethod, _, bodyOne) = await ReadDeliverAsync(client, 1);
             Assert.Equal("ct", oneMethod.Get("consumer-tag"));
             Assert.Equal(1L, oneMethod.Get("delivery-tag"));
             Assert.Equal("m-one", Encoding.UTF8.GetString(bodyOne));
@@ -155,7 +153,7 @@ public sealed class ConsumeTests
             Assert.Null(await TryReadMethodAsync(client, 1));
 
             await client.SendAsync(MethodFrameOn(1, AckFrame(1)));
-            (AmqpMethod two, ContentHeader _, byte[] body2) = await ReadDeliverAsync(client, 1);
+            var (two, _, body2) = await ReadDeliverAsync(client, 1);
             Assert.Equal(2L, two.Get("delivery-tag"));
             Assert.Equal(false, two.Get("redelivered")); // freeing credit is not a redelivery
             Assert.Equal("m-two", Encoding.UTF8.GetString(body2));
@@ -169,7 +167,7 @@ public sealed class ConsumeTests
     [Fact]
     public async Task Qos_prefetch_size_gates_by_the_sum_of_unacked_body_bytes()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -186,7 +184,7 @@ public sealed class ConsumeTests
 
             await client.SendAsync(MethodFrameOn(1, ConsumeFrame(1, "q", consumerTag: "ct")));
             _ = await client.ReadMethodOnChannelAsync(1, 60, 21);
-            (AmqpMethod oneMethod, ContentHeader _, byte[] body) = await ReadDeliverAsync(client, 1); // t1
+            var (oneMethod, _, body) = await ReadDeliverAsync(client, 1); // t1
             _ = oneMethod;
             Assert.Equal(400, body.Length); // 400 outstanding leaves 200 of the 600 budget
 
@@ -194,7 +192,7 @@ public sealed class ConsumeTests
             Assert.Null(await TryReadMethodAsync(client, 1));
 
             await client.SendAsync(MethodFrameOn(1, AckFrame(1)));
-            (AmqpMethod twoMethod, ContentHeader _, byte[] body2) = await ReadDeliverAsync(client, 1); // t2
+            var (twoMethod, _, body2) = await ReadDeliverAsync(client, 1); // t2
             _ = twoMethod;
             Assert.Equal(300, body2.Length);
         }
@@ -209,7 +207,7 @@ public sealed class ConsumeTests
     [Fact]
     public async Task Basic_ack_multiple_true_acks_every_outstanding_delivery_up_to_the_tag()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -231,10 +229,10 @@ public sealed class ConsumeTests
 
             await client.SendAsync(MethodFrameOn(1, AckFrame(2, multiple: true)));
             await LoadUnfencedAsync(client, 1, "q", "m-three", "m-four");
-            (AmqpMethod three, ContentHeader _, byte[] body3) = await ReadDeliverAsync(client, 1);
+            var (three, _, body3) = await ReadDeliverAsync(client, 1);
             Assert.Equal(3L, three.Get("delivery-tag"));
             Assert.Equal("m-three", Encoding.UTF8.GetString(body3));
-            (AmqpMethod four, ContentHeader _, byte[] body4) = await ReadDeliverAsync(client, 1);
+            var (four, _, body4) = await ReadDeliverAsync(client, 1);
             Assert.Equal("m-four", Encoding.UTF8.GetString(body4));
         }
         finally
@@ -246,7 +244,7 @@ public sealed class ConsumeTests
     [Fact]
     public async Task Basic_ack_multiple_false_frees_one_slot_and_zero_multiple_acks_everything()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -265,7 +263,7 @@ public sealed class ConsumeTests
             // A plain ack of t1 leaves t2 outstanding: one slot, not both.
             await client.SendAsync(MethodFrameOn(1, AckFrame(1)));
             await LoadUnfencedAsync(client, 1, "q", "m-three", "m-four");
-            (AmqpMethod three, ContentHeader _, byte[] body3) = await ReadDeliverAsync(client, 1);
+            var (three, _, body3) = await ReadDeliverAsync(client, 1);
             Assert.Equal(3L, three.Get("delivery-tag"));
             Assert.Equal("m-three", Encoding.UTF8.GetString(body3));
 
@@ -274,7 +272,7 @@ public sealed class ConsumeTests
 
             // The ack(0, multiple=true) special case acks EVERYTHING outstanding.
             await client.SendAsync(MethodFrameOn(1, AckFrame(0, multiple: true)));
-            (AmqpMethod four, ContentHeader _, byte[] body4) = await ReadDeliverAsync(client, 1);
+            var (four, _, body4) = await ReadDeliverAsync(client, 1);
             Assert.Equal("m-four", Encoding.UTF8.GetString(body4));
         }
         finally
@@ -286,7 +284,7 @@ public sealed class ConsumeTests
     [Fact]
     public async Task Nack_requeue_brings_the_message_back_at_the_tail_and_redelivers_it()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -299,14 +297,14 @@ public sealed class ConsumeTests
             await LoadAsync(client, 1, "q", "m-one");
             await client.SendAsync(MethodFrameOn(1, ConsumeFrame(1, "q", consumerTag: "ct")));
             _ = await client.ReadMethodOnChannelAsync(1, 60, 21);
-            (AmqpMethod one, ContentHeader _, byte[] _) = await ReadDeliverAsync(client, 1);
+            var (one, _, _) = await ReadDeliverAsync(client, 1);
             Assert.Equal(1L, one.Get("delivery-tag"));
 
             // nack(requeue=true) returns the message to the queue tail (the M0
             // stream-consonant ruling) with redelivered set for the next take, and
             // the single-message queue makes that redelivery immediate.
             await client.SendAsync(MethodFrameOn(1, NackFrame(1, requeue: true)));
-            (AmqpMethod redelivered, ContentHeader _, byte[] body2) = await ReadDeliverAsync(client, 1);
+            var (redelivered, _, body2) = await ReadDeliverAsync(client, 1);
             Assert.Equal(2L, redelivered.Get("delivery-tag")); // tags are per-channel monotonic
             Assert.Equal(true, redelivered.Get("redelivered"));
             Assert.Equal("m-one", Encoding.UTF8.GetString(body2)); // original body
@@ -321,7 +319,7 @@ public sealed class ConsumeTests
     [Fact]
     public async Task Reject_without_requeue_drops_the_message()
     {
-        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer();
+        var (server, client, engine) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -334,7 +332,7 @@ public sealed class ConsumeTests
             await LoadAsync(client, 1, "q", "m-one", "m-two");
             await client.SendAsync(MethodFrameOn(1, ConsumeFrame(1, "q", consumerTag: "ct")));
             _ = await client.ReadMethodOnChannelAsync(1, 60, 21);
-            (AmqpMethod one, ContentHeader _, byte[] body1) = await ReadDeliverAsync(client, 1);
+            var (one, _, body1) = await ReadDeliverAsync(client, 1);
             Assert.Equal(1L, one.Get("delivery-tag"));
             Assert.Equal("m-one", Encoding.UTF8.GetString(body1));
             Assert.Equal("", one.Get("exchange"));
@@ -343,7 +341,7 @@ public sealed class ConsumeTests
             await client.SendAsync(MethodFrameOn(1, RejectFrame(1, requeue: false)));
 
             // The head is now m-two, delivered fresh (not redelivered).
-            (AmqpMethod two, ContentHeader _, byte[] body2) = await ReadDeliverAsync(client, 1);
+            var (two, _, body2) = await ReadDeliverAsync(client, 1);
             Assert.Equal(2L, two.Get("delivery-tag"));
             Assert.Equal(false, two.Get("redelivered"));
             Assert.Equal("m-two", Encoding.UTF8.GetString(body2));
@@ -361,7 +359,7 @@ public sealed class ConsumeTests
     [Fact]
     public async Task Ack_of_an_unknown_delivery_tag_soft_closes_the_channel()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -393,7 +391,7 @@ public sealed class ConsumeTests
     [Fact]
     public async Task Basic_get_returns_get_ok_with_the_message_then_get_empty_when_drained()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -403,27 +401,27 @@ public sealed class ConsumeTests
             await LoadAsync(client, 1, "q", "m-one", "m-two");
 
             await client.SendAsync(MethodFrameOn(1, GetFrame(1, "q")));
-            AmqpMethod getOk = await client.ReadMethodOnChannelAsync(1, 60, 71);
+            var getOk = await client.ReadMethodOnChannelAsync(1, 60, 71);
             Assert.Equal(1L, getOk.Get("delivery-tag"));
             Assert.Equal(false, getOk.Get("redelivered"));
             Assert.Equal("", getOk.Get("exchange"));
             Assert.Equal("q", getOk.Get("routing-key"));
             // message-count = messages remaining AFTER the delivered one (rabbit dequeue).
             Assert.Equal(1, (int)getOk.Get("message-count")!);
-            (ContentHeader header, byte[] body) = await client.ReadContentOnChannelAsync(1);
+            var (header, body) = await client.ReadContentOnChannelAsync(1);
             Assert.Equal("m-one", Encoding.UTF8.GetString(body));
 
             await client.SendAsync(MethodFrameOn(1, AckFrame(1)));
             await client.SendAsync(MethodFrameOn(1, GetFrame(1, "q")));
-            AmqpMethod getOk2 = await client.ReadMethodOnChannelAsync(1, 60, 71);
+            var getOk2 = await client.ReadMethodOnChannelAsync(1, 60, 71);
             Assert.Equal(2L, getOk2.Get("delivery-tag"));
             Assert.Equal(0, (int)getOk2.Get("message-count")!);
-            (ContentHeader _, byte[] body2) = await client.ReadContentOnChannelAsync(1);
+            var (_, body2) = await client.ReadContentOnChannelAsync(1);
             Assert.Equal("m-two", Encoding.UTF8.GetString(body2));
             await client.SendAsync(MethodFrameOn(1, AckFrame(2)));
 
             await client.SendAsync(MethodFrameOn(1, GetFrame(1, "q")));
-            AmqpMethod empty = await client.ReadMethodOnChannelAsync(1, 60, 72);
+            var empty = await client.ReadMethodOnChannelAsync(1, 60, 72);
             Assert.Equal("", empty.Get("cluster-id"));
         }
         finally
@@ -435,7 +433,7 @@ public sealed class ConsumeTests
     [Fact]
     public async Task Basic_get_non_refused_by_prefetch_and_its_unacked_counts_toward_the_gate()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -454,9 +452,9 @@ public sealed class ConsumeTests
             // basic.get is never prefetch-refused (one-shot dequeue, rabbit TODO
             // 1594-1595): it takes n-one with its own tag.
             await client.SendAsync(MethodFrameOn(1, GetFrame(1, "q-b")));
-            AmqpMethod getOk = await client.ReadMethodOnChannelAsync(1, 60, 71);
+            var getOk = await client.ReadMethodOnChannelAsync(1, 60, 71);
             Assert.Equal(2L, getOk.Get("delivery-tag"));
-            (ContentHeader _, byte[] getBody) = await client.ReadContentOnChannelAsync(1);
+            var (_, getBody) = await client.ReadContentOnChannelAsync(1);
             Assert.Equal("n-one", Encoding.UTF8.GetString(getBody));
 
             // Two outstanding deliveries against prefetch 1: m-two on q-a is gated.
@@ -468,7 +466,7 @@ public sealed class ConsumeTests
             Assert.Null(await TryReadMethodAsync(client, 1));
 
             await client.SendAsync(MethodFrameOn(1, AckFrame(1)));
-            (AmqpMethod redelivered, ContentHeader _, byte[] body2) = await ReadDeliverAsync(client, 1);
+            var (redelivered, _, body2) = await ReadDeliverAsync(client, 1);
             Assert.Equal(3L, redelivered.Get("delivery-tag"));
             Assert.Equal("m-two", Encoding.UTF8.GetString(body2));
         }
@@ -483,7 +481,7 @@ public sealed class ConsumeTests
     [Fact]
     public async Task Basic_recover_requeue_requeues_the_whole_channel_ledger()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -496,7 +494,7 @@ public sealed class ConsumeTests
             await LoadAsync(client, 1, "q", "m-one", "m-two");
             await client.SendAsync(MethodFrameOn(1, ConsumeFrame(1, "q", consumerTag: "ct")));
             _ = await client.ReadMethodOnChannelAsync(1, 60, 21);
-            (AmqpMethod one, ContentHeader _, byte[] bodyOne) = await ReadDeliverAsync(client, 1); // t1
+            var (one, _, bodyOne) = await ReadDeliverAsync(client, 1); // t1
             Assert.Equal("m-one", Encoding.UTF8.GetString(bodyOne));
 
             // m-two is ready behind the gate; recover requeues THIS channel's unacked
@@ -504,12 +502,12 @@ public sealed class ConsumeTests
             await client.SendAsync(MethodFrameOn(1, RecoverFrame(requeue: true)));
             _ = await client.ReadMethodOnChannelAsync(1, 60, 111); // recover-ok precedes the redelivery
 
-            (AmqpMethod two, ContentHeader _, byte[] body2) = await ReadDeliverAsync(client, 1);
+            var (two, _, body2) = await ReadDeliverAsync(client, 1);
             Assert.Equal("m-two", Encoding.UTF8.GetString(body2)); // the ready head comes back first
             Assert.Equal(false, two.Get("redelivered"));
             await client.SendAsync(MethodFrameOn(1, AckFrame(2)));
 
-            (AmqpMethod three, ContentHeader _, byte[] body3) = await ReadDeliverAsync(client, 1);
+            var (three, _, body3) = await ReadDeliverAsync(client, 1);
             Assert.Equal(true, three.Get("redelivered")); // the recovered t1 rides the tail
             Assert.Equal("m-one", Encoding.UTF8.GetString(body3));
             await client.SendAsync(MethodFrameOn(1, AckFrame(3)));
@@ -523,7 +521,7 @@ public sealed class ConsumeTests
     [Fact]
     public async Task Basic_recover_requeue_false_closes_the_connection_with_not_implemented()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -555,7 +553,7 @@ public sealed class ConsumeTests
     [Fact]
     public async Task Basic_cancel_unregisters_the_consumer_and_stops_delivery()
     {
-        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer();
+        var (server, client, engine) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -568,18 +566,18 @@ public sealed class ConsumeTests
             await LoadAsync(client, 1, "q", "m-one", "m-two");
             await client.SendAsync(MethodFrameOn(1, ConsumeFrame(1, "q", consumerTag: "ct")));
             _ = await client.ReadMethodOnChannelAsync(1, 60, 21);
-            (AmqpMethod one, ContentHeader _, byte[] _) = await ReadDeliverAsync(client, 1);
+            var (one, _, _) = await ReadDeliverAsync(client, 1);
             Assert.Equal(1L, one.Get("delivery-tag"));
 
             await client.SendAsync(MethodFrameOn(1, CancelFrame("ct")));
-            AmqpMethod cancelOk = await client.ReadMethodOnChannelAsync(1, 60, 31);
+            var cancelOk = await client.ReadMethodOnChannelAsync(1, 60, 31);
             Assert.Equal("ct", cancelOk.Get("consumer-tag"));
 
             await client.SendAsync(MethodFrameOn(1, AckFrame(1)));
             // The consumer is gone: m-two stays queued, and a NEW enqueue is not
             // delivered either. The fence before the assertions orders ack-then-check.
             await FenceAsync(client, 1, "q");
-            IReadOnlyList<InMemoryMessage> stored = engine.PeekQueue("q");
+            var stored = engine.PeekQueue("q");
             Assert.Single(stored);
             Assert.Equal("m-two", Encoding.UTF8.GetString(stored[0].Body));
             await LoadAsync(client, 1, "q", "m-three");
@@ -595,7 +593,7 @@ public sealed class ConsumeTests
     [Fact]
     public async Task Cancel_of_an_unknown_consumer_tag_still_replies_cancel_ok()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -606,7 +604,7 @@ public sealed class ConsumeTests
             // rabbit_channel 1541-1544: cancel-ok echoes the tag unconditionally,
             // whether or not a consumer ever bore it.
             await client.SendAsync(MethodFrameOn(1, CancelFrame("ghost-tag")));
-            AmqpMethod cancelOk = await client.ReadMethodOnChannelAsync(1, 60, 31);
+            var cancelOk = await client.ReadMethodOnChannelAsync(1, 60, 31);
             Assert.Equal("ghost-tag", cancelOk.Get("consumer-tag"));
         }
         finally
@@ -620,7 +618,7 @@ public sealed class ConsumeTests
     [Fact]
     public async Task Server_assigned_tags_use_amq_ctag_and_both_tag_flavors_reply_consume_ok()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -632,8 +630,8 @@ public sealed class ConsumeTests
 
             // Server-assigned: an amq.ctag tag with a token suffix (rabbit 1446/1528).
             await client.SendAsync(MethodFrameOn(1, ConsumeFrame(1, "q-empty-a", consumerTag: "")));
-            AmqpMethod serverOk = await client.ReadMethodOnChannelAsync(1, 60, 21);
-            string assigned = Assert.IsType<string>(serverOk.Get("consumer-tag"))!;
+            var serverOk = await client.ReadMethodOnChannelAsync(1, 60, 21);
+            var assigned = Assert.IsType<string>(serverOk.Get("consumer-tag"));
             Assert.StartsWith("amq.ctag", assigned);
             Assert.True(assigned.Length > "amq.ctag".Length, "the server tag carries a token suffix");
 
@@ -641,7 +639,7 @@ public sealed class ConsumeTests
             // nowait=false (rabbit 1817-1818, ledger ruling) — the brief's quirk was
             // a plan-text error.
             await client.SendAsync(MethodFrameOn(1, ConsumeFrame(1, "q-empty-b", consumerTag: "my-tag")));
-            AmqpMethod clientOk = await client.ReadMethodOnChannelAsync(1, 60, 21);
+            var clientOk = await client.ReadMethodOnChannelAsync(1, 60, 21);
             Assert.Equal("my-tag", clientOk.Get("consumer-tag"));
         }
         finally
@@ -653,7 +651,7 @@ public sealed class ConsumeTests
     [Fact]
     public async Task Consume_with_nowait_answers_nothing_and_starts_plain_delivery()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -664,7 +662,7 @@ public sealed class ConsumeTests
 
             await client.SendAsync(MethodFrameOn(1, ConsumeFrame(1, "q", consumerTag: "ct", nowait: true)));
             // No consume-ok at all; the delivery itself proves the subscription took.
-            (AmqpMethod deliver, ContentHeader _, byte[] body) = await ReadDeliverAsync(client, 1);
+            var (deliver, _, body) = await ReadDeliverAsync(client, 1);
             Assert.Equal("ct", deliver.Get("consumer-tag"));
             Assert.Equal("m-one", Encoding.UTF8.GetString(body));
         }
@@ -677,7 +675,7 @@ public sealed class ConsumeTests
     [Fact]
     public async Task Reusing_a_consumer_tag_on_the_channel_is_not_allowed()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -706,7 +704,7 @@ public sealed class ConsumeTests
     [Fact]
     public async Task Consume_of_an_unknown_queue_is_not_found()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -731,7 +729,7 @@ public sealed class ConsumeTests
     [Fact]
     public async Task Two_consumers_on_one_queue_are_served_round_robin_in_registration_order()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -751,19 +749,19 @@ public sealed class ConsumeTests
             _ = await client.ReadMethodOnChannelAsync(1, 60, 21);
 
             // Registration order rules the RR cycle: c-one, c-two, c-one.
-            (AmqpMethod first, ContentHeader _, byte[] b1) = await ReadDeliverAsync(client, 1);
+            var (first, _, b1) = await ReadDeliverAsync(client, 1);
             Assert.Equal("c-one", first.Get("consumer-tag"));
             Assert.Equal("m-one", Encoding.UTF8.GetString(b1));
 
             // Acker frees the one slot; the cursor hands m-two to c-two.
             await client.SendAsync(MethodFrameOn(1, AckFrame(1)));
-            (AmqpMethod second, ContentHeader _, byte[] b2) = await ReadDeliverAsync(client, 1);
+            var (second, _, b2) = await ReadDeliverAsync(client, 1);
             Assert.Equal("c-two", second.Get("consumer-tag"));
             Assert.Equal("m-two", Encoding.UTF8.GetString(b2));
 
             // The cycle wraps to c-one for m-three.
             await client.SendAsync(MethodFrameOn(1, AckFrame(2)));
-            (AmqpMethod third, ContentHeader _, byte[] b3) = await ReadDeliverAsync(client, 1);
+            var (third, _, b3) = await ReadDeliverAsync(client, 1);
             Assert.Equal("c-one", third.Get("consumer-tag"));
             Assert.Equal("m-three", Encoding.UTF8.GetString(b3));
         }
@@ -776,7 +774,7 @@ public sealed class ConsumeTests
     [Fact]
     public async Task A_competing_consumer_on_an_exclusive_consumer_queue_resource_locks()
     {
-        (AmqpBrokerServer server, WireClient clientA, WireClient clientB, _) = SpawnTwoConnectionServer();
+        var (server, clientA, clientB, _) = SpawnTwoConnectionServer();
         try
         {
             await HandshakeAsync(clientA);
@@ -822,7 +820,7 @@ public sealed class ConsumeTests
     [Fact]
     public async Task Qos_with_global_true_is_demoted_to_the_per_channel_limit()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -839,12 +837,12 @@ public sealed class ConsumeTests
             await LoadAsync(client, 1, "q", "m-one", "m-two");
             await client.SendAsync(MethodFrameOn(1, ConsumeFrame(1, "q", consumerTag: "ct")));
             _ = await client.ReadMethodOnChannelAsync(1, 60, 21);
-            (AmqpMethod one, ContentHeader _, byte[] _) = await ReadDeliverAsync(client, 1);
+            var (one, _, _) = await ReadDeliverAsync(client, 1);
             Assert.Equal(1L, one.Get("delivery-tag"));
 
             Assert.Null(await TryReadMethodAsync(client, 1)); // the gate holds
             await client.SendAsync(MethodFrameOn(1, AckFrame(1)));
-            (AmqpMethod two, ContentHeader _, byte[] body2) = await ReadDeliverAsync(client, 1);
+            var (two, _, body2) = await ReadDeliverAsync(client, 1);
             Assert.Equal("m-two", Encoding.UTF8.GetString(body2));
         }
         finally
@@ -856,7 +854,7 @@ public sealed class ConsumeTests
     [Fact]
     public async Task Channel_flow_true_answers_flow_ok_and_delivery_continues()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -875,12 +873,12 @@ public sealed class ConsumeTests
             // flow(false) is the Task 6 committed hard close). flow(true) answers
             // flow_ok with active=true (rabbit 1786-1788) and delivery continues.
             await client.SendAsync(MethodFrameOn(1, ChannelFlowFrame(1, active: true)));
-            AmqpMethod flowOk = await client.ReadMethodOnChannelAsync(1, 20, 21);
+            var flowOk = await client.ReadMethodOnChannelAsync(1, 20, 21);
             Assert.Equal(true, flowOk.Get("active"));
 
             await client.SendAsync(MethodFrameOn(1, AckFrame(1)));
             await LoadUnfencedAsync(client, 1, "q", "m-two");
-            (AmqpMethod two, ContentHeader _, byte[] body2) = await ReadDeliverAsync(client, 1);
+            var (two, _, body2) = await ReadDeliverAsync(client, 1);
             Assert.Equal("m-two", Encoding.UTF8.GetString(body2));
         }
         finally
@@ -892,7 +890,7 @@ public sealed class ConsumeTests
     [Fact]
     public async Task Channel_flow_false_pauses_delivery_true_resumes()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -905,13 +903,13 @@ public sealed class ConsumeTests
             await LoadAsync(client, 1, "q", "m-one");
             await client.SendAsync(MethodFrameOn(1, ConsumeFrame(1, "q", consumerTag: "ct", noAck: true)));
             _ = await client.ReadMethodOnChannelAsync(1, 60, 21); // consume-ok
-            (AmqpMethod first, ContentHeader _, byte[] firstBody) = await ReadDeliverAsync(client, 1);
+            var (first, _, firstBody) = await ReadDeliverAsync(client, 1);
             Assert.Equal("m-one", Encoding.UTF8.GetString(firstBody));
 
             // Pause the channel: flow(false) answers flow-ok(active=false) and gates
             // consumer admissions while leaving the channel open.
             await client.SendAsync(MethodFrameOn(1, ChannelFlowFrame(1, active: false)));
-            AmqpMethod flowOk = await client.ReadMethodOnChannelAsync(1, 20, 21);
+            var flowOk = await client.ReadMethodOnChannelAsync(1, 20, 21);
             Assert.False((bool)flowOk.Get("active")!);
 
             // Publish while paused. The passive declare is the in-order sync point that
@@ -926,7 +924,7 @@ public sealed class ConsumeTests
             await client.SendAsync(MethodFrameOn(1, ChannelFlowFrame(1, active: true)));
             flowOk = await client.ReadMethodOnChannelAsync(1, 20, 21);
             Assert.True((bool)flowOk.Get("active")!);
-            (AmqpMethod second, ContentHeader _, byte[] secondBody) = await ReadDeliverAsync(client, 1);
+            var (second, _, secondBody) = await ReadDeliverAsync(client, 1);
             Assert.Equal("m-two", Encoding.UTF8.GetString(secondBody));
         }
         finally
@@ -938,7 +936,7 @@ public sealed class ConsumeTests
     [Fact]
     public async Task Delivery_tags_are_one_monotonic_sequence_across_get_and_consume()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -950,10 +948,10 @@ public sealed class ConsumeTests
 
             // basic.get claims tag 1 and reports the two messages still ready.
             await client.SendAsync(MethodFrameOn(1, GetFrame(1, "q")));
-            AmqpMethod getOk = await client.ReadMethodOnChannelAsync(1, 60, 71);
+            var getOk = await client.ReadMethodOnChannelAsync(1, 60, 71);
             Assert.Equal(1L, getOk.Get("delivery-tag"));
             Assert.Equal(2, (int)getOk.Get("message-count")!);
-            (ContentHeader _, byte[] firstBody) = await client.ReadContentOnChannelAsync(1);
+            var (_, firstBody) = await client.ReadContentOnChannelAsync(1);
             Assert.Equal("m-one", Encoding.UTF8.GetString(firstBody));
             await client.SendAsync(MethodFrameOn(1, AckFrame(1)));
 
@@ -961,11 +959,11 @@ public sealed class ConsumeTests
             await client.SendAsync(MethodFrameOn(1, ConsumeFrame(1, "q", consumerTag: "ct", noAck: true)));
             _ = await client.ReadMethodOnChannelAsync(1, 60, 21); // consume-ok
 
-            (AmqpMethod second, ContentHeader _, byte[] secondBody) = await ReadDeliverAsync(client, 1);
+            var (second, _, secondBody) = await ReadDeliverAsync(client, 1);
             Assert.Equal(2L, second.Get("delivery-tag"));
             Assert.Equal("m-two", Encoding.UTF8.GetString(secondBody));
 
-            (AmqpMethod third, ContentHeader _, byte[] thirdBody) = await ReadDeliverAsync(client, 1);
+            var (third, _, thirdBody) = await ReadDeliverAsync(client, 1);
             Assert.Equal(3L, third.Get("delivery-tag"));
             Assert.Equal("m-three", Encoding.UTF8.GetString(thirdBody));
         }
@@ -978,7 +976,7 @@ public sealed class ConsumeTests
     [Fact]
     public async Task Raising_qos_frees_credit_and_unblocks_a_gated_pump()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -993,7 +991,7 @@ public sealed class ConsumeTests
             await client.SendAsync(MethodFrameOn(1, ConsumeFrame(1, "q", consumerTag: "ct")));
             _ = await client.ReadMethodOnChannelAsync(1, 60, 21); // consume-ok
 
-            (AmqpMethod first, ContentHeader _, byte[] firstBody) = await ReadDeliverAsync(client, 1);
+            var (first, _, firstBody) = await ReadDeliverAsync(client, 1);
             Assert.Equal(1L, first.Get("delivery-tag"));
             Assert.Equal("m-one", Encoding.UTF8.GetString(firstBody));
 
@@ -1002,7 +1000,7 @@ public sealed class ConsumeTests
             await client.SendAsync(MethodFrameOn(1, QosFrame(prefetchCount: 2)));
             _ = await client.ReadMethodOnChannelAsync(1, 60, 11); // qos-ok
 
-            (AmqpMethod second, ContentHeader _, byte[] secondBody) = await ReadDeliverAsync(client, 1);
+            var (second, _, secondBody) = await ReadDeliverAsync(client, 1);
             Assert.Equal(2L, second.Get("delivery-tag"));
             Assert.Equal("m-two", Encoding.UTF8.GetString(secondBody));
 
@@ -1056,7 +1054,7 @@ public sealed class ConsumeTests
     private static (AmqpBrokerServer Server, WireClient ClientA, WireClient ClientB, InMemoryEngine Engine)
         SpawnTwoConnectionServer()
     {
-        BrokerServerOptions options = NewOptions();
+        var options = NewOptions();
         var engine = new InMemoryEngine(options.Vhosts);
         var pairA = TransportPair.Create();
         var pairB = TransportPair.Create();
@@ -1078,7 +1076,7 @@ public sealed class ConsumeTests
         // NOT_FOUND soft close — that bug is left to the real tests).
         await DeclareAsync(client, channel, QueueDeclareFrame(channel, queue), (50, 11));
 
-        foreach (string body in bodies)
+        foreach (var body in bodies)
         {
             await client.SendAsync(MethodFrameOn(channel, PublishFrame(channel, "", queue)));
             await client.SendAsync(ContentHeaderFrameOn(channel, body: Encoding.UTF8.GetByteCount(body), properties: new ContentProperties(ContentType: "text/plain")));
@@ -1093,7 +1091,7 @@ public sealed class ConsumeTests
     /// observe the deliveries directly.</summary>
     private static async Task LoadUnfencedAsync(WireClient client, ushort channel, string queue, params string[] bodies)
     {
-        foreach (string body in bodies)
+        foreach (var body in bodies)
         {
             await client.SendAsync(MethodFrameOn(channel, PublishFrame(channel, "", queue)));
             await client.SendAsync(ContentHeaderFrameOn(channel, body: Encoding.UTF8.GetByteCount(body), properties: new ContentProperties(ContentType: "text/plain")));
@@ -1122,13 +1120,13 @@ public sealed class ConsumeTests
     private static async Task<(AmqpMethod Method, ContentHeader Header, byte[] Body)> ReadDeliverAsync(
         WireClient client, ushort channel)
     {
-        if (client.TakeParkedDeliver(channel) is (AmqpMethod parked, ContentHeader parkedHeader, byte[] parkedBody))
+        if (client.TakeParkedDeliver(channel) is ({ } parked, { } parkedHeader, { } parkedBody))
         {
             return (parked, parkedHeader, parkedBody);
         }
 
-        AmqpMethod method = await client.ReadMethodOnChannelAsync(channel, 60, 60);
-        (ContentHeader header, byte[] body) = await client.ReadContentOnChannelAsync(channel);
+        var method = await client.ReadMethodOnChannelAsync(channel, 60, 60);
+        var (header, body) = await client.ReadContentOnChannelAsync(channel);
         return (method, header, body);
     }
 
@@ -1137,9 +1135,9 @@ public sealed class ConsumeTests
     [Fact]
     public async Task An_unacked_delivery_past_the_consumer_timeout_closes_the_channel_with_406()
     {
-        BrokerServerOptions options = NewOptions();
+        var options = NewOptions();
         options.ConsumerTimeout = TimeSpan.FromMilliseconds(150);
-        (AmqpBrokerServer server, WireClient client, InMemoryEngine _) = SpawnServer(options);
+        var (server, client, _) = SpawnServer(options);
         try
         {
             await HandshakeAsync(client);
@@ -1150,12 +1148,12 @@ public sealed class ConsumeTests
 
             await client.SendAsync(MethodFrameOn(1, ConsumeFrame(1, "q", consumerTag: "")));
             _ = await client.ReadMethodOnChannelAsync(1, 60, 21);
-            (AmqpMethod _, ContentHeader _, byte[] body) = await ReadDeliverAsync(client, 1);
+            var (_, _, body) = await ReadDeliverAsync(client, 1);
             Assert.Equal("unacked", Encoding.UTF8.GetString(body));
 
             // RabbitMQ's channel-level timeout: 406, class/method 0, and the
             // connection stays up (the channel is the thing that dies).
-            (ushort code, string text, ushort classId, ushort methodId) =
+            var (code, text, classId, methodId) =
                 await ReadChannelCloseAsync(client, 1);
             Assert.Equal(AmqpConstants.PreconditionFailed, code);
             Assert.Contains(
@@ -1169,7 +1167,7 @@ public sealed class ConsumeTests
             _ = await client.ReadMethodOnChannelAsync(2, 20, 11);
             await client.SendAsync(MethodFrameOn(2, GetFrame(2, "q")));
             _ = await client.ReadMethodOnChannelAsync(2, 60, 71); // basic.get-ok
-            (ContentHeader _, byte[] requeued) = await client.ReadContentOnChannelAsync(2);
+            var (_, requeued) = await client.ReadContentOnChannelAsync(2);
             Assert.Equal("unacked", Encoding.UTF8.GetString(requeued));
         }
         finally
@@ -1181,9 +1179,9 @@ public sealed class ConsumeTests
     [Fact]
     public async Task Acking_before_the_timeout_keeps_the_channel_open()
     {
-        BrokerServerOptions options = NewOptions();
+        var options = NewOptions();
         options.ConsumerTimeout = TimeSpan.FromMilliseconds(300);
-        (AmqpBrokerServer server, WireClient client, InMemoryEngine _) = SpawnServer(options);
+        var (server, client, _) = SpawnServer(options);
         try
         {
             await HandshakeAsync(client);
@@ -1194,7 +1192,7 @@ public sealed class ConsumeTests
 
             await client.SendAsync(MethodFrameOn(1, ConsumeFrame(1, "q", consumerTag: "")));
             _ = await client.ReadMethodOnChannelAsync(1, 60, 21);
-            (AmqpMethod deliver, ContentHeader _, byte[] _) = await ReadDeliverAsync(client, 1);
+            var (deliver, _, _) = await ReadDeliverAsync(client, 1);
             await client.SendAsync(MethodFrameOn(1, AckFrame(deliver.Get("delivery-tag") as long? ?? 0)));
 
             // Well past the timeout: the ledger is empty, so no close may arrive.
@@ -1209,9 +1207,9 @@ public sealed class ConsumeTests
     [Fact]
     public async Task Consumer_timeout_zero_disables_the_check()
     {
-        BrokerServerOptions options = NewOptions();
+        var options = NewOptions();
         options.ConsumerTimeout = TimeSpan.Zero;
-        (AmqpBrokerServer server, WireClient client, InMemoryEngine _) = SpawnServer(options);
+        var (server, client, _) = SpawnServer(options);
         try
         {
             await HandshakeAsync(client);
@@ -1249,7 +1247,7 @@ public sealed class ConsumeTests
 
     private static byte[] StartOkFrame(byte[] plainResponse)
     {
-        AmqpMethod method = NewMethod("connection.start-ok");
+        var method = NewMethod("connection.start-ok");
         method.Set("client-properties", new FieldTable([new("product", FieldValue.From("evil-client"))]));
         method.Set("mechanism", "PLAIN");
         method.Set("response", plainResponse);
@@ -1259,7 +1257,7 @@ public sealed class ConsumeTests
 
     private static byte[] TuneOkFrame(ushort channelMax, uint frameMax, ushort heartbeat)
     {
-        AmqpMethod method = NewMethod("connection.tune-ok");
+        var method = NewMethod("connection.tune-ok");
         method.Set("channel-max", (short)channelMax);
         method.Set("frame-max", (int)frameMax);
         method.Set("heartbeat", (short)heartbeat);
@@ -1268,7 +1266,7 @@ public sealed class ConsumeTests
 
     private static byte[] OpenFrame(string vhost)
     {
-        AmqpMethod method = NewMethod("connection.open");
+        var method = NewMethod("connection.open");
         method.Set("virtual-host", vhost);
         method.Set("capabilities", "");
         method.Set("insist", false);
@@ -1277,14 +1275,14 @@ public sealed class ConsumeTests
 
     private static AmqpMethod ChannelOpenFrame()
     {
-        AmqpMethod method = NewMethod("channel.open");
+        var method = NewMethod("channel.open");
         method.Set("out-of-band", "");
         return method;
     }
 
     private static AmqpMethod QosFrame(int prefetchSize = 0, int prefetchCount = 0, bool global = false)
     {
-        AmqpMethod method = NewMethod("basic.qos"); // prefetch-size long, prefetch-count short, global bit
+        var method = NewMethod("basic.qos"); // prefetch-size long, prefetch-count short, global bit
         method.Set("prefetch-size", prefetchSize);
         method.Set("prefetch-count", (short)prefetchCount);
         method.Set("global", global);
@@ -1300,7 +1298,7 @@ public sealed class ConsumeTests
         bool exclusive = false,
         bool nowait = false)
     {
-        AmqpMethod method = NewMethod("basic.consume");
+        var method = NewMethod("basic.consume");
         method.Set("ticket", (short)0);
         method.Set("queue", queue);
         method.Set("consumer-tag", consumerTag);
@@ -1314,7 +1312,7 @@ public sealed class ConsumeTests
 
     private static AmqpMethod CancelFrame(string consumerTag, bool nowait = false)
     {
-        AmqpMethod method = NewMethod("basic.cancel");
+        var method = NewMethod("basic.cancel");
         method.Set("consumer-tag", consumerTag);
         method.Set("nowait", nowait);
         return method;
@@ -1322,7 +1320,7 @@ public sealed class ConsumeTests
 
     private static AmqpMethod AckFrame(long deliveryTag, bool multiple = false)
     {
-        AmqpMethod method = NewMethod("basic.ack");
+        var method = NewMethod("basic.ack");
         method.Set("delivery-tag", deliveryTag);
         method.Set("multiple", multiple);
         return method;
@@ -1330,7 +1328,7 @@ public sealed class ConsumeTests
 
     private static AmqpMethod NackFrame(long deliveryTag, bool multiple = false, bool requeue = true)
     {
-        AmqpMethod method = NewMethod("basic.nack");
+        var method = NewMethod("basic.nack");
         method.Set("delivery-tag", deliveryTag);
         method.Set("multiple", multiple);
         method.Set("requeue", requeue);
@@ -1339,7 +1337,7 @@ public sealed class ConsumeTests
 
     private static AmqpMethod RejectFrame(long deliveryTag, bool requeue)
     {
-        AmqpMethod method = NewMethod("basic.reject");
+        var method = NewMethod("basic.reject");
         method.Set("delivery-tag", deliveryTag);
         method.Set("requeue", requeue);
         return method;
@@ -1347,14 +1345,14 @@ public sealed class ConsumeTests
 
     private static AmqpMethod RecoverFrame(bool requeue)
     {
-        AmqpMethod method = NewMethod("basic.recover");
+        var method = NewMethod("basic.recover");
         method.Set("requeue", requeue);
         return method;
     }
 
     private static AmqpMethod GetFrame(ushort channel, string queue, bool noAck = false)
     {
-        AmqpMethod method = NewMethod("basic.get");
+        var method = NewMethod("basic.get");
         method.Set("ticket", (short)0);
         method.Set("queue", queue);
         method.Set("no-ack", noAck);
@@ -1363,7 +1361,7 @@ public sealed class ConsumeTests
 
     private static AmqpMethod ChannelFlowFrame(ushort channel, bool active)
     {
-        AmqpMethod method = NewMethod("channel.flow");
+        var method = NewMethod("channel.flow");
         method.Set("active", active);
         return method;
     }
@@ -1378,7 +1376,7 @@ public sealed class ConsumeTests
         bool nowait = false,
         FieldTable? arguments = null)
     {
-        AmqpMethod method = NewMethod("queue.declare");
+        var method = NewMethod("queue.declare");
         method.Set("ticket", (short)0);
         method.Set("queue", queue);
         method.Set("passive", passive);
@@ -1397,7 +1395,7 @@ public sealed class ConsumeTests
         bool mandatory = false,
         bool immediate = false)
     {
-        AmqpMethod method = NewMethod("basic.publish");
+        var method = NewMethod("basic.publish");
         method.Set("ticket", (short)0);
         method.Set("exchange", exchange);
         method.Set("routing-key", routingKey);
@@ -1414,7 +1412,7 @@ public sealed class ConsumeTests
     {
         var payloadWriter = new ByteWriter();
         MethodCodec.WriteMethod(ref payloadWriter, method);
-        byte[] payload = payloadWriter.ToArray();
+        var payload = payloadWriter.ToArray();
         var frame = new ByteWriter();
         FrameWriter.WriteMethod(ref frame, channel, method.ClassId, method.MethodId, payload.AsSpan(4));
         return frame.ToArray();
@@ -1439,7 +1437,7 @@ public sealed class ConsumeTests
     private static async Task<(ushort Code, string Text, ushort ClassId, ushort MethodId)> ReadChannelCloseAsync(
         WireClient client, ushort channel)
     {
-        AmqpMethod close = await client.ReadMethodOnChannelAsync(channel, 20, 40);
+        var close = await client.ReadMethodOnChannelAsync(channel, 20, 40);
         return (
             (ushort)(short)close.Get("reply-code")!, // wire type is short-int, always positive here
             (string)close.Get("reply-text")!,
@@ -1450,14 +1448,14 @@ public sealed class ConsumeTests
     private static async Task<(ushort Code, string Text)> ReadChannelCloseCodeTextAsync(
         WireClient client, ushort channel)
     {
-        (ushort code, string text, ushort _, ushort _) = await ReadChannelCloseAsync(client, channel);
+        var (code, text, _, _) = await ReadChannelCloseAsync(client, channel);
         return (code, text);
     }
 
     private static async Task<(ushort Code, string Text, ushort ClassId, ushort MethodId)> ReadConnectionCloseAsync(
         WireClient client)
     {
-        AmqpMethod close = await client.ReadMethodAsync(10, 50);
+        var close = await client.ReadMethodAsync(10, 50);
         return (
             (ushort)(short)close.Get("reply-code")!,
             (string)close.Get("reply-text")!,
@@ -1479,7 +1477,7 @@ public sealed class ConsumeTests
 
     private static AmqpMethod ChannelCloseOkFrame()
     {
-        AmqpMethod method = NewMethod("channel.close-ok");
+        var method = NewMethod("channel.close-ok");
         return method;
     }
 
@@ -1523,15 +1521,15 @@ public sealed class ConsumeTests
                     continue;
                 }
 
-                AmqpFrame frame = _inbox.Dequeue();
+                var frame = _inbox.Dequeue();
                 if (frame.Type != AmqpFrame.FrameMethod)
                 {
                     continue;
                 }
 
                 var reader = new ByteReader(frame.Payload.Span);
-                ushort actualClass = reader.ReadUShort();
-                ushort actualMethod = reader.ReadUShort();
+                var actualClass = reader.ReadUShort();
+                var actualMethod = reader.ReadUShort();
                 if ((classId != 0 && actualClass != classId)
                     || (methodId != 0 && actualMethod != methodId))
                 {
@@ -1546,7 +1544,7 @@ public sealed class ConsumeTests
         public async Task<AmqpMethod> ReadMethodOnChannelAsync(
             ushort channel, ushort classId = 0, ushort methodId = 0, int timeoutMs = 5_000)
         {
-            AmqpMethod? result = await TryReadMethodOnChannelCoreAsync(channel, classId, methodId, timeoutMs, required: true);
+            var result = await TryReadMethodOnChannelCoreAsync(channel, classId, methodId, timeoutMs, required: true);
             return result!;
         }
 
@@ -1563,13 +1561,13 @@ public sealed class ConsumeTests
         /// the delivery tag of a real deliver is always positive.</summary>
         public (AmqpMethod, ContentHeader, byte[])? TakeParkedDeliver(ushort channel)
         {
-            int index = _parked.FindIndex(parked => parked.Channel == channel);
+            var index = _parked.FindIndex(parked => parked.Channel == channel);
             if (index < 0)
             {
                 return null;
             }
 
-            (ushort _, AmqpMethod deliver, ContentHeader header, byte[] body) = _parked[index];
+            var (_, deliver, header, body) = _parked[index];
             _parked.RemoveAt(index);
             return (deliver, header, body);
         }
@@ -1599,15 +1597,15 @@ public sealed class ConsumeTests
                     continue;
                 }
 
-                AmqpFrame frame = _inbox.Dequeue();
+                var frame = _inbox.Dequeue();
                 if (frame.Type != AmqpFrame.FrameMethod)
                 {
                     continue;
                 }
 
                 var reader = new ByteReader(frame.Payload.Span);
-                ushort actualClass = reader.ReadUShort();
-                ushort actualMethod = reader.ReadUShort();
+                var actualClass = reader.ReadUShort();
+                var actualMethod = reader.ReadUShort();
                 if (frame.Channel != channel)
                 {
                     throw new InvalidOperationException(
@@ -1625,8 +1623,8 @@ public sealed class ConsumeTests
                     // a legal frame order.
                     if (actualClass == 60 && actualMethod == 60 && frame.Channel == channel)
                     {
-                        AmqpMethod deliver = Decode(60, 60, ref reader);
-                        (ContentHeader parkedHeader, byte[] parkedBody) =
+                        var deliver = Decode(60, 60, ref reader);
+                        var (parkedHeader, parkedBody) =
                             await ReadContentOnChannelAsync(channel, timeoutMs);
                         _parked.Add((channel, deliver, parkedHeader, parkedBody));
                         continue;
@@ -1658,7 +1656,7 @@ public sealed class ConsumeTests
                     continue;
                 }
 
-                AmqpFrame frame = _inbox.Dequeue();
+                var frame = _inbox.Dequeue();
                 if (frame.Type == AmqpFrame.FrameMethod)
                 {
                     throw new InvalidOperationException(
@@ -1728,10 +1726,10 @@ public sealed class ConsumeTests
                 return;
             }
 
-            long needed = _length + bytes.Length;
+            var needed = _length + bytes.Length;
             if (needed > _buffer.Length)
             {
-                int grown = (int)Math.Max(needed, _buffer.Length * 2L);
+                var grown = (int)Math.Max(needed, _buffer.Length * 2L);
                 Array.Resize(ref _buffer, grown);
             }
 
@@ -1749,7 +1747,7 @@ public sealed class ConsumeTests
             var buffer = new ReadOnlySequence<byte>(_buffer, 0, _length);
             var frames = new List<AmqpFrame>();
             _ = FrameDecoder.ReadFrames(ref buffer, frames, uint.MaxValue);
-            int remaining = (int)buffer.Length;
+            var remaining = (int)buffer.Length;
             if (remaining > 0)
             {
                 _buffer.AsSpan(_length - remaining, remaining).CopyTo(_buffer.AsSpan(0, remaining));
@@ -1765,8 +1763,8 @@ public sealed class ConsumeTests
 
         private static AmqpMethod Decode(ushort classId, ushort methodId, ref ByteReader reader)
         {
-            MethodSchema? schema = MethodRegistry.Schema(classId, methodId)
-                ?? throw new InvalidOperationException($"Method ({classId},{methodId}) is not in the registry");
+            var schema = MethodRegistry.Schema(classId, methodId)
+                         ?? throw new InvalidOperationException($"Method ({classId},{methodId}) is not in the registry");
             return MethodCodec.ReadMethod(ref reader, schema);
         }
     }

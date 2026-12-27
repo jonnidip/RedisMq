@@ -117,7 +117,7 @@ public sealed class BrokerServerOptions
     public void Validate()
     {
         var names = new HashSet<string>(StringComparer.Ordinal);
-        foreach (BrokerUser user in Users)
+        foreach (var user in Users)
         {
             ArgumentNullException.ThrowIfNull(user);
             if (!names.Add(user.Name))
@@ -194,8 +194,8 @@ public sealed class BrokerServerOptions
             throw new BrokerConfigurationException("Broker user names must not be empty");
         }
 
-        bool hasPassword = user.Password is not null;
-        bool hasHash = user.PasswordHash is not null;
+        var hasPassword = user.Password is not null;
+        var hasHash = user.PasswordHash is not null;
         if (hasPassword == hasHash)
         {
             throw new BrokerConfigurationException(

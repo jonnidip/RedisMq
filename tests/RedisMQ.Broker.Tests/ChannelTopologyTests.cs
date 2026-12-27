@@ -1,6 +1,4 @@
-﻿using System;
-using System.Buffers;
-using System.Collections.Generic;
+﻿using System.Buffers;
 using System.IO.Pipelines;
 using System.Text;
 using RedisMQ.Broker.Codec;
@@ -53,15 +51,15 @@ public sealed class ChannelTopologyTests
     [Fact]
     public async Task Channel_open_ok_arrives_on_the_opening_channel_and_channels_coexist()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
             _ = await client.ReadMethodAsync(10, 41); // connection.open-ok
 
             await client.SendAsync(MethodFrameOn(1, ChannelOpenFrame()));
-            AmqpMethod openOk = await client.ReadMethodOnChannelAsync(1, 20, 11);
-            byte[] channelId = Assert.IsType<byte[]>(openOk.Get("channel-id"));
+            var openOk = await client.ReadMethodOnChannelAsync(1, 20, 11);
+            var channelId = Assert.IsType<byte[]>(openOk.Get("channel-id"));
             Assert.Empty(channelId); // RabbitMQ's open-ok carries an empty channel-id
 
             // A second channel coexists on the same connection, replies in its own channel.
@@ -77,9 +75,9 @@ public sealed class ChannelTopologyTests
     [Fact]
     public async Task Channel_open_beyond_the_negotiated_max_closes_that_channel_with_not_allowed()
     {
-        BrokerServerOptions options = NewOptions();
+        var options = NewOptions();
         options.ChannelMax = 5; // offered; TuneOk lowers it to 2
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(options);
+        var (server, client, _) = SpawnServer(options);
         try
         {
             await HandshakeAsync(client, channelMax: 2);
@@ -92,7 +90,7 @@ public sealed class ChannelTopologyTests
 
             // RabbitMQ counts open channels; the refused number mourns until close-ok.
             await client.SendAsync(MethodFrameOn(3, ChannelOpenFrame()));
-            (ushort code, string text) = await ReadChannelCloseAsync(client, 3);
+            var (code, text) = await ReadChannelCloseAsync(client, 3);
             Assert.Equal(AmqpConstants.NotAllowed, code);
             Assert.Equal(
                 "NOT_ALLOWED - number of channels opened (2) has reached the negotiated channel_max (2)",
@@ -116,7 +114,7 @@ public sealed class ChannelTopologyTests
     [Fact]
     public async Task Exchange_and_queue_declare_happy_paths_reply_ok_on_the_sending_channel()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -128,7 +126,7 @@ public sealed class ChannelTopologyTests
             _ = await client.ReadMethodOnChannelAsync(1, 40, 11); // exchange.declare-ok
 
             await client.SendAsync(MethodFrameOn(1, QueueDeclareFrame(1, "q", durable: true)));
-            AmqpMethod declareOk = await client.ReadMethodOnChannelAsync(1, 50, 11);
+            var declareOk = await client.ReadMethodOnChannelAsync(1, 50, 11);
             Assert.Equal("q", declareOk.Get("queue"));
             Assert.Equal(0, declareOk.Get("message-count"));
             Assert.Equal(0, declareOk.Get("consumer-count"));
@@ -144,7 +142,7 @@ public sealed class ChannelTopologyTests
     [Fact]
     public async Task Redeclare_with_mismatched_durable_flag_closes_the_channel_with_precondition_failed()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -181,7 +179,7 @@ public sealed class ChannelTopologyTests
     [Fact]
     public async Task Queue_redeclare_with_mismatched_durable_flag_is_an_inequivalent_arg()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -212,7 +210,7 @@ public sealed class ChannelTopologyTests
         // RabbitMQ's queue equivalence runs exclusive-access first (resource_locked
         // 405 wording) before durable/auto-delete â€” pinned with BOTH flags changed:
         // the 405 must arrive, not the 406 the durable mismatch would produce.
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -244,7 +242,7 @@ public sealed class ChannelTopologyTests
     [InlineData("internal")]
     public async Task Exchange_redeclare_with_inequivalent_flag_closes_with_precondition_failed(string option)
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -255,7 +253,7 @@ public sealed class ChannelTopologyTests
             await client.SendAsync(MethodFrameOn(1, ExchangeDeclareFrame(1, "ex", durable: true)));
             _ = await client.ReadMethodOnChannelAsync(1, 40, 11);
 
-            AmqpMethod redeclare = option switch
+            var redeclare = option switch
             {
                 "type" => ExchangeDeclareFrame(1, "ex", durable: true, type: "fanout"),
                 "auto-delete" => ExchangeDeclareFrame(1, "ex", durable: true, autoDelete: true),
@@ -265,7 +263,7 @@ public sealed class ChannelTopologyTests
 
             (ushort code, string text) close = await ReadChannelCloseAsync(client, 1);
             Assert.Equal(AmqpConstants.PreconditionFailed, close.code);
-            string expected = option switch
+            var expected = option switch
             {
                 "type" => "PRECONDITION_FAILED - inequivalent arg 'type' for exchange 'ex' in vhost '/': received 'fanout' but current is 'direct'",
                 "auto-delete" => "PRECONDITION_FAILED - inequivalent arg 'auto-delete' for exchange 'ex' in vhost '/': received 'true' but current is 'false'",
@@ -287,7 +285,7 @@ public sealed class ChannelTopologyTests
     [InlineData("x-delivery-limit")]
     public async Task Queue_redeclare_with_inequivalent_option_closes_with_precondition_failed(string option)
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -295,7 +293,7 @@ public sealed class ChannelTopologyTests
             await client.SendAsync(MethodFrameOn(1, ChannelOpenFrame()));
             _ = await client.ReadMethodOnChannelAsync(1, 20, 11);
 
-            FieldTable? firstArguments = option switch
+            var firstArguments = option switch
             {
                 "x-expires" => new FieldTable([new("x-expires", FieldValue.From(1_000L))]),
                 "x-max-length" => new FieldTable([new("x-max-length", FieldValue.From(2L))]),
@@ -304,7 +302,7 @@ public sealed class ChannelTopologyTests
                 "x-delivery-limit" => new FieldTable([new("x-delivery-limit", FieldValue.From(1L))]),
                 _ => null,
             };
-            FieldTable? secondArguments = option switch
+            var secondArguments = option switch
             {
                 "x-expires" => new FieldTable([new("x-expires", FieldValue.From(2_000L))]),
                 "x-max-length" => new FieldTable([new("x-max-length", FieldValue.From(3L))]),
@@ -323,7 +321,7 @@ public sealed class ChannelTopologyTests
 
             (ushort code, string text) close = await ReadChannelCloseAsync(client, 1);
             Assert.Equal(AmqpConstants.PreconditionFailed, close.code);
-            string expected = option switch
+            var expected = option switch
             {
                 "auto-delete" => "PRECONDITION_FAILED - inequivalent arg 'auto-delete' for queue 'q' in vhost '/': received 'false' but current is 'true'",
                 "x-expires" => "PRECONDITION_FAILED - inequivalent arg 'x-expires' for queue 'q' in vhost '/': received '2000' but current is '1000'",
@@ -344,7 +342,7 @@ public sealed class ChannelTopologyTests
     [Fact]
     public async Task Passive_declare_of_unknown_queue_is_not_found()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -367,7 +365,7 @@ public sealed class ChannelTopologyTests
     [Fact]
     public async Task Passive_declare_of_unknown_exchange_is_not_found()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -392,7 +390,7 @@ public sealed class ChannelTopologyTests
     [Fact]
     public async Task Queue_bind_unbind_and_absent_unbind_replay_ok()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -428,7 +426,7 @@ public sealed class ChannelTopologyTests
     [Fact]
     public async Task Bind_to_a_missing_exchange_or_queue_is_not_found()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -442,7 +440,7 @@ public sealed class ChannelTopologyTests
 
             // ch1: the exchange side is missing (checked first).
             await client.SendAsync(MethodFrameOn(1, QueueBindFrame(1, "q", "missing", "rk")));
-            (ushort code1, string text1) = await ReadChannelCloseAsync(client, 1);
+            var (code1, text1) = await ReadChannelCloseAsync(client, 1);
             Assert.Equal(AmqpConstants.NotFound, code1);
             Assert.Equal("NOT_FOUND - no exchange 'missing' in vhost '/'", text1);
 
@@ -450,7 +448,7 @@ public sealed class ChannelTopologyTests
             await client.SendAsync(MethodFrameOn(2, ExchangeDeclareFrame(2, "ex", durable: true)));
             _ = await client.ReadMethodOnChannelAsync(2, 40, 11);
             await client.SendAsync(MethodFrameOn(2, QueueBindFrame(2, "missing", "ex", "rk")));
-            (ushort code2, string text2) = await ReadChannelCloseAsync(client, 2);
+            var (code2, text2) = await ReadChannelCloseAsync(client, 2);
             Assert.Equal(AmqpConstants.NotFound, code2);
             Assert.Equal("NOT_FOUND - no queue 'missing' in vhost '/'", text2);
         }
@@ -468,7 +466,7 @@ public sealed class ChannelTopologyTests
         // Brief (e) reading A (RabbitMQ-true): after the server sent channel.close,
         // the mourning channel silently discards further traffic and repeats
         // close-ok for a repeated channel.close; the connection stays alive.
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -504,7 +502,7 @@ public sealed class ChannelTopologyTests
         // Brief (e) reading B (RabbitMQ-true): once the client closed the channel
         // cleanly, the number is retired; a further method on it starts a fresh
         // starting-state channel that only accepts channel.open â†’ hard 504.
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -535,7 +533,7 @@ public sealed class ChannelTopologyTests
     [Fact]
     public async Task Second_channel_open_on_a_running_channel_is_a_hard_channel_error()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -561,7 +559,7 @@ public sealed class ChannelTopologyTests
     [Fact]
     public async Task Channel_close_from_the_client_replies_close_ok_and_the_number_is_reusable()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -592,7 +590,7 @@ public sealed class ChannelTopologyTests
     [Fact]
     public async Task Interleaved_declares_between_two_channels_do_not_cross_talk()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -608,9 +606,9 @@ public sealed class ChannelTopologyTests
             // any cross-channel reply here, which is the no-cross-talk contract.
             await client.SendAsync(MethodFrameOn(1, ExchangeDeclareFrame(1, "ex1", durable: true)));
             await client.SendAsync(MethodFrameOn(2, ExchangeDeclareFrame(2, "ex2", durable: true)));
-            AmqpMethod reply1 = await client.ReadMethodOnChannelAsync(1, 40, 11);
+            var reply1 = await client.ReadMethodOnChannelAsync(1, 40, 11);
             Assert.Equal((ushort)40, reply1.ClassId);
-            AmqpMethod reply2 = await client.ReadMethodOnChannelAsync(2, 40, 11);
+            var reply2 = await client.ReadMethodOnChannelAsync(2, 40, 11);
             Assert.Equal((ushort)40, reply2.ClassId);
 
             // A channel-level error on ch1 must not touch ch2.
@@ -632,7 +630,7 @@ public sealed class ChannelTopologyTests
     [Fact]
     public async Task Reserved_amq_names_are_refused_on_create_but_amq_direct_can_be_redeclared()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -673,7 +671,7 @@ public sealed class ChannelTopologyTests
     [Fact]
     public async Task Declare_of_the_default_exchange_and_bind_to_it_are_refused()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -713,7 +711,7 @@ public sealed class ChannelTopologyTests
     [Fact]
     public async Task Unknown_exchange_type_is_refused_with_a_precondition_failed()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -738,7 +736,7 @@ public sealed class ChannelTopologyTests
     [Fact]
     public async Task Dialect_method_outside_the_M0_channel_set_closes_the_connection_with_not_implemented()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -750,7 +748,7 @@ public sealed class ChannelTopologyTests
             // then refused as not part of the M0 channel method set. RabbitMQ's own
             // method catch-all is command_invalid (503), but M0 keeps the Task-4
             // not-implemented wording convention (reported as a deviation).
-            await client.SendAsync(MethodFrameOn(1, 60, 100, new byte[] { 0 }));
+            await client.SendAsync(MethodFrameOn(1, 60, 100, [0]));
 
             (ushort code, string text, ushort classId, ushort methodId) close =
                 await ReadConnectionCloseAsync(client);
@@ -770,7 +768,7 @@ public sealed class ChannelTopologyTests
     [Fact]
     public async Task Unresolvable_method_pair_on_a_channel_closes_the_connection_with_syntax_error()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -794,7 +792,7 @@ public sealed class ChannelTopologyTests
     {
         // Channel 0 belongs to the connection class (Task 4 ruling), even once
         // channel-scoped declares work on channel >= 1.
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -816,7 +814,7 @@ public sealed class ChannelTopologyTests
     [Fact]
     public async Task Channel_flow_active_true_replies_flow_ok()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -825,7 +823,7 @@ public sealed class ChannelTopologyTests
             _ = await client.ReadMethodOnChannelAsync(1, 20, 11);
 
             await client.SendAsync(MethodFrameOn(1, ChannelFlowFrame(1, active: true)));
-            AmqpMethod flowOk = await client.ReadMethodOnChannelAsync(1, 20, 21);
+            var flowOk = await client.ReadMethodOnChannelAsync(1, 20, 21);
             Assert.Equal(true, flowOk.Get("active"));
         }
         finally
@@ -837,7 +835,7 @@ public sealed class ChannelTopologyTests
     [Fact]
     public async Task Channel_flow_active_false_replies_flow_ok_and_pauses_delivery()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -848,7 +846,7 @@ public sealed class ChannelTopologyTests
             // M3: channel.flow(false) is a per-channel pause, not a connection close.
             // The channel stays open and echoes flow-ok with active=false.
             await client.SendAsync(MethodFrameOn(1, ChannelFlowFrame(1, active: false)));
-            AmqpMethod flowOk = await client.ReadMethodOnChannelAsync(1, 20, 21);
+            var flowOk = await client.ReadMethodOnChannelAsync(1, 20, 21);
             Assert.Equal(false, flowOk.Get("active"));
 
             // The channel is still alive: a subsequent method answers normally.
@@ -871,7 +869,7 @@ public sealed class ChannelTopologyTests
         // UNEXPECTED_FRAME close with the rabbit_command_assembler wording. Task 6
         // moved this to a CHANNEL-level soft close (the M0 pin; RabbitMQ 4.4's own
         // error classes actually make it a hard connection close â€” report note D1).
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -902,7 +900,7 @@ public sealed class ChannelTopologyTests
         // no Starting channel created from content). Note the partition pinned in
         // the Task 6 fix report: an OPENED RUNNING channel's stray content stays
         // the channel-level soft close (the test above).
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -933,7 +931,7 @@ public sealed class ChannelTopologyTests
         // channel list entry (channel 1 is retired), so a stray content frame on
         // that number is context-free again and closes the connection exactly like
         // a never-opened number would.
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -966,7 +964,7 @@ public sealed class ChannelTopologyTests
     {
         // rabbit_reader: a heartbeat on any non-zero channel is an
         // unexpected_frame with the reader's own wording, in any state.
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -989,7 +987,7 @@ public sealed class ChannelTopologyTests
     [Fact]
     public async Task Heartbeat_on_channel_zero_is_ignored()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -1010,7 +1008,7 @@ public sealed class ChannelTopologyTests
     [Fact]
     public async Task Content_on_channel_zero_is_ignored_while_serving()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -1031,7 +1029,7 @@ public sealed class ChannelTopologyTests
     [Fact]
     public async Task Content_and_channel_methods_on_a_mourning_channel_are_silently_discarded()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -1062,7 +1060,7 @@ public sealed class ChannelTopologyTests
     [Fact]
     public async Task Method_frame_on_a_nonzero_channel_during_the_handshake_is_an_unexpected_frame()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await SendHeaderAsync(client);
@@ -1087,7 +1085,7 @@ public sealed class ChannelTopologyTests
     [Fact]
     public async Task Content_frame_on_a_nonzero_channel_during_the_handshake_is_an_unexpected_frame()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await SendHeaderAsync(client);
@@ -1112,7 +1110,7 @@ public sealed class ChannelTopologyTests
     [Fact]
     public async Task Declare_with_an_empty_name_generates_amq_gen_queue_and_the_shortcut_binds_it()
     {
-        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer(NewOptions());
+        var (server, client, engine) = SpawnServer(NewOptions());
         try
         {
             const string vhost = "/";
@@ -1125,8 +1123,8 @@ public sealed class ChannelTopologyTests
             _ = await client.ReadMethodOnChannelAsync(1, 40, 11);
 
             await client.SendAsync(MethodFrameOn(1, QueueDeclareFrame(1, "", durable: true)));
-            AmqpMethod declareOk = await client.ReadMethodOnChannelAsync(1, 50, 11);
-            string generated = (string)declareOk.Get("queue")!;
+            var declareOk = await client.ReadMethodOnChannelAsync(1, 50, 11);
+            var generated = (string)declareOk.Get("queue")!;
             Assert.StartsWith("amq.gen-", generated);
 
             // The channel remembers the server-generated name: queue.bind with an
@@ -1135,7 +1133,7 @@ public sealed class ChannelTopologyTests
             // through the engine.
             await client.SendAsync(MethodFrameOn(1, QueueBindFrame(1, "", "ex", "rk")));
             _ = await client.ReadMethodOnChannelAsync(1, 50, 21);
-            ExchangeInfo ex = engine.GetExchange(vhost, "ex")!;
+            var ex = engine.GetExchange(vhost, "ex")!;
             Assert.Equal([generated], engine.RouteTo(ex, new ContentProperties(), "rk"));
 
             // queue.unbind expands the "" queue the same way; the routing key of
@@ -1159,7 +1157,7 @@ public sealed class ChannelTopologyTests
     [Fact]
     public async Task Bind_with_empty_queue_name_and_no_prior_declare_is_not_found()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -1186,7 +1184,7 @@ public sealed class ChannelTopologyTests
         // M0 refuses arguments on non-passive declares/ binds outright (hard 540,
         // not_implemented per the fixture class) â€” a flagged RabbitMQ deviation:
         // real RabbitMQ accepts and validates declare arguments.
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -1212,7 +1210,7 @@ public sealed class ChannelTopologyTests
     [Fact]
     public async Task Exchange_declare_arguments_are_refused_with_not_implemented()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(NewOptions());
+        var (server, client, _) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -1242,7 +1240,7 @@ public sealed class ChannelTopologyTests
     [Fact]
     public async Task Nowait_declares_answer_nothing_but_still_update_channel_state()
     {
-        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer(NewOptions());
+        var (server, client, engine) = SpawnServer(NewOptions());
         try
         {
             const string vhost = "/";
@@ -1260,13 +1258,13 @@ public sealed class ChannelTopologyTests
             _ = await client.ReadMethodOnChannelAsync(1, 40, 11); // answers promptly, then no strays came
             var q = engine.GetQueue(vhost, FirstDeclared(engine, vhost));
             Assert.NotNull(q); // the nowait declare-created queue exists
-            string generated = q!.Name;
+            var generated = q.Name;
             Assert.StartsWith("amq.gen-", generated);
 
             // The nowait declare still updated the most recently declared queue.
             await client.SendAsync(MethodFrameOn(1, QueueBindFrame(1, "", "ex", "rk")));
             _ = await client.ReadMethodOnChannelAsync(1, 50, 21);
-            ExchangeInfo ex = engine.GetExchange(vhost, "ex")!;
+            var ex = engine.GetExchange(vhost, "ex")!;
             Assert.Equal([generated], engine.RouteTo(ex, new ContentProperties(), "rk"));
         }
         finally
@@ -1279,7 +1277,7 @@ public sealed class ChannelTopologyTests
     {
         // A scan hook for the runtime of a generated name: only one amq.gen-
         // queue exists in this isolated test's fresh engine.
-        foreach (string name in engine.QueueNamesOfVhost(vhost))
+        foreach (var name in engine.QueueNamesOfVhost(vhost))
         {
             if (name.StartsWith("amq.gen-", StringComparison.Ordinal))
             {
@@ -1315,7 +1313,7 @@ public sealed class ChannelTopologyTests
     // ---------- evil-client wire helpers ----------
 
     /// <summary>Bytes of the AMQP 0-9-1 protocol header: "AMQP" + 0x00 0x00 0x09 0x01.</summary>
-    private static byte[] ProtocolHeaderBytes => "AMQP\x00\x00\x09\x01"u8.ToArray();
+    private static byte[] ProtocolHeaderBytes => [.. "AMQP\x00\x00\x09\x01"u8];
 
     private static Task SendHeaderAsync(WireClient client) => client.SendAsync(ProtocolHeaderBytes);
 
@@ -1325,7 +1323,7 @@ public sealed class ChannelTopologyTests
 
     private static byte[] StartOkFrame(byte[] plainResponse)
     {
-        AmqpMethod method = NewMethod("connection.start-ok");
+        var method = NewMethod("connection.start-ok");
         method.Set("client-properties", new FieldTable([new("product", FieldValue.From("evil-client"))]));
         method.Set("mechanism", "PLAIN");
         method.Set("response", plainResponse);
@@ -1335,7 +1333,7 @@ public sealed class ChannelTopologyTests
 
     private static byte[] TuneOkFrame(ushort channelMax, uint frameMax, ushort heartbeat)
     {
-        AmqpMethod method = NewMethod("connection.tune-ok");
+        var method = NewMethod("connection.tune-ok");
         method.Set("channel-max", (short)channelMax);
         method.Set("frame-max", (int)frameMax);
         method.Set("heartbeat", (short)heartbeat);
@@ -1344,7 +1342,7 @@ public sealed class ChannelTopologyTests
 
     private static byte[] OpenFrame(string vhost)
     {
-        AmqpMethod method = NewMethod("connection.open");
+        var method = NewMethod("connection.open");
         method.Set("virtual-host", vhost);
         method.Set("capabilities", "");
         method.Set("insist", false);
@@ -1353,7 +1351,7 @@ public sealed class ChannelTopologyTests
 
     private static AmqpMethod ChannelOpenFrame()
     {
-        AmqpMethod method = NewMethod("channel.open");
+        var method = NewMethod("channel.open");
         method.Set("out-of-band", "");
         return method; // channel set by the caller through MethodFrameOn
     }
@@ -1373,7 +1371,7 @@ public sealed class ChannelTopologyTests
     /// <summary>Server-effective channel.close (20,40) as the client would raise it.</summary>
     private static AmqpMethod ClientChannelCloseFrame(ushort channel)
     {
-        AmqpMethod method = NewMethod("channel.close");
+        var method = NewMethod("channel.close");
         method.Set("reply-code", (short)200);
         method.Set("reply-text", "client-does-not-care");
         method.Set("class-id", (short)0);
@@ -1383,13 +1381,13 @@ public sealed class ChannelTopologyTests
 
     private static AmqpMethod ChannelCloseOkFrame()
     {
-        AmqpMethod method = NewMethod("channel.close-ok");
+        var method = NewMethod("channel.close-ok");
         return method;
     }
 
     private static AmqpMethod ChannelFlowFrame(ushort channel, bool active)
     {
-        AmqpMethod method = NewMethod("channel.flow");
+        var method = NewMethod("channel.flow");
         method.Set("active", active);
         return method;
     }
@@ -1405,7 +1403,7 @@ public sealed class ChannelTopologyTests
         FieldTable? arguments = null,
         bool nowait = false)
     {
-        AmqpMethod method = NewMethod("exchange.declare");
+        var method = NewMethod("exchange.declare");
         method.Set("ticket", (short)0);
         method.Set("exchange", exchange);
         method.Set("type", type);
@@ -1428,7 +1426,7 @@ public sealed class ChannelTopologyTests
         bool nowait = false,
         FieldTable? arguments = null)
     {
-        AmqpMethod method = NewMethod("queue.declare");
+        var method = NewMethod("queue.declare");
         method.Set("ticket", (short)0);
         method.Set("queue", queue);
         method.Set("passive", passive);
@@ -1442,7 +1440,7 @@ public sealed class ChannelTopologyTests
 
     private static AmqpMethod QueueBindFrame(ushort channel, string queue, string exchange, string routingKey, FieldTable? arguments = null, bool nowait = false)
     {
-        AmqpMethod method = NewMethod("queue.bind");
+        var method = NewMethod("queue.bind");
         method.Set("ticket", (short)0);
         method.Set("queue", queue);
         method.Set("exchange", exchange);
@@ -1454,7 +1452,7 @@ public sealed class ChannelTopologyTests
 
     private static AmqpMethod QueueUnbindFrame(ushort channel, string queue, string exchange, string routingKey, FieldTable? arguments = null)
     {
-        AmqpMethod method = NewMethod("queue.unbind");
+        var method = NewMethod("queue.unbind");
         method.Set("ticket", (short)0);
         method.Set("queue", queue);
         method.Set("exchange", exchange);
@@ -1482,7 +1480,7 @@ public sealed class ChannelTopologyTests
     {
         var payloadWriter = new ByteWriter();
         MethodCodec.WriteMethod(ref payloadWriter, method);
-        byte[] payload = payloadWriter.ToArray();
+        var payload = payloadWriter.ToArray();
         var frame = new ByteWriter();
         FrameWriter.WriteMethod(ref frame, channel, method.ClassId, method.MethodId, payload.AsSpan(4));
         return frame.ToArray();
@@ -1517,7 +1515,7 @@ public sealed class ChannelTopologyTests
     /// (soft error close: class 20 method 40), returning all four fields.</summary>
     private static async Task<(ushort Code, string Text)> ReadChannelCloseAsync(WireClient client, ushort channel)
     {
-        AmqpMethod close = await client.ReadMethodOnChannelAsync(channel, 20, 40);
+        var close = await client.ReadMethodOnChannelAsync(channel, 20, 40);
         return (
             (ushort)(short)close.Get("reply-code")!, // wire type is short-int, always positive here
             (string)close.Get("reply-text")!);
@@ -1526,7 +1524,7 @@ public sealed class ChannelTopologyTests
     /// <summary>Reads the server's hard-error connection.close on channel 0.</summary>
     private static async Task<(ushort Code, string Text, ushort ClassId, ushort MethodId)> ReadConnectionCloseAsync(WireClient client)
     {
-        AmqpMethod close = await client.ReadMethodAsync(10, 50);
+        var close = await client.ReadMethodAsync(10, 50);
         return (
             (ushort)(short)close.Get("reply-code")!,
             (string)close.Get("reply-text")!,
@@ -1537,7 +1535,7 @@ public sealed class ChannelTopologyTests
     /// <summary>The hard-error connection.close when only code and text are asserted.</summary>
     private static async Task<(ushort Code, string Text)> ReadConnectionCloseCodeTextAsync(WireClient client)
     {
-        AmqpMethod close = await client.ReadMethodAsync(10, 50);
+        var close = await client.ReadMethodAsync(10, 50);
         return (
             (ushort)(short)close.Get("reply-code")!,
             (string)close.Get("reply-text")!);
@@ -1619,15 +1617,15 @@ public sealed class ChannelTopologyTests
                     continue;
                 }
 
-                AmqpFrame frame = _inbox.Dequeue();
+                var frame = _inbox.Dequeue();
                 if (frame.Type != AmqpFrame.FrameMethod)
                 {
                     continue;
                 }
 
                 var reader = new ByteReader(frame.Payload.Span);
-                ushort actualClass = reader.ReadUShort();
-                ushort actualMethod = reader.ReadUShort();
+                var actualClass = reader.ReadUShort();
+                var actualMethod = reader.ReadUShort();
                 if ((classId != 0 && actualClass != classId)
                     || (methodId != 0 && actualMethod != methodId))
                 {
@@ -1660,15 +1658,15 @@ public sealed class ChannelTopologyTests
                     continue;
                 }
 
-                AmqpFrame frame = _inbox.Dequeue();
+                var frame = _inbox.Dequeue();
                 if (frame.Type != AmqpFrame.FrameMethod)
                 {
                     continue;
                 }
 
                 var reader = new ByteReader(frame.Payload.Span);
-                ushort actualClass = reader.ReadUShort();
-                ushort actualMethod = reader.ReadUShort();
+                var actualClass = reader.ReadUShort();
+                var actualMethod = reader.ReadUShort();
                 if (frame.Channel != channel)
                 {
                     throw new InvalidOperationException(
@@ -1725,10 +1723,10 @@ public sealed class ChannelTopologyTests
                 return false;
             }
 
-            long needed = _length + bytes.Length;
+            var needed = _length + bytes.Length;
             if (needed > _buffer.Length)
             {
-                int grown = (int)Math.Max(needed, _buffer.Length * 2L);
+                var grown = (int)Math.Max(needed, _buffer.Length * 2L);
                 Array.Resize(ref _buffer, grown);
             }
 
@@ -1749,7 +1747,7 @@ public sealed class ChannelTopologyTests
             var buffer = new ReadOnlySequence<byte>(_buffer, 0, _length);
             var frames = new List<AmqpFrame>();
             _ = FrameDecoder.ReadFrames(ref buffer, frames, uint.MaxValue); // throws on hard wire errors
-            int remaining = (int)buffer.Length;
+            var remaining = (int)buffer.Length;
             if (remaining > 0)
             {
                 _buffer.AsSpan(_length - remaining, remaining).CopyTo(_buffer.AsSpan(0, remaining));
@@ -1765,8 +1763,8 @@ public sealed class ChannelTopologyTests
 
         private static AmqpMethod Decode(ushort classId, ushort methodId, ref ByteReader reader)
         {
-            MethodSchema? schema = MethodRegistry.Schema(classId, methodId)
-                ?? throw new InvalidOperationException($"Method ({classId},{methodId}) is not in the registry");
+            var schema = MethodRegistry.Schema(classId, methodId)
+                         ?? throw new InvalidOperationException($"Method ({classId},{methodId}) is not in the registry");
             return MethodCodec.ReadMethod(ref reader, schema);
         }
     }
@@ -1776,7 +1774,7 @@ public sealed class ChannelTopologyTests
     [Fact]
     public async Task Topic_exchange_declare_bind_and_route_over_the_wire()
     {
-        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer(NewOptions());
+        var (server, client, engine) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -1796,7 +1794,7 @@ public sealed class ChannelTopologyTests
             await client.SendAsync(MethodFrameOn(1, QueueBindFrame(1, "topic-q-b", "t", "*.b")));
             _ = await client.ReadMethodOnChannelAsync(1, 50, 21);
 
-            ExchangeInfo topic = engine.GetExchange("/", "t")!;
+            var topic = engine.GetExchange("/", "t")!;
             Assert.Equal("topic", topic.Type);
             Assert.Equal(["topic-q-a", "topic-q-b"], engine.RouteTo(topic, new ContentProperties(), "a.b"));
             Assert.Equal(["topic-q-a"], engine.RouteTo(topic, new ContentProperties(), "a")); // # matches zero words
@@ -1811,7 +1809,7 @@ public sealed class ChannelTopologyTests
     [Fact]
     public async Task Headers_exchange_binding_arguments_are_stored_and_matched()
     {
-        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer(NewOptions());
+        var (server, client, engine) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -1832,7 +1830,7 @@ public sealed class ChannelTopologyTests
             await client.SendAsync(MethodFrameOn(1, QueueBindFrame(1, "headers-q", "h", "", bindingArgs)));
             _ = await client.ReadMethodOnChannelAsync(1, 50, 21);
 
-            ExchangeInfo headers = engine.GetExchange("/", "h")!;
+            var headers = engine.GetExchange("/", "h")!;
             Assert.Equal("headers", headers.Type);
 
             var matching = new ContentProperties { Headers = new FieldTable([new("color", FieldValue.From("red"))]) };
@@ -1853,7 +1851,7 @@ public sealed class ChannelTopologyTests
     [Fact]
     public async Task Queue_declare_with_x_max_length_bounds_the_queue_over_the_wire()
     {
-        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer(NewOptions());
+        var (server, client, engine) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client);
@@ -1867,13 +1865,13 @@ public sealed class ChannelTopologyTests
 
             Assert.Equal(2, engine.GetQueue("/", "bounded-q")!.MaxLength);
 
-            engine.Enqueue("/", "bounded-q", new ContentProperties(), new byte[] { 1 }, "", "bounded-q");
-            engine.Enqueue("/", "bounded-q", new ContentProperties(), new byte[] { 2 }, "", "bounded-q");
-            engine.Enqueue("/", "bounded-q", new ContentProperties(), new byte[] { 3 }, "", "bounded-q");
+            engine.Enqueue("/", "bounded-q", new ContentProperties(), [1], "", "bounded-q");
+            engine.Enqueue("/", "bounded-q", new ContentProperties(), [2], "", "bounded-q");
+            engine.Enqueue("/", "bounded-q", new ContentProperties(), [3], "", "bounded-q");
 
-            Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "bounded-q", out InMemoryMessage? first, out _));
+            Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "bounded-q", out var first, out _));
             Assert.Equal(new byte[] { 2 }, first!.Body);
-            Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "bounded-q", out InMemoryMessage? second, out _));
+            Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "bounded-q", out var second, out _));
             Assert.Equal(new byte[] { 3 }, second!.Body);
             Assert.Equal(GetClaimOutcome.Empty, engine.TryClaimForGet("/", "bounded-q", out _, out _));
         }
@@ -1895,13 +1893,13 @@ public sealed class InMemoryRouteEngineTests
     {
         var engine = new InMemoryEngine(TwoVhosts);
 
-        ExchangeInfo defaultExchange = engine.GetExchange("/", "")!;
+        var defaultExchange = engine.GetExchange("/", "")!;
         Assert.Equal("direct", defaultExchange.Type);
         Assert.True(defaultExchange.Durable);
         Assert.False(defaultExchange.AutoDelete);
         Assert.False(defaultExchange.Internal);
 
-        ExchangeInfo amqDirect = engine.GetExchange("/", "amq.direct")!;
+        var amqDirect = engine.GetExchange("/", "amq.direct")!;
         Assert.Equal("direct", amqDirect.Type);
         Assert.True(amqDirect.Durable);
 
@@ -1940,7 +1938,7 @@ public sealed class InMemoryRouteEngineTests
         engine.DeclareQueue(new QueueInfo(vhost, "q1", Durable: true, Exclusive: false, AutoDelete: false));
         engine.DeclareQueue(new QueueInfo(vhost, "q2", Durable: true, Exclusive: false, AutoDelete: false));
         engine.DeclareQueue(new QueueInfo(vhost, "q3", Durable: true, Exclusive: false, AutoDelete: false));
-        ExchangeInfo ex = engine.GetExchange(vhost, "x")!;
+        var ex = engine.GetExchange(vhost, "x")!;
         var empty = new ContentProperties();
 
         engine.Bind(vhost, "x", "q1", "a");
@@ -1969,7 +1967,7 @@ public sealed class InMemoryRouteEngineTests
         const string vhost = "/";
         engine.DeclareQueue(new QueueInfo(vhost, "q1", Durable: true, Exclusive: false, AutoDelete: false));
         engine.DeclareQueue(new QueueInfo(vhost, "q2", Durable: true, Exclusive: false, AutoDelete: false));
-        ExchangeInfo ex = engine.GetExchange(vhost, "x")!;
+        var ex = engine.GetExchange(vhost, "x")!;
         var empty = new ContentProperties();
 
         engine.Bind(vhost, "x", "q1", "a");
@@ -1994,7 +1992,7 @@ public sealed class InMemoryRouteEngineTests
     public async Task Racing_creates_of_the_same_exchange_with_different_flags_keep_the_winner()
     {
         const int rounds = 25;
-        for (int round = 0; round < rounds; round++)
+        for (var round = 0; round < rounds; round++)
         {
             var engine = new InMemoryEngine(TwoVhosts);
             var first = new ExchangeInfo("/", "race-x", "direct", Durable: true, AutoDelete: false, Internal: false);
@@ -2003,19 +2001,19 @@ public sealed class InMemoryRouteEngineTests
             // Release both racers together; RunContinuationsAsynchronously keeps the
             // release from running them inline one after the other.
             var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            Task<ExchangeInfo?> a = Task.Run(async () => { await gate.Task; return engine.DeclareExchange(first); });
-            Task<ExchangeInfo?> b = Task.Run(async () => { await gate.Task; return engine.DeclareExchange(second); });
+            var a = Task.Run(async () => { await gate.Task; return engine.DeclareExchange(first); });
+            var b = Task.Run(async () => { await gate.Task; return engine.DeclareExchange(second); });
             gate.SetResult();
 
             // A faulted racing task surfaces here (no exceptions allowed).
-            ExchangeInfo?[] results = await Task.WhenAll(a, b);
+            var results = await Task.WhenAll(a, b);
 
-            int creations = (results[0] is null ? 1 : 0) + (results[1] is null ? 1 : 0);
+            var creations = (results[0] is null ? 1 : 0) + (results[1] is null ? 1 : 0);
             Assert.Equal(1, creations);
 
             // The loser's non-null return IS the winner's record, and the store
             // still holds that same instance â€” the loser did not overwrite it.
-            ExchangeInfo winner = (results[0] ?? results[1])!;
+            var winner = (results[0] ?? results[1])!;
             Assert.Same(winner, engine.GetExchange("/", "race-x"));
         }
     }
@@ -2024,23 +2022,23 @@ public sealed class InMemoryRouteEngineTests
     public async Task Racing_creates_of_the_same_queue_with_different_flags_keep_the_winner()
     {
         const int rounds = 25;
-        for (int round = 0; round < rounds; round++)
+        for (var round = 0; round < rounds; round++)
         {
             var engine = new InMemoryEngine(TwoVhosts);
             var first = new QueueInfo("/", "race-q", Durable: true, Exclusive: false, AutoDelete: false);
             var second = new QueueInfo("/", "race-q", Durable: false, Exclusive: false, AutoDelete: false);
 
             var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            Task<QueueInfo?> a = Task.Run(async () => { await gate.Task; return engine.DeclareQueue(first); });
-            Task<QueueInfo?> b = Task.Run(async () => { await gate.Task; return engine.DeclareQueue(second); });
+            var a = Task.Run(async () => { await gate.Task; return engine.DeclareQueue(first); });
+            var b = Task.Run(async () => { await gate.Task; return engine.DeclareQueue(second); });
             gate.SetResult();
 
-            QueueInfo?[] results = await Task.WhenAll(a, b);
+            var results = await Task.WhenAll(a, b);
 
-            int creations = (results[0] is null ? 1 : 0) + (results[1] is null ? 1 : 0);
+            var creations = (results[0] is null ? 1 : 0) + (results[1] is null ? 1 : 0);
             Assert.Equal(1, creations);
 
-            QueueInfo winner = (results[0] ?? results[1])!;
+            var winner = (results[0] ?? results[1])!;
             Assert.Same(winner, engine.GetQueue("/", "race-q"));
         }
     }
@@ -2050,45 +2048,45 @@ public sealed class InMemoryRouteEngineTests
     {
         const int rounds = 25;
 
-        for (int round = 0; round < rounds; round++)
+        for (var round = 0; round < rounds; round++)
         {
             var engine = new InMemoryEngine(TwoVhosts);
             var first = new ExchangeInfo("/", "race-x", "direct", Durable: true, AutoDelete: false, Internal: false);
             var second = new ExchangeInfo("/", "race-x", "direct", Durable: true, AutoDelete: false, Internal: false);
 
             var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            Task<ExchangeInfo?> a = Task.Run(async () => { await gate.Task; return engine.DeclareExchange(first); });
-            Task<ExchangeInfo?> b = Task.Run(async () => { await gate.Task; return engine.DeclareExchange(second); });
+            var a = Task.Run(async () => { await gate.Task; return engine.DeclareExchange(first); });
+            var b = Task.Run(async () => { await gate.Task; return engine.DeclareExchange(second); });
             gate.SetResult();
 
-            ExchangeInfo?[] results = await Task.WhenAll(a, b);
+            var results = await Task.WhenAll(a, b);
 
             Assert.Equal(1, (results[0] is null ? 1 : 0) + (results[1] is null ? 1 : 0));
 
             // The single prior-return carries the created record, value-equal to
             // both requests.
-            ExchangeInfo prior = (results[0] ?? results[1])!;
+            var prior = (results[0] ?? results[1])!;
             Assert.Equal(first, prior);
             Assert.Equal(second, prior);
             Assert.Equal(first, engine.GetExchange("/", "race-x"));
         }
 
-        for (int round = 0; round < rounds; round++)
+        for (var round = 0; round < rounds; round++)
         {
             var engine = new InMemoryEngine(TwoVhosts);
             var first = new QueueInfo("/", "race-q", Durable: true, Exclusive: false, AutoDelete: false);
             var second = new QueueInfo("/", "race-q", Durable: true, Exclusive: false, AutoDelete: false);
 
             var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            Task<QueueInfo?> a = Task.Run(async () => { await gate.Task; return engine.DeclareQueue(first); });
-            Task<QueueInfo?> b = Task.Run(async () => { await gate.Task; return engine.DeclareQueue(second); });
+            var a = Task.Run(async () => { await gate.Task; return engine.DeclareQueue(first); });
+            var b = Task.Run(async () => { await gate.Task; return engine.DeclareQueue(second); });
             gate.SetResult();
 
-            QueueInfo?[] results = await Task.WhenAll(a, b);
+            var results = await Task.WhenAll(a, b);
 
             Assert.Equal(1, (results[0] is null ? 1 : 0) + (results[1] is null ? 1 : 0));
 
-            QueueInfo prior = (results[0] ?? results[1])!;
+            var prior = (results[0] ?? results[1])!;
             Assert.Equal(first, prior);
             Assert.Equal(second, prior);
             Assert.Equal(first, engine.GetQueue("/", "race-q"));

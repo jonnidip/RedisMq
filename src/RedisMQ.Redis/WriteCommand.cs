@@ -222,7 +222,8 @@ public sealed record WriteCommand
     // ---------- stream field serialization ----------
 
     /// <summary>Serializes this command to stream field/value pairs.</summary>
-    public (string Field, string Value)[] ToStreamFields()    {
+    public (string Field, string Value)[] ToStreamFields()
+    {
         if (Kind is WriteCommandKind.Delta or WriteCommandKind.ResyncTopology or WriteCommandKind.EnsureConsumerGroup)
         {
             throw new InvalidOperationException($"{Kind} commands are not replayed");
@@ -241,61 +242,60 @@ public sealed record WriteCommand
         switch (Kind)
         {
             case WriteCommandKind.DeclareExchange:
-                fields.Add(("exchange", Name ?? string.Empty));
-                fields.Add(("type", Type ?? string.Empty));
-                fields.Add(("durable", Durable ? "1" : "0"));
-                fields.Add(("auto-delete", AutoDelete ? "1" : "0"));
-                fields.Add(("internal", Internal ? "1" : "0"));
+            case WriteCommandKind.DeclareQueue:
+            case WriteCommandKind.Bind:
+            case WriteCommandKind.Unbind:
+                AddTopologyCommandFields(fields);
+                break;
+
+            case WriteCommandKind.RegisterConsumer:
+            case WriteCommandKind.UnregisterConsumer:
+            case WriteCommandKind.DeleteQueue:
+                AddConsumerCommandFields(fields);
+                break;
+
+            case WriteCommandKind.Enqueue:
+            case WriteCommandKind.Remove:
+            case WriteCommandKind.RemoveStreamIds:
+            case WriteCommandKind.XClaim:
+                AddMessageCommandFields(fields);
+                break;
+        }
+
+        return fields.ToArray();
+    }
+
+    private void AddTopologyCommandFields(List<(string Field, string Value)> fields)
+    {
+        switch (Kind)
+        {
+            case WriteCommandKind.DeclareExchange:
+                AddExchangeFields(fields);
                 break;
 
             case WriteCommandKind.DeclareQueue:
-                fields.Add(("queue", Name ?? string.Empty));
-                fields.Add(("durable", Durable ? "1" : "0"));
-                fields.Add(("exclusive", Exclusive ? "1" : "0"));
-                fields.Add(("auto-delete", AutoDelete ? "1" : "0"));
-                if (MaxLength is int maxLength)
-                {
-                    fields.Add(("x-max-length", maxLength.ToString()));
-                }
-
-                if (ExpiresMs is int expiresMs)
-                {
-                    fields.Add(("x-expires", expiresMs.ToString()));
-                }
-
-                if (DeadLetterExchange is not null)
-                {
-                    fields.Add(("x-dead-letter-exchange", DeadLetterExchange));
-                }
-
-                if (DeadLetterRoutingKey is not null)
-                {
-                    fields.Add(("x-dead-letter-routing-key", DeadLetterRoutingKey));
-                }
-
-                if (DeliveryLimit is int deliveryLimit)
-                {
-                    fields.Add(("x-delivery-limit", deliveryLimit.ToString()));
-                }
-
-                if (Overflow == QueueOverflow.RejectPublish)
-                {
-                    // The default (drop-head) stays omitted so existing topology
-                    // streams are byte-identical; replay normalizes absence to it.
-                    fields.Add(("x-overflow", "reject-publish"));
-                }
+                AddQueueFields(fields);
                 break;
 
             case WriteCommandKind.Bind or WriteCommandKind.Unbind:
-                fields.Add(("exchange", Exchange ?? string.Empty));
-                fields.Add(("queue", Queue ?? string.Empty));
-                fields.Add(("routing-key", RoutingKey ?? string.Empty));
-                if (Arguments is { Count: > 0 })
-                {
-                    fields.Add(("arguments", EncodeArguments(Arguments)));
-                }
+                AddBindingFields(fields);
                 break;
+        }
+    }
 
+    private void AddExchangeFields(List<(string Field, string Value)> fields)
+    {
+        fields.Add(("exchange", Name ?? string.Empty));
+        fields.Add(("type", Type ?? string.Empty));
+        fields.Add(("durable", Durable ? "1" : "0"));
+        fields.Add(("auto-delete", AutoDelete ? "1" : "0"));
+        fields.Add(("internal", Internal ? "1" : "0"));
+    }
+
+    private void AddConsumerCommandFields(List<(string Field, string Value)> fields)
+    {
+        switch (Kind)
+        {
             case WriteCommandKind.RegisterConsumer or WriteCommandKind.UnregisterConsumer:
                 fields.Add(("queue", Queue ?? string.Empty));
                 fields.Add(("consumer-tag", ConsumerTag ?? string.Empty));
@@ -304,122 +304,126 @@ public sealed record WriteCommand
             case WriteCommandKind.DeleteQueue:
                 fields.Add(("queue", Queue ?? string.Empty));
                 break;
+        }
+    }
 
+    private void AddBindingFields(List<(string Field, string Value)> fields)
+    {
+        fields.Add(("exchange", Exchange ?? string.Empty));
+        fields.Add(("queue", Queue ?? string.Empty));
+        fields.Add(("routing-key", RoutingKey ?? string.Empty));
+        if (Arguments is { Count: > 0 })
+        {
+            fields.Add(("arguments", EncodeArguments(Arguments)));
+        }
+    }
+
+    private void AddMessageCommandFields(List<(string Field, string Value)> fields)
+    {
+        switch (Kind)
+        {
             case WriteCommandKind.Enqueue:
-                fields.Add(("queue", Queue ?? string.Empty));
-                fields.AddRange(StreamCodec.EncodeEnqueue(new EnvelopeRecord(
-                    EnvelopeId, Exchange ?? string.Empty, RoutingKey ?? string.Empty,
-                    Body ?? [], Properties ?? new ContentProperties(), ExpiresAt, DeliveryCount, Redelivered)));
+                AddEnqueueFields(fields);
                 break;
 
             case WriteCommandKind.Remove:
-                fields.Add(("queue", Queue ?? string.Empty));
-                fields.Add(("envelope-ids", string.Join(',', EnvelopeIds ?? [])));
+                AddEnvelopeRemovalFields(fields);
                 break;
 
             case WriteCommandKind.RemoveStreamIds:
-                fields.Add(("queue", Queue ?? string.Empty));
-                fields.Add(("stream-ids", string.Join(',', StreamIds ?? [])));
-                break;
-
             case WriteCommandKind.XClaim:
-                fields.Add(("queue", Queue ?? string.Empty));
-                fields.Add(("stream-ids", string.Join(',', StreamIds ?? [])));
+                AddStreamIdRemovalFields(fields);
                 break;
         }
+    }
 
-        return fields.ToArray();
+    private void AddEnvelopeRemovalFields(List<(string Field, string Value)> fields)
+    {
+        fields.Add(("queue", Queue ?? string.Empty));
+        fields.Add(("envelope-ids", string.Join(',', EnvelopeIds ?? [])));
+    }
+
+    private void AddStreamIdRemovalFields(List<(string Field, string Value)> fields)
+    {
+        fields.Add(("queue", Queue ?? string.Empty));
+        fields.Add(("stream-ids", string.Join(',', StreamIds ?? [])));
+    }
+
+    private void AddEnqueueFields(List<(string Field, string Value)> fields)
+    {
+        fields.Add(("queue", Queue ?? string.Empty));
+        fields.AddRange(StreamCodec.EncodeEnqueue(new EnvelopeRecord(
+            EnvelopeId, Exchange ?? string.Empty, RoutingKey ?? string.Empty,
+            Body ?? [], Properties ?? new ContentProperties(), ExpiresAt, DeliveryCount, Redelivered)));
+    }
+
+    private void AddQueueFields(List<(string Field, string Value)> fields)
+    {
+        fields.Add(("queue", Name ?? string.Empty));
+        fields.Add(("durable", Durable ? "1" : "0"));
+        fields.Add(("exclusive", Exclusive ? "1" : "0"));
+        fields.Add(("auto-delete", AutoDelete ? "1" : "0"));
+        AddQueueLimitAndDeadLetterFields(fields);
+
+        if (Overflow == QueueOverflow.RejectPublish)
+        {
+            // The default (drop-head) stays omitted so existing topology
+            // streams are byte-identical; replay normalizes absence to it.
+            fields.Add(("x-overflow", "reject-publish"));
+        }
+    }
+
+    private void AddQueueLimitAndDeadLetterFields(List<(string Field, string Value)> fields)
+    {
+        if (MaxLength is { } maxLength)
+        {
+            fields.Add(("x-max-length", maxLength.ToString()));
+        }
+
+        if (ExpiresMs is { } expiresMs)
+        {
+            fields.Add(("x-expires", expiresMs.ToString()));
+        }
+
+        if (DeadLetterExchange is not null)
+        {
+            fields.Add(("x-dead-letter-exchange", DeadLetterExchange));
+        }
+
+        if (DeadLetterRoutingKey is not null)
+        {
+            fields.Add(("x-dead-letter-routing-key", DeadLetterRoutingKey));
+        }
+
+        if (DeliveryLimit is { } deliveryLimit)
+        {
+            fields.Add(("x-delivery-limit", deliveryLimit.ToString()));
+        }
     }
 
     /// <summary>Parses a topology-log flag. Writers store <c>"1"</c>/<c>"0"</c>;
     /// the older <c>"true"</c>/<c>"false"</c> spellings parse too.</summary>
     internal static bool ParseFlag(string? value) =>
-        value == "1" || (bool.TryParse(value, out bool parsed) && parsed);
+        value == "1" || (bool.TryParse(value, out var parsed) && parsed);
 
     /// <summary>Deserializes a command from stream field/value pairs.</summary>
     public static WriteCommand FromStreamFields(WriteCommandKind kind, IReadOnlyList<(string Field, string Value)> fields)
     {
         var dict = fields.ToDictionary(kv => kv.Field, kv => kv.Value, StringComparer.Ordinal);
-        string vhost = dict.GetValueOrDefault(RedisKeys.TopologyField.Vhost) ?? string.Empty;
-
-        // Enqueue carries the whole envelope record plus a queue field.
-        if (kind is WriteCommandKind.Enqueue)
-        {
-            var record = StreamCodec.DecodeEnqueue(fields);
-            string queue = dict.GetValueOrDefault("queue") ?? string.Empty;
-            return Enqueue(vhost, queue, record.EnvelopeId, record.Exchange, record.RoutingKey, record.Body,
-                record.Properties, record.ExpiresAt, record.DeliveryCount, record.Redelivered);
-        }
+        var vhost = dict.GetValueOrDefault(RedisKeys.TopologyField.Vhost) ?? string.Empty;
 
         return kind switch
         {
-            WriteCommandKind.DeclareExchange => DeclareExchange(
-                vhost,
-                dict.GetValueOrDefault("exchange") ?? string.Empty,
-                dict.GetValueOrDefault("type") ?? string.Empty,
-                ParseFlag(dict.GetValueOrDefault("durable")),
-                ParseFlag(dict.GetValueOrDefault("auto-delete")),
-                ParseFlag(dict.GetValueOrDefault("internal"))),
-
-            WriteCommandKind.DeclareQueue => DeclareQueue(
-                vhost,
-                dict.GetValueOrDefault("queue") ?? string.Empty,
-                ParseFlag(dict.GetValueOrDefault("durable")),
-                ParseFlag(dict.GetValueOrDefault("exclusive")),
-                ParseFlag(dict.GetValueOrDefault("auto-delete")),
-                int.TryParse(dict.GetValueOrDefault("x-max-length"), out var ml) ? ml : null,
-                int.TryParse(dict.GetValueOrDefault("x-expires"), out var exp) ? exp : null,
-                dict.GetValueOrDefault("x-dead-letter-exchange"),
-                dict.GetValueOrDefault("x-dead-letter-routing-key"),
-                int.TryParse(dict.GetValueOrDefault("x-delivery-limit"), out var dl) ? dl : null,
-                dict.GetValueOrDefault("x-overflow") switch
-                {
-                    "reject-publish" => QueueOverflow.RejectPublish,
-                    "drop-head" => QueueOverflow.DropHead,
-                    _ => null,
-                }),
-
-            WriteCommandKind.Bind => Bind(
-                vhost,
-                dict.GetValueOrDefault("exchange") ?? string.Empty,
-                dict.GetValueOrDefault("queue") ?? string.Empty,
-                dict.GetValueOrDefault("routing-key") ?? string.Empty,
-                DecodeArguments(dict.GetValueOrDefault("arguments"))),
-
-            WriteCommandKind.Unbind => Unbind(
-                vhost,
-                dict.GetValueOrDefault("exchange") ?? string.Empty,
-                dict.GetValueOrDefault("queue") ?? string.Empty,
-                dict.GetValueOrDefault("routing-key") ?? string.Empty),
-
-            WriteCommandKind.RegisterConsumer => RegisterConsumer(
-                vhost,
-                dict.GetValueOrDefault("queue") ?? string.Empty,
-                dict.GetValueOrDefault("consumer-tag") ?? string.Empty),
-
-            WriteCommandKind.UnregisterConsumer => UnregisterConsumer(
-                vhost,
-                dict.GetValueOrDefault("queue") ?? string.Empty,
-                dict.GetValueOrDefault("consumer-tag") ?? string.Empty),
-
-            WriteCommandKind.DeleteQueue => DeleteQueue(
-                vhost,
-                dict.GetValueOrDefault("queue") ?? string.Empty),
-
-            WriteCommandKind.Remove => Remove(
-                vhost,
-                dict.GetValueOrDefault("queue") ?? string.Empty,
-                ParseEnvelopeIds(dict.GetValueOrDefault("envelope-ids"))),
-
-            WriteCommandKind.RemoveStreamIds => RemoveStreamIds(
-                vhost,
-                dict.GetValueOrDefault("queue") ?? string.Empty,
-                ParseStreamIds(dict.GetValueOrDefault("stream-ids"))),
-
-            WriteCommandKind.XClaim => XClaim(
-                vhost,
-                dict.GetValueOrDefault("queue") ?? string.Empty,
-                ParseStreamIds(dict.GetValueOrDefault("stream-ids"))),
+            WriteCommandKind.Enqueue => DecodeEnqueue(vhost, fields, dict),
+            WriteCommandKind.DeclareExchange => DecodeExchange(vhost, dict),
+            WriteCommandKind.DeclareQueue => DecodeQueue(vhost, dict),
+            WriteCommandKind.Bind or WriteCommandKind.Unbind => DecodeBinding(vhost, kind, dict),
+            WriteCommandKind.RegisterConsumer
+                or WriteCommandKind.UnregisterConsumer
+                or WriteCommandKind.DeleteQueue => DecodeConsumer(vhost, kind, dict),
+            WriteCommandKind.Remove
+                or WriteCommandKind.RemoveStreamIds
+                or WriteCommandKind.XClaim => DecodeRemoval(vhost, kind, dict),
 
             WriteCommandKind.Delta => throw new InvalidOperationException("delta commands are not replayed"),
 
@@ -430,6 +434,97 @@ public sealed record WriteCommand
             _ => throw new InvalidOperationException($"Unknown write command kind: {kind}"),
         };
     }
+
+    private static WriteCommand DecodeEnqueue(
+        string vhost, IReadOnlyList<(string Field, string Value)> fields, IReadOnlyDictionary<string, string> dict)
+    {
+        var record = StreamCodec.DecodeEnqueue(fields);
+        var queue = dict.GetValueOrDefault("queue") ?? string.Empty;
+        return Enqueue(vhost, queue, record.EnvelopeId, record.Exchange, record.RoutingKey, record.Body,
+            record.Properties, record.ExpiresAt, record.DeliveryCount, record.Redelivered);
+    }
+
+    private static WriteCommand DecodeExchange(string vhost, IReadOnlyDictionary<string, string> dict) =>
+        DeclareExchange(
+            vhost,
+            dict.GetValueOrDefault("exchange") ?? string.Empty,
+            dict.GetValueOrDefault("type") ?? string.Empty,
+            ParseFlag(dict.GetValueOrDefault("durable")),
+            ParseFlag(dict.GetValueOrDefault("auto-delete")),
+            ParseFlag(dict.GetValueOrDefault("internal")));
+
+    private static WriteCommand DecodeQueue(string vhost, IReadOnlyDictionary<string, string> dict) =>
+        DeclareQueue(
+            vhost,
+            dict.GetValueOrDefault("queue") ?? string.Empty,
+            ParseFlag(dict.GetValueOrDefault("durable")),
+            ParseFlag(dict.GetValueOrDefault("exclusive")),
+            ParseFlag(dict.GetValueOrDefault("auto-delete")),
+            ParseOptionalInt(dict, "x-max-length"),
+            ParseOptionalInt(dict, "x-expires"),
+            dict.GetValueOrDefault("x-dead-letter-exchange"),
+            dict.GetValueOrDefault("x-dead-letter-routing-key"),
+            ParseOptionalInt(dict, "x-delivery-limit"),
+            ParseQueueOverflow(dict.GetValueOrDefault("x-overflow")));
+
+    private static WriteCommand DecodeBinding(
+        string vhost, WriteCommandKind kind, IReadOnlyDictionary<string, string> dict) =>
+        kind == WriteCommandKind.Bind
+            ? Bind(
+                vhost,
+                dict.GetValueOrDefault("exchange") ?? string.Empty,
+                dict.GetValueOrDefault("queue") ?? string.Empty,
+                dict.GetValueOrDefault("routing-key") ?? string.Empty,
+                DecodeArguments(dict.GetValueOrDefault("arguments")))
+            : Unbind(
+                vhost,
+                dict.GetValueOrDefault("exchange") ?? string.Empty,
+                dict.GetValueOrDefault("queue") ?? string.Empty,
+                dict.GetValueOrDefault("routing-key") ?? string.Empty);
+
+    private static WriteCommand DecodeConsumer(
+        string vhost, WriteCommandKind kind, IReadOnlyDictionary<string, string> dict) =>
+        kind switch
+        {
+            WriteCommandKind.RegisterConsumer => RegisterConsumer(
+                vhost,
+                dict.GetValueOrDefault("queue") ?? string.Empty,
+                dict.GetValueOrDefault("consumer-tag") ?? string.Empty),
+            WriteCommandKind.UnregisterConsumer => UnregisterConsumer(
+                vhost,
+                dict.GetValueOrDefault("queue") ?? string.Empty,
+                dict.GetValueOrDefault("consumer-tag") ?? string.Empty),
+            _ => DeleteQueue(vhost, dict.GetValueOrDefault("queue") ?? string.Empty),
+        };
+
+    private static WriteCommand DecodeRemoval(
+        string vhost, WriteCommandKind kind, IReadOnlyDictionary<string, string> dict) =>
+        kind switch
+        {
+            WriteCommandKind.Remove => Remove(
+                vhost,
+                dict.GetValueOrDefault("queue") ?? string.Empty,
+                ParseEnvelopeIds(dict.GetValueOrDefault("envelope-ids"))),
+            WriteCommandKind.RemoveStreamIds => RemoveStreamIds(
+                vhost,
+                dict.GetValueOrDefault("queue") ?? string.Empty,
+                ParseStreamIds(dict.GetValueOrDefault("stream-ids"))),
+            _ => XClaim(
+                vhost,
+                dict.GetValueOrDefault("queue") ?? string.Empty,
+                ParseStreamIds(dict.GetValueOrDefault("stream-ids"))),
+        };
+
+    private static int? ParseOptionalInt(IReadOnlyDictionary<string, string> dict, string key) =>
+        int.TryParse(dict.GetValueOrDefault(key), out var value) ? value : null;
+
+    private static QueueOverflow? ParseQueueOverflow(string? value) =>
+        value switch
+        {
+            "reject-publish" => QueueOverflow.RejectPublish,
+            "drop-head" => QueueOverflow.DropHead,
+            _ => null,
+        };
 
     private static ulong[] ParseEnvelopeIds(string? encoded) =>
         string.IsNullOrEmpty(encoded)
@@ -463,7 +558,7 @@ public sealed record WriteCommand
         try
         {
             var reader = new ByteReader(Convert.FromBase64String(encoded));
-            return reader.TryReadFieldTable(out FieldTable table) ? table : null;
+            return reader.TryReadFieldTable(out var table) ? table : null;
         }
         catch (FormatException)
         {

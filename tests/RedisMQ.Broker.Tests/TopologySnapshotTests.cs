@@ -15,12 +15,12 @@ public sealed class TopologySnapshotTests
         var arguments = new FieldTable([new("color", FieldValue.From("red"))]);
         engine.Bind("/", "ex", "q", "rk", arguments);
 
-        TopologySnapshot snapshot = engine.SnapshotTopology();
+        var snapshot = engine.SnapshotTopology();
 
         Assert.Contains(snapshot.Exchanges, e => e.Vhost == "/" && e.Name == "ex" && e.Type == "direct");
-        QueueInfo queue = Assert.Single(snapshot.Queues, q => q.Name == "q");
+        var queue = Assert.Single(snapshot.Queues, q => q.Name == "q");
         Assert.Equal(7, queue.MaxLength);
-        BindingSnapshot binding = Assert.Single(snapshot.Bindings);
+        var binding = Assert.Single(snapshot.Bindings);
         Assert.Equal(("ex", "q", "rk"), (binding.Exchange, binding.Queue, binding.RoutingKey));
         Assert.Same(arguments, binding.Arguments);
 

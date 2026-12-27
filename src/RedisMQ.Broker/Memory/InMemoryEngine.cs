@@ -2,8 +2,8 @@ namespace RedisMQ.Broker.Memory;
 
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
-using RedisMQ.Broker.Codec;
-using RedisMQ.Broker.Diagnostics;
+using Codec;
+using Diagnostics;
 
 /// <summary>The outcome of one dead-letter attempt: which clearing rule (if any)
 /// prevented a copy. The x-death header reason stays <c>rejected</c>/<c>expired</c>;
@@ -73,7 +73,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
             "Registered consumers per queue.",
             ObserveConsumers);
 
-        foreach (string vhost in vhosts)
+        foreach (var vhost in vhosts)
         {
             AddVhost(vhost);
         }
@@ -148,9 +148,9 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
         lock (_lock)
         {
             List<QueueSnapshot> snapshots = [];
-            foreach ((string vhost, string name) in _queues.Keys)
+            foreach (var (vhost, name) in _queues.Keys)
             {
-                (int ready, int consumers) = CountsOf(vhost, name);
+                var (ready, consumers) = CountsOf(vhost, name);
                 snapshots.Add(new QueueSnapshot(vhost, name, ready, consumers));
             }
 
@@ -194,9 +194,9 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
     {
         lock (_lock)
         {
-            foreach ((string vhost, string name) in _queues.Keys)
+            foreach (var (vhost, name) in _queues.Keys)
             {
-                (int ready, _) = CountsOf(vhost, name);
+                var (ready, _) = CountsOf(vhost, name);
                 yield return new Measurement<long>(
                     ready,
                     new TagList { { "vhost", vhost }, { "queue", name } });
@@ -208,9 +208,9 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
     {
         lock (_lock)
         {
-            foreach ((string vhost, string name) in _queues.Keys)
+            foreach (var (vhost, name) in _queues.Keys)
             {
-                (_, int consumers) = CountsOf(vhost, name);
+                var (_, consumers) = CountsOf(vhost, name);
                 yield return new Measurement<long>(
                     consumers,
                     new TagList { { "vhost", vhost }, { "queue", name } });
@@ -219,7 +219,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
     }
 
     private (int Ready, int Consumers) CountsOf(string vhost, string name) =>
-        _delivery.TryGetValue((vhost, name), out InMemoryQueue? delivery)
+        _delivery.TryGetValue((vhost, name), out var delivery)
             ? (delivery.ReadyCount, delivery.ConsumerCount)
             : (0, 0);
 
@@ -227,7 +227,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
     {
         lock (_lock)
         {
-            return _exchanges.TryGetValue((vhost, name), out ExchangeInfo? exchange) ? exchange : null;
+            return _exchanges.TryGetValue((vhost, name), out var exchange) ? exchange : null;
         }
     }
 
@@ -238,7 +238,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
             // Creation-only compare-and-set: an existing record is returned and never
             // replaced, so two racing first-declares cannot overwrite each other; the
             // loser takes the winner's record into its channel-side equivalence check.
-            if (_exchanges.TryGetValue((exchange.Vhost, exchange.Name), out ExchangeInfo? prior))
+            if (_exchanges.TryGetValue((exchange.Vhost, exchange.Name), out var prior))
             {
                 return prior;
             }
@@ -252,7 +252,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
     {
         lock (_lock)
         {
-            return _queues.TryGetValue((vhost, name), out QueueInfo? queue) ? queue : null;
+            return _queues.TryGetValue((vhost, name), out var queue) ? queue : null;
         }
     }
 
@@ -264,7 +264,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
 
             // The same creation-only compare-and-set as DeclareExchange: the winner's
             // record is returned to the loser, never overwritten.
-            if (_queues.TryGetValue((queue.Vhost, queue.Name), out QueueInfo? prior))
+            if (_queues.TryGetValue((queue.Vhost, queue.Name), out var prior))
             {
                 return prior;
             }
@@ -280,7 +280,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
         {
             _lastUsed[(vhost, queue)] = DateTimeOffset.UtcNow;
 
-            foreach (Binding existing in _bindings)
+            foreach (var existing in _bindings)
             {
                 if (existing.Matches(vhost, exchange, queue, routingKey))
                 {
@@ -296,7 +296,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
     {
         lock (_lock)
         {
-            for (int index = _bindings.Count - 1; index >= 0; index--)
+            for (var index = _bindings.Count - 1; index >= 0; index--)
             {
                 if (_bindings[index].Matches(vhost, exchange, queue, routingKey))
                 {
@@ -319,7 +319,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
     private List<string> RouteToAlreadyLocked(ExchangeInfo exchange, ContentProperties properties, string routingKey)
     {
         List<string> queues = [];
-        foreach (Binding binding in _bindings)
+        foreach (var binding in _bindings)
         {
             if (binding.Vhost == exchange.Vhost
                 && binding.Exchange == exchange.Name
@@ -373,18 +373,18 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
 
         // Memoize (binding index, routing index) verdicts so patterns with several
         // '#' wildcards stay polynomial instead of exponential on adversarial keys.
-        bool?[,] memo = new bool?[bindingWords.Length + 1, routeWords.Length + 1];
+        var memo = new bool?[bindingWords.Length + 1, routeWords.Length + 1];
         return TopicMatch(bindingWords, 0, routeWords, 0, memo);
     }
 
     private static bool TopicMatch(string[] bindingWords, int bi, string[] routeWords, int ri, bool?[,] memo)
     {
-        if (memo[bi, ri] is bool cached)
+        if (memo[bi, ri] is { } cached)
         {
             return cached;
         }
 
-        bool result = TopicMatchCore(bindingWords, bi, routeWords, ri, memo);
+        var result = TopicMatchCore(bindingWords, bi, routeWords, ri, memo);
         memo[bi, ri] = result;
         return result;
     }
@@ -408,7 +408,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
         // words are all #
         if (ri == routeWords.Length)
         {
-            for (int i = bi; i < bindingWords.Length; i++)
+            for (var i = bi; i < bindingWords.Length; i++)
             {
                 if (bindingWords[i] != "#")
                 {
@@ -418,12 +418,12 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
             return true;
         }
 
-        string bw = bindingWords[bi];
+        var bw = bindingWords[bi];
 
         if (bw == "#")
         {
             // # matches zero or more words: try consuming 0..N route words
-            for (int k = ri; k <= routeWords.Length; k++)
+            for (var k = ri; k <= routeWords.Length; k++)
             {
                 if (TopicMatch(bindingWords, bi + 1, routeWords, k, memo))
                 {
@@ -438,7 +438,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
             return false;
         }
 
-        string rw = routeWords[ri];
+        var rw = routeWords[ri];
 
         if (bw == "*")
         {
@@ -473,10 +473,10 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
         }
 
         // Extract x-match from binding args
-        bool matchAll = bindingArgs.TryGetValue("x-match", out var xMatchVal)
-            && xMatchVal.TypeLetter == 'S'
-            && xMatchVal.Raw is string xMatchRaw
-            && xMatchRaw == "any";
+        var matchAll = bindingArgs.TryGetValue("x-match", out var xMatchVal)
+                       && xMatchVal.TypeLetter == 'S'
+                       && xMatchVal.Raw is string xMatchRaw
+                       && xMatchRaw == "any";
 
         if (matchAll)
         {
@@ -513,7 +513,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
         lock (_lock)
         {
             List<string> names = [];
-            foreach ((string Vhost, string Name) key in _queues.Keys)
+            foreach (var key in _queues.Keys)
             {
                 if (key.Vhost == vhost)
                 {
@@ -535,18 +535,18 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
         ArgumentNullException.ThrowIfNull(body);
         ulong envelopeId = 0;
         List<InMemoryMessage> dropped = [];
-        bool rejected = false;
+        var rejected = false;
         lock (_lock)
         {
             _lastUsed[(vhost, queue)] = DateTimeOffset.UtcNow;
-            InMemoryQueue delivery = DeliveryQueueAlreadyLocked(vhost, queue);
-            _queues.TryGetValue((vhost, queue), out QueueInfo? info);
+            var delivery = DeliveryQueueAlreadyLocked(vhost, queue);
+            _queues.TryGetValue((vhost, queue), out var info);
 
             // x-overflow=reject-publish: only ready messages count toward the limit
             // (unacked ones are not eligible and RabbitMQ's length is a ready-buffer
             // length). A full queue refuses the copy instead of evicting, so
             // x-max-length 0 rejects every publish.
-            if (info is { Overflow: QueueOverflow.RejectPublish, MaxLength: int rejectLimit }
+            if (info is { Overflow: QueueOverflow.RejectPublish, MaxLength: { } rejectLimit }
                 && delivery.ReadyCount >= rejectLimit)
             {
                 rejected = true;
@@ -557,7 +557,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
                 // absolute Unix timestamp: resolve the deadline now. Negative or
                 // unparseable values leave no deadline (M1 behavior, pinned by tests),
                 // and an overflowing deadline is dropped rather than thrown.
-                DateTimeOffset? expiration = ResolveExpiration(properties.Expiration);
+                var expiration = ResolveExpiration(properties.Expiration);
 
                 envelopeId = ++_lastEnvelopeId;
                 delivery.AppendAlreadyLocked(new InMemoryMessage(properties, DefensiveCopy(body), exchange, routingKey, envelopeId, Expiration: expiration));
@@ -565,10 +565,10 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
                 delivery.WakeAlreadyLocked();
 
                 // Enforce x-max-length drop-head if set
-                if (info is { MaxLength: int maxLen } && maxLen > 0)
+                if (info is { MaxLength: { } maxLen } && maxLen > 0)
                 {
                     dropped = delivery.RemoveOldestMessages(maxLen);
-                    foreach (InMemoryMessage evicted in dropped)
+                    foreach (var evicted in dropped)
                     {
                         ForgetEnvelopeAlreadyLocked(vhost, queue, evicted.EnvelopeId);
                     }
@@ -584,7 +584,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
             return EnqueueReceipt.OverflowRejected();
         }
 
-        foreach (InMemoryMessage _ in dropped)
+        foreach (var _ in dropped)
         {
             _diagnostics.Count(
                 _diagnostics.MessagesDropped,
@@ -615,7 +615,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
 
                 List<InMemoryMessage> raw = [];
                 _delivery[key].SnapshotReadyAlreadyLocked(raw);
-                foreach (InMemoryMessage message in raw)
+                foreach (var message in raw)
                 {
                     snapshot.Add(message with { Body = DefensiveCopy(message.Body) });
                 }
@@ -633,11 +633,11 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
     private InMemoryQueue DeliveryQueueAlreadyLocked(string vhost, string queue)
     {
         (string, string) key = (vhost, queue);
-        if (!_delivery.TryGetValue(key, out InMemoryQueue? delivery))
-        {
-            delivery = new InMemoryQueue(_lock);
-            _delivery[key] = delivery;
-        }
+        if (_delivery.TryGetValue(key, out var delivery)) 
+            return delivery;
+        
+        delivery = new InMemoryQueue(_lock);
+        _delivery[key] = delivery;
 
         return delivery;
     }
@@ -651,7 +651,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
         lock (_lock)
         {
             _lastEnvelopeId = Math.Max(_lastEnvelopeId, message.EnvelopeId);
-            InMemoryQueue delivery = DeliveryQueueAlreadyLocked(vhost, queue);
+            var delivery = DeliveryQueueAlreadyLocked(vhost, queue);
             delivery.AppendAlreadyLocked(message);
             TrackEnvelopeAlreadyLocked(vhost, queue, message.EnvelopeId);
         }
@@ -659,7 +659,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
 
     private void TrackEnvelopeAlreadyLocked(string vhost, string queue, ulong envelopeId)
     {
-        if (!_activeEnvelopes.TryGetValue((vhost, queue), out HashSet<ulong>? envelopes))
+        if (!_activeEnvelopes.TryGetValue((vhost, queue), out var envelopes))
         {
             envelopes = [];
             _activeEnvelopes[(vhost, queue)] = envelopes;
@@ -670,7 +670,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
 
     private void ForgetEnvelopeAlreadyLocked(string vhost, string queue, ulong envelopeId)
     {
-        if (_activeEnvelopes.TryGetValue((vhost, queue), out HashSet<ulong>? envelopes))
+        if (_activeEnvelopes.TryGetValue((vhost, queue), out var envelopes))
         {
             envelopes.Remove(envelopeId);
             if (envelopes.Count == 0)
@@ -690,7 +690,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
     {
         lock (_lock)
         {
-            return _activeEnvelopes.TryGetValue((vhost, queue), out HashSet<ulong>? envelopes)
+            return _activeEnvelopes.TryGetValue((vhost, queue), out var envelopes)
                 && envelopes.Contains(envelopeId);
         }
     }
@@ -701,7 +701,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
     {
         lock (_lock)
         {
-            return _delivery.TryGetValue((vhost, queue), out InMemoryQueue? delivery)
+            return _delivery.TryGetValue((vhost, queue), out var delivery)
                 ? delivery.ConsumerCount
                 : 0;
         }
@@ -716,14 +716,14 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
         ArgumentNullException.ThrowIfNull(consumer);
         lock (_lock)
         {
-            if (!_queues.TryGetValue((vhost, queue), out QueueInfo? _))
+            if (!_queues.TryGetValue((vhost, queue), out var _))
             {
                 return ConsumeRegisterOutcome.QueueNotFound;
             }
 
             _lastUsed[(vhost, queue)] = DateTimeOffset.UtcNow;
 
-            InMemoryQueue delivery = DeliveryQueueAlreadyLocked(vhost, queue);
+            var delivery = DeliveryQueueAlreadyLocked(vhost, queue);
             if (consumer.IsExclusive && delivery.HasConsumers)
             {
                 return ConsumeRegisterOutcome.ExclusiveHeld;
@@ -747,12 +747,12 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
     {
         lock (_lock)
         {
-            if (!_delivery.TryGetValue((vhost, queue), out InMemoryQueue? delivery))
+            if (!_delivery.TryGetValue((vhost, queue), out var delivery))
             {
                 return;
             }
 
-            bool removed = delivery.UnregisterConsumerAlreadyLocked(consumerTag);
+            var removed = delivery.UnregisterConsumerAlreadyLocked(consumerTag);
             if (!delivery.HasConsumers)
             {
                 // The idle clock restarts when the last consumer leaves: x-expires
@@ -763,7 +763,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
 
             if (removed
                 && !delivery.HasConsumers
-                && _queues.TryGetValue((vhost, queue), out QueueInfo? info)
+                && _queues.TryGetValue((vhost, queue), out var info)
                 && info.AutoDelete)
             {
                 DeleteQueueAlreadyLocked(vhost, queue);
@@ -792,19 +792,19 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
                 return new EngineDelta(enqueued, removed, []);
             }
 
-            if (_queues.TryGetValue((vhost, queue), out QueueInfo? info)
-                && info.DeliveryLimit is int limit
+            if (_queues.TryGetValue((vhost, queue), out var info)
+                && info.DeliveryLimit is { } limit
                 && message.DeliveryCount >= limit)
             {
                 DeadLetterAlreadyLocked(
                     vhost, queue, message, reason: "rejected", metricReason: "delivery_limit",
-                    DateTimeOffset.UtcNow, enqueued, removed);
+                    now: DateTimeOffset.UtcNow, enqueued: enqueued, removed: removed);
                 ForgetEnvelopeAlreadyLocked(vhost, queue, message.EnvelopeId);
                 return new EngineDelta(enqueued, removed, []);
             }
 
-            InMemoryMessage redelivered = message with { Redelivered = true };
-            InMemoryQueue delivery = DeliveryQueueAlreadyLocked(vhost, queue);
+            var redelivered = message with { Redelivered = true };
+            var delivery = DeliveryQueueAlreadyLocked(vhost, queue);
             delivery.AppendAlreadyLocked(redelivered);
             delivery.WakeAlreadyLocked();
             enqueued.Add(new QueuedMessage(vhost, queue, redelivered));
@@ -837,11 +837,11 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
         List<QueuedMessageRef> removed = [];
         lock (_lock)
         {
-            if (_queues.TryGetValue((vhost, queue), out QueueInfo? info) && info.DeadLetterExchange is not null)
+            if (_queues.TryGetValue((vhost, queue), out var info) && info.DeadLetterExchange is not null)
             {
                 DeadLetterAlreadyLocked(
                     vhost, queue, message, reason: "rejected", metricReason: "rejected",
-                    DateTimeOffset.UtcNow, enqueued, removed);
+                    now: DateTimeOffset.UtcNow, enqueued: enqueued, removed: removed);
             }
             else
             {
@@ -869,17 +869,17 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
         lock (_lock)
         {
             (string Vhost, string Queue)[] queues = [.. _queues.Keys];
-            foreach ((string Vhost, string Queue) key in queues)
+            foreach (var key in queues)
             {
-                if (!_queues.TryGetValue(key, out QueueInfo? info)
-                    || info.Expiration is not TimeSpan idle
-                    || !_lastUsed.TryGetValue(key, out DateTimeOffset lastUsed)
+                if (!_queues.TryGetValue(key, out var info)
+                    || info.Expiration is not { } idle
+                    || !_lastUsed.TryGetValue(key, out var lastUsed)
                     || now < lastUsed + idle)
                 {
                     continue;
                 }
 
-                if (_delivery.TryGetValue(key, out InMemoryQueue? state) && state.HasConsumers)
+                if (_delivery.TryGetValue(key, out var state) && state.HasConsumers)
                 {
                     continue; // an active consumer keeps the queue alive
                 }
@@ -890,27 +890,27 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
 
             (string Vhost, string Queue)[] keys = [.. _delivery.Keys];
             List<InMemoryMessage> expired = [];
-            foreach ((string Vhost, string Queue) key in keys)
+            foreach (var key in keys)
             {
-                if (!_delivery.TryGetValue(key, out InMemoryQueue? delivery))
+                if (!_delivery.TryGetValue(key, out var delivery))
                 {
                     continue; // a dead-letter copy may have deleted nothing yet; be safe
                 }
 
                 expired.Clear();
                 delivery.CollectExpiredMessages(now, expired);
-                foreach (InMemoryMessage message in expired)
+                foreach (var message in expired)
                 {
                     expiredMessages.Add((key.Vhost, key.Queue));
                     DeadLetterAlreadyLocked(
                         key.Vhost, key.Queue, message, reason: "expired", metricReason: "expired",
-                        now, enqueued, removed);
+                        now: now, enqueued: enqueued, removed: removed);
                     ForgetEnvelopeAlreadyLocked(key.Vhost, key.Queue, message.EnvelopeId);
                 }
             }
         }
 
-        foreach ((string Vhost, string Queue) key in expiredMessages)
+        foreach (var key in expiredMessages)
         {
             _diagnostics.Count(
                 _diagnostics.MessagesExpired,
@@ -929,7 +929,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
             }
         }
 
-        foreach ((string Vhost, string Name) key in deletedQueues)
+        foreach (var key in deletedQueues)
         {
             _diagnostics.Count(
                 _diagnostics.QueuesExpired,
@@ -959,8 +959,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
     /// unroutable copy, or the loop guard leaves the original removed with no copy.
     /// Caller holds the engine gate.
     /// </summary>
-    private DeadLetterDisposition DeadLetterAlreadyLocked(
-        string vhost,
+    private void DeadLetterAlreadyLocked(string vhost,
         string queue,
         InMemoryMessage message,
         string reason,
@@ -971,20 +970,20 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
     {
         removed.Add(new QueuedMessageRef(vhost, queue, message.EnvelopeId));
 
-        if (!_queues.TryGetValue((vhost, queue), out QueueInfo? origin)
-            || origin.DeadLetterExchange is not string deadLetterExchange)
+        if (!_queues.TryGetValue((vhost, queue), out var origin)
+            || origin.DeadLetterExchange is not { } deadLetterExchange)
         {
-            return DeadLetterDisposition.NoDeadLetterExchange; // no DLX: drop, no failure
+            return;
         }
 
         if (HasDeathFor(message.Props.Headers, queue, reason))
         {
             CountDeadLetterDropped(vhost, queue, "loop_guard");
-            return DeadLetterDisposition.LoopGuard;
+            return;
         }
 
-        ContentProperties properties = WithDeath(message.Props, queue, message.Exchange, reason, now);
-        string routingKey = origin.DeadLetterRoutingKey ?? message.RoutingKey;
+        var properties = WithDeath(message.Props, queue, message.Exchange, reason, now);
+        var routingKey = origin.DeadLetterRoutingKey ?? message.RoutingKey;
 
         List<string> targets;
         if (deadLetterExchange.Length == 0)
@@ -993,25 +992,25 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
             // exchange itself, not "no DLX".
             targets = _queues.ContainsKey((vhost, routingKey)) ? [routingKey] : [];
         }
-        else if (_exchanges.TryGetValue((vhost, deadLetterExchange), out ExchangeInfo? exchange))
+        else if (_exchanges.TryGetValue((vhost, deadLetterExchange), out var exchange))
         {
             targets = RouteToAlreadyLocked(exchange, properties, routingKey);
         }
         else
         {
             CountDeadLetterDropped(vhost, queue, "missing_exchange");
-            return DeadLetterDisposition.MissingExchange; // named DLX does not exist
+            return;
         }
 
         if (targets.Count == 0)
         {
             CountDeadLetterDropped(vhost, queue, "unroutable");
-            return DeadLetterDisposition.Unroutable;
+            return;
         }
 
-        foreach (string target in targets)
+        foreach (var target in targets)
         {
-            ulong envelopeId = ++_lastEnvelopeId;
+            var envelopeId = ++_lastEnvelopeId;
             InMemoryMessage copy = new(
                 properties,
                 DefensiveCopy(message.Body),
@@ -1021,7 +1020,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
                 DeliveryCount: 0,
                 Expiration: null);
 
-            InMemoryQueue delivery = DeliveryQueueAlreadyLocked(vhost, target);
+            var delivery = DeliveryQueueAlreadyLocked(vhost, target);
             delivery.AppendAlreadyLocked(copy);
             TrackEnvelopeAlreadyLocked(vhost, target, envelopeId);
             delivery.WakeAlreadyLocked();
@@ -1030,11 +1029,11 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
                 _diagnostics.MessagesDeadlettered,
                 new TagList { { "vhost", vhost }, { "queue", queue }, { "reason", metricReason } });
 
-            if (_queues.TryGetValue((vhost, target), out QueueInfo? targetInfo)
-                && targetInfo.MaxLength is int maxLength
+            if (_queues.TryGetValue((vhost, target), out var targetInfo)
+                && targetInfo.MaxLength is { } maxLength
                 && maxLength > 0)
             {
-                foreach (InMemoryMessage evicted in delivery.RemoveOldestMessages(maxLength))
+                foreach (var evicted in delivery.RemoveOldestMessages(maxLength))
                 {
                     removed.Add(new QueuedMessageRef(vhost, target, evicted.EnvelopeId));
                     ForgetEnvelopeAlreadyLocked(vhost, target, evicted.EnvelopeId);
@@ -1052,8 +1051,6 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
                 }
             }
         }
-
-        return DeadLetterDisposition.Copied;
     }
 
     private void CountDeadLetterDropped(string vhost, string queue, string reason) =>
@@ -1066,18 +1063,18 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
     private static bool HasDeathFor(FieldTable? headers, string queue, string reason)
     {
         if (headers is null
-            || !headers.TryGetValue("x-death", out FieldValue deaths)
+            || !headers.TryGetValue("x-death", out var deaths)
             || deaths.Raw is not FieldValue[] entries)
         {
             return false;
         }
 
-        foreach (FieldValue entry in entries)
+        foreach (var entry in entries)
         {
             if (entry.Raw is FieldTable table
-                && table.TryGetValue("queue", out FieldValue deathQueue)
+                && table.TryGetValue("queue", out var deathQueue)
                 && deathQueue.Raw as string == queue
-                && table.TryGetValue("reason", out FieldValue deathReason)
+                && table.TryGetValue("reason", out var deathReason)
                 && deathReason.Raw as string == reason)
             {
                 return true;
@@ -1104,25 +1101,25 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
         var headers = new FieldTable();
         if (properties.Headers is not null)
         {
-            foreach ((string key, FieldValue value) in properties.Headers)
+            foreach (var (key, value) in properties.Headers)
             {
                 headers.Add(key, value);
             }
         }
 
         List<FieldValue> deaths = [];
-        if (headers.TryGetValue("x-death", out FieldValue existing) && existing.Raw is FieldValue[] entries)
+        if (headers.TryGetValue("x-death", out var existing) && existing.Raw is FieldValue[] entries)
         {
             deaths.AddRange(entries);
         }
 
-        int match = -1;
-        for (int index = 0; index < deaths.Count; index++)
+        var match = -1;
+        for (var index = 0; index < deaths.Count; index++)
         {
             if (deaths[index].Raw is FieldTable table
-                && table.TryGetValue("queue", out FieldValue deathQueue)
+                && table.TryGetValue("queue", out var deathQueue)
                 && deathQueue.Raw as string == queue
-                && table.TryGetValue("reason", out FieldValue deathReason)
+                && table.TryGetValue("reason", out var deathReason)
                 && deathReason.Raw as string == reason)
             {
                 match = index;
@@ -1133,13 +1130,13 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
         if (match >= 0)
         {
             var updated = new FieldTable();
-            foreach ((string key, FieldValue value) in (FieldTable)deaths[match].Raw!)
+            foreach (var (key, value) in (FieldTable)deaths[match].Raw!)
             {
                 updated.Add(key, value);
             }
 
-            long count = updated.TryGetValue("count", out FieldValue countValue)
-                && countValue.Raw is long parsed
+            var count = updated.TryGetValue("count", out var countValue)
+                        && countValue.Raw is long parsed
                 ? parsed + 1
                 : 2;
             updated.Add("count", FieldValue.From(count));
@@ -1188,7 +1185,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
         remaining = 0;
         lock (_lock)
         {
-            if (!_queues.TryGetValue((vhost, queue), out QueueInfo? _))
+            if (!_queues.TryGetValue((vhost, queue), out var _))
             {
                 return GetClaimOutcome.QueueNotFound;
             }
@@ -1196,7 +1193,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
             _lastUsed[(vhost, queue)] = DateTimeOffset.UtcNow;
 
             // A queue with no delivery state yet has no consumers and no messages.
-            if (!_delivery.TryGetValue((vhost, queue), out InMemoryQueue? delivery))
+            if (!_delivery.TryGetValue((vhost, queue), out var delivery))
             {
                 return GetClaimOutcome.Empty;
             }
@@ -1206,7 +1203,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
                 return GetClaimOutcome.ExclusiveHeld;
             }
 
-            if (!delivery.TryPopReadyAlreadyLocked(out InMemoryMessage? popped))
+            if (!delivery.TryPopReadyAlreadyLocked(out var popped))
             {
                 return GetClaimOutcome.Empty;
             }
@@ -1222,7 +1219,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
     {
         lock (_lock)
         {
-            if (_delivery.TryGetValue((vhost, queue), out InMemoryQueue? delivery))
+            if (_delivery.TryGetValue((vhost, queue), out var delivery))
             {
                 delivery.WakeAlreadyLocked();
             }
@@ -1255,7 +1252,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
     {
         lock (_lock)
         {
-            return _queues.TryGetValue((vhost, queue), out QueueInfo? qi) ? qi.Expiration : null;
+            return _queues.TryGetValue((vhost, queue), out var qi) ? qi.Expiration : null;
         }
     }
 
@@ -1265,7 +1262,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
     {
         lock (_lock)
         {
-            return _lastUsed.TryGetValue((vhost, queue), out DateTimeOffset lastUsed) ? lastUsed : null;
+            return _lastUsed.TryGetValue((vhost, queue), out var lastUsed) ? lastUsed : null;
         }
     }
 
@@ -1296,7 +1293,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
     private static DateTimeOffset? ResolveExpiration(string? expiration)
     {
         if (string.IsNullOrEmpty(expiration)
-            || !long.TryParse(expiration, out long milliseconds)
+            || !long.TryParse(expiration, out var milliseconds)
             || milliseconds < 0)
         {
             return null;

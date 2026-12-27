@@ -1,8 +1,5 @@
-using System;
-using System.Collections.Generic;
 using Microsoft.Extensions.Logging;
 using RedisMQ.Broker.Diagnostics;
-using RedisMQ.Hosting;
 using Xunit;
 
 namespace RedisMQ.Hosting.Tests;
@@ -22,7 +19,7 @@ public sealed class LogSinkTests
             null,
             [new KeyValuePair<string, object?>("sequence", 7L)]));
 
-        CapturedLog entry = Assert.Single(factory.Logger.Entries);
+        var entry = Assert.Single(factory.Logger.Entries);
         Assert.Equal(LogLevel.Warning, entry.Level);
         Assert.Equal((int)BrokerLogEvent.ConfirmNack, entry.EventId);
         Assert.Equal("publish confirm refused", entry.Message);
@@ -55,7 +52,7 @@ public sealed class LogSinkTests
 
         sink.Log(new BrokerLogEntry(brokerLevel, BrokerLogEvent.ServerStarted, "mapped"));
 
-        CapturedLog entry = Assert.Single(factory.Logger.Entries);
+        var entry = Assert.Single(factory.Logger.Entries);
         Assert.Equal(expected, entry.Level);
     }
 
@@ -79,7 +76,7 @@ public sealed class LogSinkTests
             Exception? exception,
             Func<TState, Exception?, string> formatter)
         {
-            IReadOnlyList<KeyValuePair<string, object?>> data =
+            var data =
                 state as IReadOnlyList<KeyValuePair<string, object?>> ?? [];
             Entries.Add(new CapturedLog(logLevel, eventId.Id, formatter(state, exception), data));
         }

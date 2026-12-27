@@ -12,11 +12,11 @@ public sealed class EngineDeltaTests
         var engine = new InMemoryEngine(["/"]);
         var message = new InMemoryMessage(new ContentProperties(), [1], "fex", "rk", EnvelopeId: 7);
 
-        EngineDelta delta = engine.Acknowledge("/", "q", message);
+        var delta = engine.Acknowledge("/", "q", message);
 
         Assert.Empty(delta.Enqueued);
         Assert.Empty(delta.DeletedQueues);
-        QueuedMessageRef removed = Assert.Single(delta.Removed);
+        var removed = Assert.Single(delta.Removed);
         Assert.Equal(new QueuedMessageRef("/", "q", 7), removed);
     }
 
@@ -26,7 +26,7 @@ public sealed class EngineDeltaTests
         var engine = new InMemoryEngine(["/"]);
         var message = new InMemoryMessage(new ContentProperties(), [1], "fex", "rk", EnvelopeId: 8);
 
-        EngineDelta delta = engine.Reject("/", "q", message);
+        var delta = engine.Reject("/", "q", message);
 
         Assert.Empty(delta.Enqueued);
         Assert.Empty(delta.DeletedQueues);
@@ -39,22 +39,22 @@ public sealed class EngineDeltaTests
         var engine = new InMemoryEngine(["/"]);
         engine.DeclareQueue(new QueueInfo("/", "q"));
         engine.Enqueue("/", "q", new ContentProperties(), [1], "fex", "rk");
-        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "q", out InMemoryMessage? claimed, out _));
+        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "q", out var claimed, out _));
         Assert.NotNull(claimed);
 
-        EngineDelta delta = engine.Requeue("/", "q", claimed!);
+        var delta = engine.Requeue("/", "q", claimed);
 
-        QueuedMessage enqueued = Assert.Single(delta.Enqueued);
+        var enqueued = Assert.Single(delta.Enqueued);
         Assert.Equal("/", enqueued.Vhost);
         Assert.Equal("q", enqueued.Queue);
         Assert.True(enqueued.Message.Redelivered);
-        Assert.Equal(claimed!.EnvelopeId, enqueued.Message.EnvelopeId);
+        Assert.Equal(claimed.EnvelopeId, enqueued.Message.EnvelopeId);
         Assert.Equal(
             new QueuedMessageRef("/", "q", claimed.EnvelopeId),
             Assert.Single(delta.Removed));
         Assert.Empty(delta.DeletedQueues);
 
-        InMemoryMessage ready = Assert.Single(engine.PeekQueue("q"));
+        var ready = Assert.Single(engine.PeekQueue("q"));
         Assert.True(ready.Redelivered);
     }
 
@@ -66,7 +66,7 @@ public sealed class EngineDeltaTests
 
         engine.Enqueue("/", "q", new ContentProperties(), [1], "fex", "rk");
         engine.Enqueue("/", "q", new ContentProperties(), [2], "fex", "rk");
-        EnqueueReceipt third = engine.Enqueue("/", "q", new ContentProperties(), [3], "fex", "rk");
+        var third = engine.Enqueue("/", "q", new ContentProperties(), [3], "fex", "rk");
 
         Assert.Equal([1UL], third.DroppedEnvelopeIds);
     }
@@ -79,7 +79,7 @@ public sealed class EngineDeltaTests
         engine.Enqueue("/", "q", new ContentProperties(), [1], "fex", "rk");
         Assert.Equal(
             GetClaimOutcome.Claimed,
-            engine.TryClaimForGet("/", "q", out InMemoryMessage? claimed, out _));
+            engine.TryClaimForGet("/", "q", out var claimed, out _));
         Assert.NotNull(claimed);
 
         Assert.Equal(
@@ -88,11 +88,11 @@ public sealed class EngineDeltaTests
         engine.UnregisterConsumer("/", "q", "c1");
         Assert.Null(engine.GetQueue("/", "q"));
 
-        EngineDelta delta = engine.Requeue("/", "q", claimed!);
+        var delta = engine.Requeue("/", "q", claimed);
 
         Assert.Empty(delta.Enqueued);
         Assert.Equal(
-            new QueuedMessageRef("/", "q", claimed!.EnvelopeId),
+            new QueuedMessageRef("/", "q", claimed.EnvelopeId),
             Assert.Single(delta.Removed));
         Assert.Empty(engine.PeekQueue("q"));
         Assert.Equal(

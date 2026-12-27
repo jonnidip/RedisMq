@@ -15,7 +15,7 @@ internal static class TlsTestClient
         X509Certificate2? clientCertificate = null,
         CancellationToken cancellationToken = default)
     {
-        CancellationToken ct = cancellationToken == default
+        var ct = cancellationToken == CancellationToken.None
             ? TestContext.Current.CancellationToken
             : cancellationToken;
 
@@ -46,15 +46,15 @@ internal static class TlsTestClient
     public static async Task<byte[]> ReadExactlyAsync(PipeReader reader, int count)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        byte[] buffer = new byte[count];
-        int total = 0;
+        var buffer = new byte[count];
+        var total = 0;
         while (total < count)
         {
-            ReadResult result = await reader.ReadAsync(cts.Token);
-            ReadOnlySequence<byte> sequence = result.Buffer;
+            var result = await reader.ReadAsync(cts.Token);
+            var sequence = result.Buffer;
             if (sequence.Length > 0)
             {
-                int take = (int)Math.Min(sequence.Length, count - total);
+                var take = (int)Math.Min(sequence.Length, count - total);
                 sequence.Slice(0, take).CopyTo(buffer.AsSpan(total));
                 total += take;
                 reader.AdvanceTo(sequence.GetPosition(take));
@@ -74,7 +74,7 @@ internal static class TlsTestClient
 
     public static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
     {
-        DateTime deadline = DateTime.UtcNow + timeout;
+        var deadline = DateTime.UtcNow + timeout;
         while (DateTime.UtcNow < deadline)
         {
             if (condition())

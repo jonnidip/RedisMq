@@ -1,9 +1,7 @@
-using System.Text;
 using RedisMQ.Broker.Codec;
 using RedisMQ.Broker.Diagnostics;
 using RedisMQ.Broker.Memory;
 using RedisMQ.Broker.Server;
-using RedisMQ.Redis;
 using StackExchange.Redis;
 using Xunit;
 
@@ -45,7 +43,7 @@ public sealed class StreamCodecTests
             ]))),
             new("list", FieldValue.List(FieldValue.From("a"), FieldValue.From(2), FieldValue.Null)),
             new("when", FieldValue.From(new DateTimeOffset(2024, 5, 6, 7, 8, 9, TimeSpan.Zero))),
-            new("blob", FieldValue.From(new byte[] { 9, 8, 7 })),
+            new("blob", FieldValue.From([9, 8, 7])),
             new("money", FieldValue.From(12.34m)),
         ]);
         var properties = new ContentProperties(
@@ -74,8 +72,8 @@ public sealed class StreamCodecTests
             DeliveryCount: 0,
             Redelivered: false);
 
-        EnvelopeRecord decoded = StreamCodec.DecodeEnqueue(StreamCodec.EncodeEnqueue(record));
-        ContentProperties roundTripped = decoded.Properties;
+        var decoded = StreamCodec.DecodeEnqueue(StreamCodec.EncodeEnqueue(record));
+        var roundTripped = decoded.Properties;
 
         Assert.Equal(properties.ContentType, roundTripped.ContentType);
         Assert.Equal(properties.ContentEncoding, roundTripped.ContentEncoding);
@@ -93,9 +91,9 @@ public sealed class StreamCodecTests
 
         Assert.NotNull(roundTripped.Headers);
         Assert.Equal(headers.Count, roundTripped.Headers!.Count);
-        foreach ((string key, FieldValue value) in headers)
+        foreach (var (key, value) in headers)
         {
-            Assert.True(roundTripped.Headers.TryGetValue(key, out FieldValue actual));
+            Assert.True(roundTripped.Headers.TryGetValue(key, out var actual));
             Assert.Equal(value, actual);
         }
     }
@@ -119,7 +117,7 @@ public sealed class StreamCodecTests
         Assert.Contains((RedisKeys.QueueField.DeliveryCount, "3"), fields);
         Assert.Contains((RedisKeys.QueueField.Redelivered, "1"), fields);
 
-        EnvelopeRecord decoded = StreamCodec.DecodeEnqueue(fields);
+        var decoded = StreamCodec.DecodeEnqueue(fields);
         Assert.Equal(expiresAt, decoded.ExpiresAt);
         Assert.Equal(3, decoded.DeliveryCount);
         Assert.True(decoded.Redelivered);
@@ -143,14 +141,14 @@ public sealed class StreamCodecTests
             .Select(field => field.Field == RedisKeys.QueueField.Properties ? (field.Field, "not-base64!") : field)
             .ToArray();
 
-        EnvelopeRecord decoded = StreamCodec.DecodeEnqueue(corrupted);
+        var decoded = StreamCodec.DecodeEnqueue(corrupted);
         Assert.Equal(new ContentProperties(), decoded.Properties);
     }
 
     [Fact]
     public void Corrupt_stream_fields_degrade_to_safe_defaults()
     {
-        EnvelopeRecord decoded = StreamCodec.DecodeEnqueue(
+        var decoded = StreamCodec.DecodeEnqueue(
         [
             (RedisKeys.QueueField.EnvelopeId, "not-an-id"),
             (RedisKeys.QueueField.Body, "not-base64"),
@@ -204,10 +202,10 @@ public sealed class WriteCommandTests
             WriteCommand.DeclareQueue("/", "q", durable: false, exclusive: false, autoDelete: false),
             WriteCommand.Bind("/", "fex", "q", "rk"),
             WriteCommand.Unbind("/", "fex", "q", "rk"),
-            WriteCommand.Enqueue("/", "q", 3, "fex", "rk", new byte[] { 1, 2, 3 }, new ContentProperties()),
+            WriteCommand.Enqueue("/", "q", 3, "fex", "rk", [1, 2, 3], new ContentProperties()),
             WriteCommand.RegisterConsumer("/", "q", "ctag"),
             WriteCommand.UnregisterConsumer("/", "q", "ctag"),
-            WriteCommand.Enqueue("/", "q", 3, "fex", "rk", new byte[] { 9 }, new ContentProperties(), redelivered: true),
+            WriteCommand.Enqueue("/", "q", 3, "fex", "rk", [9], new ContentProperties(), redelivered: true),
             WriteCommand.DeleteQueue("/", "q"),
             WriteCommand.Remove("/", "q", 3, 4),
             WriteCommand.RemoveStreamIds("/", "q", "1-0", "2-0"),
@@ -226,10 +224,10 @@ public sealed class WriteCommandTests
     [Fact]
     public void Declare_exchange_round_trips_flags()
     {
-        WriteCommand command = WriteCommand.DeclareExchange(
+        var command = WriteCommand.DeclareExchange(
             "/", "fex", "direct", durable: true, autoDelete: true, isInternal: true);
 
-        WriteCommand decoded = WriteCommand.FromStreamFields(
+        var decoded = WriteCommand.FromStreamFields(
             WriteCommandKind.DeclareExchange, command.ToStreamFields());
 
         Assert.True(decoded.Durable);
@@ -240,10 +238,10 @@ public sealed class WriteCommandTests
     [Fact]
     public void Declare_queue_round_trips_flags()
     {
-        WriteCommand command = WriteCommand.DeclareQueue(
+        var command = WriteCommand.DeclareQueue(
             "/", "q", durable: true, exclusive: true, autoDelete: true);
 
-        WriteCommand decoded = WriteCommand.FromStreamFields(
+        var decoded = WriteCommand.FromStreamFields(
             WriteCommandKind.DeclareQueue, command.ToStreamFields());
 
         Assert.True(decoded.Durable);
@@ -260,10 +258,10 @@ public sealed class WriteCommandTests
             DeliveryMode: 2);
         var expiresAt = DateTimeOffset.FromUnixTimeMilliseconds(1_800_000_000_000);
 
-        WriteCommand enqueue = WriteCommand.Enqueue(
-            "/", "q", 11, "fex", "rk", new byte[] { 1, 2 }, properties,
+        var enqueue = WriteCommand.Enqueue(
+            "/", "q", 11, "fex", "rk", [1, 2], properties,
             expiresAt, deliveryCount: 3, redelivered: true);
-        WriteCommand decoded = WriteCommand.FromStreamFields(WriteCommandKind.Enqueue, enqueue.ToStreamFields());
+        var decoded = WriteCommand.FromStreamFields(WriteCommandKind.Enqueue, enqueue.ToStreamFields());
         Assert.Equal(expiresAt, decoded.ExpiresAt);
         Assert.Equal(3, decoded.DeliveryCount);
         Assert.True(decoded.Redelivered);
@@ -274,13 +272,13 @@ public sealed class WriteCommandTests
     [Fact]
     public void Remove_round_trips_envelope_ids()
     {
-        WriteCommand remove = WriteCommand.Remove("/", "q", 3, 4, 5);
+        var remove = WriteCommand.Remove("/", "q", 3, 4, 5);
         Assert.Equal([3UL, 4UL, 5UL], remove.EnvelopeIds!);
 
         var fields = remove.ToStreamFields();
         Assert.Contains(("envelope-ids", "3,4,5"), fields);
 
-        WriteCommand decoded = WriteCommand.FromStreamFields(WriteCommandKind.Remove, fields);
+        var decoded = WriteCommand.FromStreamFields(WriteCommandKind.Remove, fields);
         Assert.Equal([3UL, 4UL, 5UL], decoded.EnvelopeIds!);
         Assert.Equal("q", decoded.Queue);
     }
@@ -288,7 +286,7 @@ public sealed class WriteCommandTests
     [Fact]
     public void Remove_decoding_discards_invalid_zero_and_empty_envelope_ids()
     {
-        WriteCommand decoded = WriteCommand.FromStreamFields(
+        var decoded = WriteCommand.FromStreamFields(
             WriteCommandKind.Remove,
             [("queue", "q"), ("envelope-ids", "1,invalid,0,,18446744073709551616,18446744073709551615")]);
 
@@ -298,7 +296,7 @@ public sealed class WriteCommandTests
     [Fact]
     public void Remove_decoding_defaults_missing_envelope_ids_to_empty()
     {
-        WriteCommand decoded = WriteCommand.FromStreamFields(
+        var decoded = WriteCommand.FromStreamFields(
             WriteCommandKind.Remove,
             [("queue", "q")]);
 
@@ -308,27 +306,27 @@ public sealed class WriteCommandTests
     [Fact]
     public void RemoveStreamIds_round_trips_stream_ids()
     {
-        WriteCommand remove = WriteCommand.RemoveStreamIds("/", "q", "1-0", "2-9");
+        var remove = WriteCommand.RemoveStreamIds("/", "q", "1-0", "2-9");
         Assert.Equal(["1-0", "2-9"], remove.StreamIds!);
 
         var fields = remove.ToStreamFields();
         Assert.Contains(("stream-ids", "1-0,2-9"), fields);
 
-        WriteCommand decoded = WriteCommand.FromStreamFields(WriteCommandKind.RemoveStreamIds, fields);
+        var decoded = WriteCommand.FromStreamFields(WriteCommandKind.RemoveStreamIds, fields);
         Assert.Equal(["1-0", "2-9"], decoded.StreamIds!);
     }
 
     [Fact]
     public void DeclareQueue_overflow_round_trips_through_stream_fields()
     {
-        WriteCommand declare = WriteCommand.DeclareQueue(
+        var declare = WriteCommand.DeclareQueue(
             "/", "q", durable: false, exclusive: false, autoDelete: false,
             maxLength: 4, overflow: QueueOverflow.RejectPublish);
 
         var fields = declare.ToStreamFields();
         Assert.Contains(("x-overflow", "reject-publish"), fields);
 
-        WriteCommand decoded = WriteCommand.FromStreamFields(WriteCommandKind.DeclareQueue, fields);
+        var decoded = WriteCommand.FromStreamFields(WriteCommandKind.DeclareQueue, fields);
         Assert.Equal(4, decoded.MaxLength);
         Assert.Equal(QueueOverflow.RejectPublish, decoded.Overflow);
     }
@@ -336,7 +334,7 @@ public sealed class WriteCommandTests
     [Fact]
     public void DeclareQueue_decoding_accepts_explicit_drop_head_overflow()
     {
-        WriteCommand decoded = WriteCommand.FromStreamFields(
+        var decoded = WriteCommand.FromStreamFields(
             WriteCommandKind.DeclareQueue,
             [("queue", "q"), ("x-overflow", "drop-head")]);
 
@@ -346,7 +344,7 @@ public sealed class WriteCommandTests
     [Fact]
     public void DeclareQueue_optional_arguments_round_trip_through_stream_fields()
     {
-        WriteCommand declare = WriteCommand.DeclareQueue(
+        var declare = WriteCommand.DeclareQueue(
             "/", "q", durable: true, exclusive: false, autoDelete: true,
             maxLength: 20, expiresMs: 60_000, deadLetterExchange: "dead",
             deadLetterRoutingKey: "expired", deliveryLimit: 5,
@@ -360,7 +358,7 @@ public sealed class WriteCommandTests
         Assert.Contains(("x-delivery-limit", "5"), fields);
         Assert.Contains(("x-overflow", "reject-publish"), fields);
 
-        WriteCommand decoded = WriteCommand.FromStreamFields(WriteCommandKind.DeclareQueue, fields);
+        var decoded = WriteCommand.FromStreamFields(WriteCommandKind.DeclareQueue, fields);
         Assert.Equal(20, decoded.MaxLength);
         Assert.Equal(60_000, decoded.ExpiresMs);
         Assert.Equal("dead", decoded.DeadLetterExchange);
@@ -374,9 +372,9 @@ public sealed class WriteCommandTests
     {
         string[] invalidArguments = ["not-base64", Convert.ToBase64String([1, 2, 3])];
 
-        foreach (string arguments in invalidArguments)
+        foreach (var arguments in invalidArguments)
         {
-            WriteCommand decoded = WriteCommand.FromStreamFields(
+            var decoded = WriteCommand.FromStreamFields(
                 WriteCommandKind.Bind,
                 [("arguments", arguments)]);
 
@@ -387,7 +385,7 @@ public sealed class WriteCommandTests
     [Fact]
     public void Delta_is_never_serialized()
     {
-        WriteCommand delta = WriteCommand.Delta(WriteCommand.Remove("/", "q", 1));
+        var delta = WriteCommand.Delta(WriteCommand.Remove("/", "q", 1));
         Assert.Throws<InvalidOperationException>(() => delta.ToStreamFields());
     }
 
@@ -401,7 +399,7 @@ public sealed class WriteCommandTests
             WriteCommand.EnsureConsumerGroup("/", "q"),
         ];
 
-        foreach (WriteCommand command in commands)
+        foreach (var command in commands)
         {
             Assert.Throws<InvalidOperationException>(() => command.ToStreamFields());
             Assert.Throws<InvalidOperationException>(() => WriteCommand.FromStreamFields(command.Kind, []));
@@ -413,7 +411,7 @@ public sealed class WriteCommandTests
     {
         var unknownKind = (WriteCommandKind)int.MaxValue;
 
-        InvalidOperationException exception = Assert.Throws<InvalidOperationException>(
+        var exception = Assert.Throws<InvalidOperationException>(
             () => WriteCommand.FromStreamFields(unknownKind, []));
 
         Assert.Contains("Unknown write command kind", exception.Message);
@@ -428,7 +426,7 @@ public sealed class WriteCommandTests
     [Fact]
     public void XClaim_command_round_trips_stream_ids()
     {
-        WriteCommand command = WriteCommand.XClaim("/v", "q", "123-1", "456-2");
+        var command = WriteCommand.XClaim("/v", "q", "123-1", "456-2");
 
         Assert.Equal(WriteCommandKind.XClaim, command.Kind);
         Assert.Equal("/v", command.Vhost);
@@ -439,7 +437,7 @@ public sealed class WriteCommandTests
         Assert.Contains(("stream-ids", "123-1,456-2"), fields);
         Assert.Contains(("queue", "q"), fields);
 
-        WriteCommand decoded = WriteCommand.FromStreamFields(WriteCommandKind.XClaim, fields);
+        var decoded = WriteCommand.FromStreamFields(WriteCommandKind.XClaim, fields);
         Assert.Equal(WriteCommandKind.XClaim, decoded.Kind);
         Assert.Equal("/v", decoded.Vhost);
         Assert.Equal("q", decoded.Queue);
@@ -449,12 +447,12 @@ public sealed class WriteCommandTests
     [Fact]
     public void XClaim_with_empty_stream_ids_round_trips()
     {
-        WriteCommand command = WriteCommand.XClaim("/v", "q");
+        var command = WriteCommand.XClaim("/v", "q");
 
         var fields = command.ToStreamFields();
         Assert.Contains(("stream-ids", string.Empty), fields);
 
-        WriteCommand decoded = WriteCommand.FromStreamFields(WriteCommandKind.XClaim, fields);
+        var decoded = WriteCommand.FromStreamFields(WriteCommandKind.XClaim, fields);
         Assert.Empty(decoded.StreamIds!);
     }
 }
@@ -465,14 +463,13 @@ public sealed class RedisStreamRouteEngineTests
 
     private static RedisResult TopologyEntry(string id, params (string Field, string Value)[] fields)
     {
-        RedisValue[] values = fields
+        var values = fields
             .SelectMany(field => new RedisValue[] { field.Field, field.Value })
             .ToArray();
-        return RedisResult.Create(new RedisResult[]
-        {
+        return RedisResult.Create([
             RedisResult.Create((RedisValue)id),
-            RedisResult.Create(values),
-        });
+            RedisResult.Create(values)
+        ]);
     }
 
     private static RedisResult QueueEntry(string id, EnvelopeRecord record) =>
@@ -499,11 +496,11 @@ public sealed class RedisStreamRouteEngineTests
         Assert.Equal(["q"], engine.RouteTo(engine.GetExchange("/", "fex")!, new ContentProperties(), "rk"));
 
         // Enqueue updates InMemoryEngine synchronously.
-        engine.Enqueue("/", "q", new ContentProperties(), new byte[] { 1, 2, 3 }, "fex", "rk");
+        engine.Enqueue("/", "q", new ContentProperties(), [1, 2, 3], "fex", "rk");
         var claim = engine.TryClaimForGet("/", "q", out var message, out var remaining);
         Assert.Equal(GetClaimOutcome.Claimed, claim);
         Assert.NotNull(message);
-        Assert.Equal(1UL, message!.EnvelopeId);
+        Assert.Equal(1UL, message.EnvelopeId);
         Assert.Equal(0, remaining);
     }
 
@@ -532,7 +529,7 @@ public sealed class RedisStreamRouteEngineTests
         Assert.Equal(["q"], engine.RouteTo(engine.GetExchange("alt", "fex")!, new ContentProperties(), "rk"));
 
         // Enqueue in one vhost does not appear in the other.
-        engine.Enqueue("/", "q", new ContentProperties(), new byte[] { 1 }, "fex", "rk");
+        engine.Enqueue("/", "q", new ContentProperties(), [1], "fex", "rk");
         var claimAlt = engine.TryClaimForGet("alt", "q", out var _, out var _);
         Assert.Equal(GetClaimOutcome.Empty, claimAlt);
     }
@@ -563,7 +560,7 @@ public sealed class RedisStreamRouteEngineTests
         engine.AddVhost("runtime");
         engine.DeclareQueue(new QueueInfo("runtime", "q"));
 
-        InvalidOperationException exception = Assert.Throws<InvalidOperationException>(
+        var exception = Assert.Throws<InvalidOperationException>(
             () => engine.RemoveVhost("runtime"));
 
         Assert.Contains("still contains queues", exception.Message);
@@ -616,7 +613,7 @@ public sealed class RedisStreamRouteEngineTests
             new("x-match", FieldValue.From("all")),
             new("color", FieldValue.From("green")),
         ]);
-        string encodedArguments = WriteCommand.Bind(vhost, exchangeName, "q", "keep", arguments)
+        var encodedArguments = WriteCommand.Bind(vhost, exchangeName, "q", "keep", arguments)
             .ToStreamFields()
             .Single(field => field.Field == "arguments")
             .Value;
@@ -645,7 +642,7 @@ public sealed class RedisStreamRouteEngineTests
             TopologyEntry("8-0", ("kind", "DeleteQueue"), ("vhost", vhost), ("queue", "deleted")),
             TopologyEntry("9-0", ("vhost", vhost)),
         ];
-        string topologyKey = RedisKeys.TopologyKey(vhost);
+        var topologyKey = RedisKeys.TopologyKey(vhost);
         var db = ScriptedRedis.Create((command, args) =>
         {
             if (command.Equals("PING", StringComparison.OrdinalIgnoreCase))
@@ -666,13 +663,13 @@ public sealed class RedisStreamRouteEngineTests
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: true, enforceEvictionGate: false);
 
-        ExchangeInfo restoredExchange = engine.GetExchange(vhost, exchangeName)!;
+        var restoredExchange = engine.GetExchange(vhost, exchangeName)!;
         Assert.NotNull(restoredExchange);
         Assert.True(restoredExchange.Durable);
         Assert.True(restoredExchange.AutoDelete);
         Assert.True(restoredExchange.Internal);
 
-        QueueInfo restoredQueue = engine.GetQueue(vhost, "q")!;
+        var restoredQueue = engine.GetQueue(vhost, "q")!;
         Assert.NotNull(restoredQueue);
         Assert.True(restoredQueue.Durable);
         Assert.True(restoredQueue.Exclusive);
@@ -696,7 +693,7 @@ public sealed class RedisStreamRouteEngineTests
     public async Task Replay_deduplicates_queue_entries_by_delivery_count_then_numeric_stream_id()
     {
         const string vhost = "/replay-duplicates";
-        string queueKey = RedisKeys.QueueKey(vhost, "q");
+        var queueKey = RedisKeys.QueueKey(vhost, "q");
         RedisResult[] queueEntries =
         [
             QueueEntry("12-0", new EnvelopeRecord(1, "", "", [1], new ContentProperties(), null, 1, false)),
@@ -719,7 +716,7 @@ public sealed class RedisStreamRouteEngineTests
 
             if (command.Equals("XRANGE", StringComparison.OrdinalIgnoreCase))
             {
-                string key = args[0]?.ToString() ?? string.Empty;
+                var key = args[0]?.ToString() ?? string.Empty;
                 return RedisResult.Create(key == queueKey ? queueEntries : topologyEntries);
             }
 
@@ -730,7 +727,7 @@ public sealed class RedisStreamRouteEngineTests
             db, [vhost], replayOnStart: true, enforceEvictionGate: false);
 
         var claimed = new List<InMemoryMessage>();
-        while (engine.TryClaimForGet(vhost, "q", out InMemoryMessage? message, out _) == GetClaimOutcome.Claimed)
+        while (engine.TryClaimForGet(vhost, "q", out var message, out _) == GetClaimOutcome.Claimed)
         {
             claimed.Add(message!);
         }
@@ -745,7 +742,7 @@ public sealed class RedisStreamRouteEngineTests
     public async Task Replay_treats_stream_id_without_separator_as_older_than_valid_id()
     {
         const string vhost = "/replay-invalid-stream-id";
-        string queueKey = RedisKeys.QueueKey(vhost, "q");
+        var queueKey = RedisKeys.QueueKey(vhost, "q");
         RedisResult[] queueEntries =
         [
             QueueEntry("1-0", new EnvelopeRecord(1, "", "", [1], new ContentProperties(), null, 0, false)),
@@ -764,7 +761,7 @@ public sealed class RedisStreamRouteEngineTests
 
             if (command.Equals("XRANGE", StringComparison.OrdinalIgnoreCase))
             {
-                string key = args[0]?.ToString() ?? string.Empty;
+                var key = args[0]?.ToString() ?? string.Empty;
                 return RedisResult.Create(key == queueKey ? queueEntries : topologyEntries);
             }
 
@@ -774,7 +771,7 @@ public sealed class RedisStreamRouteEngineTests
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: true, enforceEvictionGate: false);
 
-        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet(vhost, "q", out InMemoryMessage? message, out _));
+        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet(vhost, "q", out var message, out _));
         Assert.Equal([1], message!.Body);
         Assert.Equal(GetClaimOutcome.Empty, engine.TryClaimForGet(vhost, "q", out _, out _));
     }
@@ -783,26 +780,23 @@ public sealed class RedisStreamRouteEngineTests
     public async Task Reclaim_ignores_malformed_stream_replies_and_replays_valid_entries()
     {
         const string vhost = "/reclaim-malformed-replies";
-        string queueKey = RedisKeys.QueueKey(vhost, "q");
-        RedisResult malformedStreamReply = RedisResult.Create(
-            new RedisResult[] { RedisResult.Create((RedisValue)queueKey) });
-        RedisResult malformedEntry = RedisResult.Create(
-            new RedisResult[] { RedisResult.Create((RedisValue)"malformed-entry") });
-        RedisResult validStreamReply = RedisResult.Create(new RedisResult[]
-        {
+        var queueKey = RedisKeys.QueueKey(vhost, "q");
+        var malformedStreamReply = RedisResult.Create(
+            [RedisResult.Create((RedisValue)queueKey)]);
+        var malformedEntry = RedisResult.Create(
+            [RedisResult.Create((RedisValue)"malformed-entry")]);
+        var validStreamReply = RedisResult.Create([
             RedisResult.Create((RedisValue)queueKey),
-            RedisResult.Create(new RedisResult[]
-            {
+            RedisResult.Create([
                 malformedEntry,
                 QueueEntry("1-0", new EnvelopeRecord(
-                    42, "", "", [9, 8], new ContentProperties(), null, 0, false)),
-            }),
-        });
-        RedisResult readResult = RedisResult.Create(new RedisResult[]
-        {
+                    42, "", "", [9, 8], new ContentProperties(), null, 0, false))
+            ])
+        ]);
+        var readResult = RedisResult.Create([
             malformedStreamReply,
-            validStreamReply,
-        });
+            validStreamReply
+        ]);
         var db = ScriptedRedis.Create((command, _) =>
         {
             if (command.Equals("PING", StringComparison.OrdinalIgnoreCase))
@@ -823,7 +817,7 @@ public sealed class RedisStreamRouteEngineTests
         await engine.ReclaimOnceForTestAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(GetClaimOutcome.Claimed,
-            engine.TryClaimForGet(vhost, "q", out InMemoryMessage? message, out _));
+            engine.TryClaimForGet(vhost, "q", out var message, out _));
         Assert.Equal(42UL, message!.EnvelopeId);
         Assert.Equal([9, 8], message.Body);
         Assert.Equal(GetClaimOutcome.Empty, engine.TryClaimForGet(vhost, "q", out _, out _));
@@ -834,15 +828,15 @@ public sealed class RedisStreamRouteEngineTests
     {
         var db = TryConnectRedis();
         // Use a unique vhost so previous test runs don't leave stale stream data.
-        string vhost = $"/replay-test-{Guid.NewGuid():N}";
+        var vhost = $"/replay-test-{Guid.NewGuid():N}";
 
         // First engine: declare topology + enqueue messages.
         await using var engine1 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 1024, enforceEvictionGate: false);
         engine1.DeclareExchange(new ExchangeInfo(vhost, "fex", "direct"));
         engine1.DeclareQueue(new QueueInfo(vhost, "q"));
         engine1.Bind(vhost, "fex", "q", "rk");
-        engine1.Enqueue(vhost, "q", new ContentProperties(), new byte[] { 1, 2, 3 }, "fex", "rk");
-        engine1.Enqueue(vhost, "q", new ContentProperties(), new byte[] { 4, 5, 6 }, "fex", "rk");
+        engine1.Enqueue(vhost, "q", new ContentProperties(), [1, 2, 3], "fex", "rk");
+        engine1.Enqueue(vhost, "q", new ContentProperties(), [4, 5, 6], "fex", "rk");
         await Task.Delay(500, TestContext.Current.CancellationToken); // give the drainer time to mirror writes to Redis
 
         // Second engine over the same Redis+vhost: replay should restore state.
@@ -853,7 +847,7 @@ public sealed class RedisStreamRouteEngineTests
         Assert.Equal(["q"], engine2.RouteTo(engine2.GetExchange(vhost, "fex")!, new ContentProperties(), "rk"));
 
         // Replayed messages are claimable.
-        int claimed = 0;
+        var claimed = 0;
         while (engine2.TryClaimForGet(vhost, "q", out var m, out var _) == GetClaimOutcome.Claimed)
         {
             claimed++;
@@ -866,7 +860,7 @@ public sealed class RedisStreamRouteEngineTests
     public async Task Replay_restores_headers_binding_arguments_and_max_length()
     {
         var db = TryConnectRedis();
-        string vhost = $"/replay-m3-{Guid.NewGuid():N}";
+        var vhost = $"/replay-m3-{Guid.NewGuid():N}";
 
         await using var engine1 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 1024, enforceEvictionGate: false);
         engine1.DeclareExchange(new ExchangeInfo(vhost, "h", "headers"));
@@ -884,7 +878,7 @@ public sealed class RedisStreamRouteEngineTests
         Assert.Equal(3, engine2.GetQueue(vhost, "q")!.MaxLength);
 
         // Binding arguments survive too: only matching header sets route.
-        ExchangeInfo headers = engine2.GetExchange(vhost, "h")!;
+        var headers = engine2.GetExchange(vhost, "h")!;
         var matching = new ContentProperties { Headers = new FieldTable([new("color", FieldValue.From("red"))]) };
         Assert.Equal(["q"], engine2.RouteTo(headers, matching, ""));
         var other = new ContentProperties { Headers = new FieldTable([new("color", FieldValue.From("blue"))]) };
@@ -895,7 +889,7 @@ public sealed class RedisStreamRouteEngineTests
     public async Task Replay_restores_queue_arguments()
     {
         var db = TryConnectRedis();
-        string vhost = $"/replay-args-{Guid.NewGuid():N}";
+        var vhost = $"/replay-args-{Guid.NewGuid():N}";
 
         await using (var engine1 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 1024, enforceEvictionGate: false))
         {
@@ -914,7 +908,7 @@ public sealed class RedisStreamRouteEngineTests
 
         await using var engine2 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: true, drainerCapacity: 1024, enforceEvictionGate: false);
 
-        QueueInfo restored = engine2.GetQueue(vhost, "q")!;
+        var restored = engine2.GetQueue(vhost, "q")!;
         Assert.Equal(TimeSpan.FromSeconds(30), restored.Expiration);
         Assert.Equal(5, restored.MaxLength);
         Assert.Equal("dlx", restored.DeadLetterExchange);
@@ -927,7 +921,7 @@ public sealed class RedisStreamRouteEngineTests
     public async Task Replay_restores_exchange_flags()
     {
         var db = TryConnectRedis();
-        string vhost = $"/replay-ex-flags-{Guid.NewGuid():N}";
+        var vhost = $"/replay-ex-flags-{Guid.NewGuid():N}";
 
         await using (var engine1 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 1024, enforceEvictionGate: false))
         {
@@ -938,7 +932,7 @@ public sealed class RedisStreamRouteEngineTests
 
         await using var engine2 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: true, drainerCapacity: 1024, enforceEvictionGate: false);
 
-        ExchangeInfo restored = engine2.GetExchange(vhost, "flags-ex")!;
+        var restored = engine2.GetExchange(vhost, "flags-ex")!;
         Assert.True(restored.Durable);
         Assert.True(restored.AutoDelete);
         Assert.True(restored.Internal);
@@ -948,7 +942,7 @@ public sealed class RedisStreamRouteEngineTests
     public async Task Replay_restores_queue_flags()
     {
         var db = TryConnectRedis();
-        string vhost = $"/replay-q-flags-{Guid.NewGuid():N}";
+        var vhost = $"/replay-q-flags-{Guid.NewGuid():N}";
 
         await using (var engine1 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 1024, enforceEvictionGate: false))
         {
@@ -959,7 +953,7 @@ public sealed class RedisStreamRouteEngineTests
 
         await using var engine2 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: true, drainerCapacity: 1024, enforceEvictionGate: false);
 
-        QueueInfo restored = engine2.GetQueue(vhost, "q")!;
+        var restored = engine2.GetQueue(vhost, "q")!;
         Assert.True(restored.Durable);
         Assert.True(restored.Exclusive);
         Assert.True(restored.AutoDelete);
@@ -969,8 +963,8 @@ public sealed class RedisStreamRouteEngineTests
     public async Task Dead_letter_copy_is_mirrored_with_x_death()
     {
         var db = TryConnectRedis();
-        string vhost = $"/m4-dlx-{Guid.NewGuid():N}";
-        string targetKey = RedisKeys.QueueKey(vhost, "target");
+        var vhost = $"/m4-dlx-{Guid.NewGuid():N}";
+        var targetKey = RedisKeys.QueueKey(vhost, "target");
 
         await using (var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 16, enforceEvictionGate: false))
@@ -978,10 +972,10 @@ public sealed class RedisStreamRouteEngineTests
             engine.DeclareQueue(new QueueInfo(
                 vhost, "source", DeadLetterExchange: "", DeadLetterRoutingKey: "target"));
             engine.DeclareQueue(new QueueInfo(vhost, "target"));
-            EnqueueReceipt receipt = engine.Enqueue(
+            var receipt = engine.Enqueue(
                 vhost, "source", new ContentProperties { Expiration = "60000" }, [1, 2], "origin-ex", "rk");
             Assert.True(await receipt.Durable);
-            Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet(vhost, "source", out InMemoryMessage? claimed, out _));
+            Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet(vhost, "source", out var claimed, out _));
 
             engine.Reject(vhost, "source", claimed!);
 
@@ -993,7 +987,7 @@ public sealed class RedisStreamRouteEngineTests
         await using var replay = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: true, drainerCapacity: 16, enforceEvictionGate: false);
 
-        Assert.Equal(GetClaimOutcome.Claimed, replay.TryClaimForGet(vhost, "target", out InMemoryMessage? copy, out _));
+        Assert.Equal(GetClaimOutcome.Claimed, replay.TryClaimForGet(vhost, "target", out var copy, out _));
         Assert.Equal(new byte[] { 1, 2 }, copy!.Body);
 
         var deaths = (FieldValue[])copy.Props.Headers!["x-death"].Raw!;
@@ -1012,18 +1006,18 @@ public sealed class RedisStreamRouteEngineTests
     public async Task Dead_letter_copy_resets_expiry_in_redis()
     {
         var db = TryConnectRedis();
-        string vhost = $"/m4-dlx-expiry-{Guid.NewGuid():N}";
-        string targetKey = RedisKeys.QueueKey(vhost, "target");
+        var vhost = $"/m4-dlx-expiry-{Guid.NewGuid():N}";
+        var targetKey = RedisKeys.QueueKey(vhost, "target");
 
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 16, enforceEvictionGate: false);
         engine.DeclareQueue(new QueueInfo(
             vhost, "source", DeadLetterExchange: "", DeadLetterRoutingKey: "target"));
         engine.DeclareQueue(new QueueInfo(vhost, "target"));
-        EnqueueReceipt receipt = engine.Enqueue(
+        var receipt = engine.Enqueue(
             vhost, "source", new ContentProperties { Expiration = "60000" }, [1], "ex", "rk");
         Assert.True(await receipt.Durable);
-        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet(vhost, "source", out InMemoryMessage? claimed, out _));
+        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet(vhost, "source", out var claimed, out _));
 
         engine.Reject(vhost, "source", claimed!);
 
@@ -1031,9 +1025,9 @@ public sealed class RedisStreamRouteEngineTests
             async () => await db.StreamLengthAsync(targetKey) == 1,
             "the dead-letter copy to be mirrored");
 
-        StreamEntry entry = (await db.StreamRangeAsync(targetKey))[0];
-        bool hasExpiry = false;
-        foreach (NameValueEntry field in entry.Values)
+        var entry = (await db.StreamRangeAsync(targetKey))[0];
+        var hasExpiry = false;
+        foreach (var field in entry.Values)
         {
             if (field.Name == RedisKeys.QueueField.ExpiresAt)
             {
@@ -1048,8 +1042,8 @@ public sealed class RedisStreamRouteEngineTests
     public async Task Replay_restores_expiry_delivery_count_and_redelivered()
     {
         var db = TryConnectRedis();
-        string vhost = $"/replay-m4-{Guid.NewGuid():N}";
-        string queue = "q";
+        var vhost = $"/replay-m4-{Guid.NewGuid():N}";
+        var queue = "q";
 
         await using var engine1 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 1024, enforceEvictionGate: false);
         engine1.DeclareQueue(new QueueInfo(vhost, queue));
@@ -1069,13 +1063,13 @@ public sealed class RedisStreamRouteEngineTests
             Redelivered: true);
         await db.StreamAddAsync(
             RedisKeys.QueueKey(vhost, queue),
-            StreamCodec.EncodeEnqueue(record).Select(f => new NameValueEntry(f.Field, f.Value)).ToArray());
+            [.. StreamCodec.EncodeEnqueue(record).Select(f => new NameValueEntry(f.Field, f.Value))]);
 
         await using var engine2 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: true, drainerCapacity: 1024, enforceEvictionGate: false);
 
-        Assert.Equal(GetClaimOutcome.Claimed, engine2.TryClaimForGet(vhost, queue, out InMemoryMessage? claimed, out _));
+        Assert.Equal(GetClaimOutcome.Claimed, engine2.TryClaimForGet(vhost, queue, out var claimed, out _));
         Assert.NotNull(claimed);
-        Assert.Equal(42UL, claimed!.EnvelopeId);
+        Assert.Equal(42UL, claimed.EnvelopeId);
         Assert.Equal(expiresAt, claimed.Expiration);
         Assert.Equal(5, claimed.DeliveryCount); // replay restored 4; the claim increments
         Assert.True(claimed.Redelivered);
@@ -1091,7 +1085,7 @@ public sealed class RedisStreamRouteEngineTests
         await using var engine = new RedisStreamRouteEngine(null!, ["/"], replayOnStart: false);
         var message = new InMemoryMessage(new ContentProperties(), [1], "fex", "rk", 9);
 
-        EngineDelta delta = engine.Acknowledge("/", "q", message);
+        var delta = engine.Acknowledge("/", "q", message);
 
         Assert.Empty(delta.Enqueued);
         Assert.Equal(new QueuedMessageRef("/", "q", 9), Assert.Single(delta.Removed));
@@ -1100,16 +1094,16 @@ public sealed class RedisStreamRouteEngineTests
     [Fact]
     public async Task Ack_removes_the_stream_entry_and_replay_does_not_resurrect_it()
     {
-        IDatabase db = TryConnectRedis();
-        string vhost = $"/m4-ack-{Guid.NewGuid():N}";
-        string queueKey = RedisKeys.QueueKey(vhost, "q");
+        var db = TryConnectRedis();
+        var vhost = $"/m4-ack-{Guid.NewGuid():N}";
+        var queueKey = RedisKeys.QueueKey(vhost, "q");
 
         await using var engine = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 16, enforceEvictionGate: false);
         engine.DeclareQueue(new QueueInfo(vhost, "q"));
-        EnqueueReceipt receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
+        var receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
         Assert.True(await receipt.Durable);
 
-        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet(vhost, "q", out InMemoryMessage? claimed, out _));
+        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet(vhost, "q", out var claimed, out _));
         engine.Acknowledge(vhost, "q", claimed!);
 
         await WaitUntilAsync(async () => await db.StreamLengthAsync(queueKey) == 0, "ack to XDEL the entry");
@@ -1122,16 +1116,16 @@ public sealed class RedisStreamRouteEngineTests
     [Fact]
     public async Task Reject_without_requeue_removes_the_stream_entry()
     {
-        IDatabase db = TryConnectRedis();
-        string vhost = $"/m4-reject-{Guid.NewGuid():N}";
-        string queueKey = RedisKeys.QueueKey(vhost, "q");
+        var db = TryConnectRedis();
+        var vhost = $"/m4-reject-{Guid.NewGuid():N}";
+        var queueKey = RedisKeys.QueueKey(vhost, "q");
 
         await using var engine = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 16, enforceEvictionGate: false);
         engine.DeclareQueue(new QueueInfo(vhost, "q"));
-        EnqueueReceipt receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
+        var receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
         Assert.True(await receipt.Durable);
 
-        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet(vhost, "q", out InMemoryMessage? claimed, out _));
+        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet(vhost, "q", out var claimed, out _));
         engine.Reject(vhost, "q", claimed!);
 
         await WaitUntilAsync(async () => await db.StreamLengthAsync(queueKey) == 0, "reject to XDEL the entry");
@@ -1140,16 +1134,16 @@ public sealed class RedisStreamRouteEngineTests
     [Fact]
     public async Task Requeue_replaces_the_entry()
     {
-        IDatabase db = TryConnectRedis();
-        string vhost = $"/m4-requeue-{Guid.NewGuid():N}";
-        string queueKey = RedisKeys.QueueKey(vhost, "q");
+        var db = TryConnectRedis();
+        var vhost = $"/m4-requeue-{Guid.NewGuid():N}";
+        var queueKey = RedisKeys.QueueKey(vhost, "q");
 
         await using var engine = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 16, enforceEvictionGate: false);
         engine.DeclareQueue(new QueueInfo(vhost, "q"));
-        EnqueueReceipt receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
+        var receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
         Assert.True(await receipt.Durable);
 
-        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet(vhost, "q", out InMemoryMessage? claimed, out _));
+        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet(vhost, "q", out var claimed, out _));
 
         // The claim increments DeliveryCount; the mirror carries the claimed message.
         Assert.Equal(1, claimed!.DeliveryCount);
@@ -1157,13 +1151,13 @@ public sealed class RedisStreamRouteEngineTests
 
         await WaitUntilAsync(async () =>
         {
-            StreamEntry[] entries = await db.StreamRangeAsync(queueKey);
+            var entries = await db.StreamRangeAsync(queueKey);
             if (entries.Length != 1)
             {
                 return false;
             }
 
-            EnvelopeRecord record = DecodeEntry(entries[0]);
+            var record = DecodeEntry(entries[0]);
             return record.Redelivered && record.DeliveryCount == 1 && record.EnvelopeId == receipt.EnvelopeId;
         }, "requeue to replace the entry with the redelivered copy");
 
@@ -1173,40 +1167,40 @@ public sealed class RedisStreamRouteEngineTests
     [Fact]
     public async Task Max_length_drops_are_xdel_ed()
     {
-        IDatabase db = TryConnectRedis();
-        string vhost = $"/m4-maxlen-{Guid.NewGuid():N}";
-        string queueKey = RedisKeys.QueueKey(vhost, "q");
+        var db = TryConnectRedis();
+        var vhost = $"/m4-maxlen-{Guid.NewGuid():N}";
+        var queueKey = RedisKeys.QueueKey(vhost, "q");
 
         await using var engine = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 16, enforceEvictionGate: false);
         engine.DeclareQueue(new QueueInfo(vhost, "q", MaxLength: 1));
 
-        EnqueueReceipt first = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
+        var first = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
         Assert.True(await first.Durable);
-        EnqueueReceipt second = engine.Enqueue(vhost, "q", new ContentProperties(), [2], "", "q");
+        var second = engine.Enqueue(vhost, "q", new ContentProperties(), [2], "", "q");
         Assert.True(await second.Durable);
 
         Assert.Equal([first.EnvelopeId], second.DroppedEnvelopeIds);
 
         await WaitUntilAsync(async () => await db.StreamLengthAsync(queueKey) == 1, "max-length drop to XDEL the oldest entry");
-        EnvelopeRecord survivor = DecodeEntry(Assert.Single(await db.StreamRangeAsync(queueKey)));
+        var survivor = DecodeEntry(Assert.Single(await db.StreamRangeAsync(queueKey)));
         Assert.Equal(second.EnvelopeId, survivor.EnvelopeId);
     }
 
     [Fact]
     public async Task Reject_publish_does_not_mirror_the_rejected_copy()
     {
-        IDatabase db = TryConnectRedis();
-        string vhost = $"/overflow-reject-{Guid.NewGuid():N}";
-        string queueKey = RedisKeys.QueueKey(vhost, "q");
+        var db = TryConnectRedis();
+        var vhost = $"/overflow-reject-{Guid.NewGuid():N}";
+        var queueKey = RedisKeys.QueueKey(vhost, "q");
 
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 16, enforceEvictionGate: false);
         engine.DeclareQueue(new QueueInfo(vhost, "q", MaxLength: 1, Overflow: QueueOverflow.RejectPublish));
 
-        EnqueueReceipt accepted = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
+        var accepted = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
         Assert.True(await accepted.Durable);
 
-        EnqueueReceipt rejected = engine.Enqueue(vhost, "q", new ContentProperties(), [2], "", "q");
+        var rejected = engine.Enqueue(vhost, "q", new ContentProperties(), [2], "", "q");
         Assert.True(rejected.Rejected);
         Assert.False(await rejected.Durable);
 
@@ -1219,15 +1213,15 @@ public sealed class RedisStreamRouteEngineTests
     [Fact]
     public async Task DeleteQueue_removes_the_stream_and_replays_as_deleted()
     {
-        IDatabase db = TryConnectRedis();
-        string vhost = $"/m4-delete-{Guid.NewGuid():N}";
-        string queueKey = RedisKeys.QueueKey(vhost, "q");
+        var db = TryConnectRedis();
+        var vhost = $"/m4-delete-{Guid.NewGuid():N}";
+        var queueKey = RedisKeys.QueueKey(vhost, "q");
 
         await using var engine = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 16, enforceEvictionGate: false);
         engine.DeclareExchange(new ExchangeInfo(vhost, "ex", "direct"));
         engine.DeclareQueue(new QueueInfo(vhost, "q"));
         engine.Bind(vhost, "ex", "q", "rk");
-        EnqueueReceipt receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "ex", "rk");
+        var receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "ex", "rk");
         Assert.True(await receipt.Durable);
         await WaitUntilAsync(
             async () => await db.StreamLengthAsync(RedisKeys.TopologyKey(vhost)) >= 3,
@@ -1247,24 +1241,24 @@ public sealed class RedisStreamRouteEngineTests
     [Fact]
     public async Task Redis_reap_mirrors_queue_deletes()
     {
-        IDatabase db = TryConnectRedis();
-        string vhost = $"/m4-reap-{Guid.NewGuid():N}";
-        string queueKey = RedisKeys.QueueKey(vhost, "q");
+        var db = TryConnectRedis();
+        var vhost = $"/m4-reap-{Guid.NewGuid():N}";
+        var queueKey = RedisKeys.QueueKey(vhost, "q");
 
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 16, enforceEvictionGate: false);
         engine.DeclareExchange(new ExchangeInfo(vhost, "ex", "direct"));
         engine.DeclareQueue(new QueueInfo(vhost, "q", Expiration: TimeSpan.FromMilliseconds(100)));
         engine.Bind(vhost, "ex", "q", "rk");
-        EnqueueReceipt receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "ex", "rk");
+        var receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "ex", "rk");
         Assert.True(await receipt.Durable);
         await WaitUntilAsync(
             async () => await db.StreamLengthAsync(queueKey) == 1,
             "the queue stream to exist before the reap");
 
-        EngineDelta delta = engine.Reap(DateTimeOffset.UtcNow.AddSeconds(1));
+        var delta = engine.Reap(DateTimeOffset.UtcNow.AddSeconds(1));
 
-        (string Vhost, string Name) deleted = Assert.Single(delta.DeletedQueues);
+        var deleted = Assert.Single(delta.DeletedQueues);
         Assert.Equal(vhost, deleted.Vhost);
         Assert.Equal("q", deleted.Name);
         Assert.Null(engine.GetQueue(vhost, "q"));
@@ -1281,8 +1275,8 @@ public sealed class RedisStreamRouteEngineTests
     [Fact]
     public async Task Unbind_tombstone_survives_replay()
     {
-        IDatabase db = TryConnectRedis();
-        string vhost = $"/m4-unbind-{Guid.NewGuid():N}";
+        var db = TryConnectRedis();
+        var vhost = $"/m4-unbind-{Guid.NewGuid():N}";
 
         await using var engine = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 16, enforceEvictionGate: false);
         engine.DeclareExchange(new ExchangeInfo(vhost, "ex", "direct"));
@@ -1306,9 +1300,9 @@ public sealed class RedisStreamRouteEngineTests
     [Fact]
     public async Task Crash_window_duplicate_is_collapsed_and_stale_entry_xdel_ed()
     {
-        IDatabase db = TryConnectRedis();
-        string vhost = $"/m4-dedupe-{Guid.NewGuid():N}";
-        string queueKey = RedisKeys.QueueKey(vhost, "q");
+        var db = TryConnectRedis();
+        var vhost = $"/m4-dedupe-{Guid.NewGuid():N}";
+        var queueKey = RedisKeys.QueueKey(vhost, "q");
 
         await using var engine = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 16, enforceEvictionGate: false);
         engine.DeclareQueue(new QueueInfo(vhost, "q"));
@@ -1328,7 +1322,7 @@ public sealed class RedisStreamRouteEngineTests
         await using var replay = new RedisStreamRouteEngine(db, [vhost], replayOnStart: true, drainerCapacity: 16, enforceEvictionGate: false);
         Assert.Equal(1, await db.StreamLengthAsync(queueKey));
 
-        Assert.Equal(GetClaimOutcome.Claimed, replay.TryClaimForGet(vhost, "q", out InMemoryMessage? claimed, out _));
+        Assert.Equal(GetClaimOutcome.Claimed, replay.TryClaimForGet(vhost, "q", out var claimed, out _));
         Assert.Equal(7UL, claimed!.EnvelopeId);
         Assert.Equal(2, claimed.DeliveryCount); // replay restored 1; the claim increments
         Assert.True(claimed.Redelivered);
@@ -1341,13 +1335,13 @@ public sealed class RedisStreamRouteEngineTests
             new("x-match", FieldValue.From("any")),
             new("attempts", FieldValue.From(7)),
         ]);
-        WriteCommand bind = WriteCommand.Bind("/", "h", "q", "", args);
-        WriteCommand decodedBind = WriteCommand.FromStreamFields(WriteCommandKind.Bind, bind.ToStreamFields());
+        var bind = WriteCommand.Bind("/", "h", "q", "", args);
+        var decodedBind = WriteCommand.FromStreamFields(WriteCommandKind.Bind, bind.ToStreamFields());
         Assert.Equal(args, decodedBind.Arguments);
 
-        WriteCommand declare = WriteCommand.DeclareQueue(
+        var declare = WriteCommand.DeclareQueue(
             "/", "q", durable: true, exclusive: false, autoDelete: false, maxLength: 5);
-        WriteCommand decodedDeclare = WriteCommand.FromStreamFields(
+        var decodedDeclare = WriteCommand.FromStreamFields(
             WriteCommandKind.DeclareQueue, declare.ToStreamFields());
         Assert.Equal(5, decodedDeclare.MaxLength);
     }
@@ -1359,14 +1353,14 @@ public sealed class RedisStreamRouteEngineTests
         // should not block or grow unbounded (in-memory state stays correct).
         await using var engine = new RedisStreamRouteEngine(null!, ["/"], replayOnStart: false, drainerCapacity: 4);
         engine.DeclareQueue(new QueueInfo("/", "q"));
-        for (int i = 0; i < 100; i++)
+        for (var i = 0; i < 100; i++)
         {
-            engine.Enqueue("/", "q", new ContentProperties(), new byte[] { (byte)i }, "fex", "rk");
+            engine.Enqueue("/", "q", new ContentProperties(), [(byte)i], "fex", "rk");
         }
 
         // All enqueues landed in memory (channel drops overflow silently;
         // memory is the system of record).
-        int claimed = 0;
+        var claimed = 0;
         while (engine.TryClaimForGet("/", "q", out var m, out var left) == GetClaimOutcome.Claimed)
         {
             claimed++;
@@ -1379,8 +1373,8 @@ public sealed class RedisStreamRouteEngineTests
     [Fact]
     public async Task Consumer_lifecycle_emits_no_redis_commands_and_declare_emits_one()
     {
-        IDatabase db = TryConnectRedis();
-        string vhost = $"/setup-writes-{Guid.NewGuid():N}";
+        var db = TryConnectRedis();
+        var vhost = $"/setup-writes-{Guid.NewGuid():N}";
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 64, enforceEvictionGate: false);
         List<WriteCommandKind> kinds = [];
@@ -1397,7 +1391,7 @@ public sealed class RedisStreamRouteEngineTests
         engine.DeclareQueue(new QueueInfo(vhost, "q"));
         engine.RegisterConsumer(vhost, "q", new TestConsumer("c1"));
         engine.UnregisterConsumer(vhost, "q", "c1");
-        EnqueueReceipt receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
+        var receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
         Assert.True(await receipt.Durable);
 
         // Queue declaration is one write (group creation is folded into its
@@ -1414,7 +1408,7 @@ public sealed class RedisStreamRouteEngineTests
         await using var engine = new RedisStreamRouteEngine(null!, ["/"], replayOnStart: false);
         engine.DeclareQueue(new QueueInfo("/", "q"));
 
-        EnqueueReceipt receipt = engine.Enqueue("/", "q", new ContentProperties(), [1], "fex", "rk");
+        var receipt = engine.Enqueue("/", "q", new ContentProperties(), [1], "fex", "rk");
 
         Assert.Equal(1UL, receipt.EnvelopeId);
         Assert.True(await receipt.Durable);
@@ -1425,16 +1419,16 @@ public sealed class RedisStreamRouteEngineTests
     public async Task Drainer_exhaustion_returns_false_without_enqueuing()
     {
         var db = TryConnectRedis();
-        string vhost = $"/slots-{Guid.NewGuid():N}";
+        var vhost = $"/slots-{Guid.NewGuid():N}";
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 1, enforceEvictionGate: false);
         engine.DeclareQueue(new QueueInfo(vhost, "q"));
 
-        SemaphoreSlim slots = engine.DrainerSlotsForTest!;
-        Assert.True(slots.Wait(0, TestContext.Current.CancellationToken)); // the idle drainer has not reserved a slot
+        var slots = engine.DrainerSlotsForTest!;
+        Assert.True(await slots.WaitAsync(0, TestContext.Current.CancellationToken)); // the idle drainer has not reserved a slot
         try
         {
-            EnqueueReceipt receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "fex", "rk");
+            var receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "fex", "rk");
 
             Assert.Equal(0UL, receipt.EnvelopeId);
             Assert.False(await receipt.Durable);
@@ -1450,12 +1444,12 @@ public sealed class RedisStreamRouteEngineTests
     public async Task Receipt_completes_only_after_xadd()
     {
         var db = TryConnectRedis();
-        string vhost = $"/receipt-{Guid.NewGuid():N}";
+        var vhost = $"/receipt-{Guid.NewGuid():N}";
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 8, enforceEvictionGate: false);
         engine.DeclareQueue(new QueueInfo(vhost, "q"));
 
-        EnqueueReceipt receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1, 2, 3], "fex", "rk");
+        var receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1, 2, 3], "fex", "rk");
 
         Assert.True(await receipt.Durable.AsTask().WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
         Assert.Equal(1, await db.StreamLengthAsync(RedisKeys.QueueKey(vhost, "q")));
@@ -1531,13 +1525,13 @@ public sealed class RedisStreamRouteEngineTests
         engine.Bind("/", "t", "q3", "*.b.*");
 
         var r1 = engine.RouteTo(engine.GetExchange("/", "t")!, new ContentProperties(), "a.b.c");
-        Assert.Equal(new[] { "q1", "q2", "q3" }, r1);
+        Assert.Equal(["q1", "q2", "q3"], r1);
 
         var r2 = engine.RouteTo(engine.GetExchange("/", "t")!, new ContentProperties(), "a.b");
-        Assert.Equal(new[] { "q2" }, r2);
+        Assert.Equal(["q2"], r2);
 
         var r3 = engine.RouteTo(engine.GetExchange("/", "t")!, new ContentProperties(), "x.b.y");
-        Assert.Equal(new[] { "q3" }, r3);
+        Assert.Equal(["q3"], r3);
     }
 
     [Fact]
@@ -1546,9 +1540,9 @@ public sealed class RedisStreamRouteEngineTests
         // InMemoryEngine removes expired messages from ready buffers.
         var engine = new InMemoryEngine(["/"]);
         engine.DeclareQueue(new QueueInfo("/", "q"));
-        engine.Enqueue("/", "q", new ContentProperties(), new byte[] { 1 }, "fex", "rk");
-        engine.Enqueue("/", "q", new ContentProperties() { Expiration = "0" }, new byte[] { 2 }, "fex", "rk");
-        engine.Enqueue("/", "q", new ContentProperties(), new byte[] { 3 }, "fex", "rk");
+        engine.Enqueue("/", "q", new ContentProperties(), [1], "fex", "rk");
+        engine.Enqueue("/", "q", new ContentProperties() { Expiration = "0" }, [2], "fex", "rk");
+        engine.Enqueue("/", "q", new ContentProperties(), [3], "fex", "rk");
 
         engine.Reap(DateTimeOffset.UtcNow);
 
@@ -1569,7 +1563,7 @@ public sealed class RedisStreamRouteEngineTests
         var exp = DateTimeOffset.UtcNow.AddMinutes(5);
         var msg = new InMemoryMessage(
             new ContentProperties(),
-            new byte[] { 1 },
+            [1],
             "fex",
             "rk",
             42,
@@ -1582,7 +1576,7 @@ public sealed class RedisStreamRouteEngineTests
     public async Task ReconcileConnection_deletes_exclusive_queue_on_connection_drop()
     {
         var db = TryConnectRedis();
-        string vhost = $"/excl-test-{Guid.NewGuid():N}";
+        var vhost = $"/excl-test-{Guid.NewGuid():N}";
 
         // Two engines over the same Redis to simulate two connections sharing Redis.
         await using var engine1 = new RedisStreamRouteEngine(db, [vhost], replayOnStart: false, drainerCapacity: 1024, enforceEvictionGate: false);
@@ -1609,8 +1603,8 @@ public sealed class RedisStreamRouteEngineTests
     [Fact]
     public async Task Drainer_issues_more_than_one_write_before_completion()
     {
-        IDatabase db = TryConnectRedis();
-        string vhost = $"/batch-{Guid.NewGuid():N}";
+        var db = TryConnectRedis();
+        var vhost = $"/batch-{Guid.NewGuid():N}";
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 64,
             enforceEvictionGate: false, drainerBatchSize: 16);
@@ -1618,8 +1612,8 @@ public sealed class RedisStreamRouteEngineTests
         var firstWriteStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseFirstWrite = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseEnqueueWrites = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        int firstWrite = 0;
-        int enqueueWrites = 0;
+        var firstWrite = 0;
+        var enqueueWrites = 0;
         engine.WriteOverrideForTest = async command =>
         {
             if (Interlocked.Exchange(ref firstWrite, 1) == 0)
@@ -1634,14 +1628,14 @@ public sealed class RedisStreamRouteEngineTests
             }
         };
 
-        int observed = 0;
+        var observed = 0;
         try
         {
             engine.DeclareQueue(new QueueInfo(vhost, "q"));
             await firstWriteStarted.Task.WaitAsync(
                 TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
-            for (int i = 0; i < 64; i++)
+            for (var i = 0; i < 64; i++)
             {
                 engine.Enqueue(vhost, "q", new ContentProperties(), [(byte)i], "", "q");
             }
@@ -1666,27 +1660,27 @@ public sealed class RedisStreamRouteEngineTests
     [Fact]
     public async Task Pipelined_batch_preserves_per_queue_stream_order()
     {
-        IDatabase db = TryConnectRedis();
-        string vhost = $"/order-{Guid.NewGuid():N}";
-        string queueKey = RedisKeys.QueueKey(vhost, "q");
+        var db = TryConnectRedis();
+        var vhost = $"/order-{Guid.NewGuid():N}";
+        var queueKey = RedisKeys.QueueKey(vhost, "q");
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 4096,
             enforceEvictionGate: false, drainerBatchSize: 256);
 
         List<EnqueueReceipt> receipts = [];
-        for (int i = 0; i < 2000; i++)
+        for (var i = 0; i < 2000; i++)
         {
             receipts.Add(engine.Enqueue(vhost, "q", new ContentProperties(), BitConverter.GetBytes(i), "", "q"));
         }
 
-        foreach (EnqueueReceipt receipt in receipts)
+        foreach (var receipt in receipts)
         {
             Assert.True(await receipt.Durable);
         }
 
-        StreamEntry[] entries = await db.StreamRangeAsync(queueKey);
+        var entries = await db.StreamRangeAsync(queueKey);
         Assert.Equal(2000, entries.Length);
-        for (int i = 0; i < entries.Length; i++)
+        for (var i = 0; i < entries.Length; i++)
         {
             Assert.Equal((ulong)(i + 1), DecodeEntry(entries[i]).EnvelopeId);
         }
@@ -1695,8 +1689,8 @@ public sealed class RedisStreamRouteEngineTests
     [Fact]
     public async Task Pipelined_batch_failure_does_not_fail_neighbours()
     {
-        IDatabase db = TryConnectRedis();
-        string vhost = $"/partial-{Guid.NewGuid():N}";
+        var db = TryConnectRedis();
+        var vhost = $"/partial-{Guid.NewGuid():N}";
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 64,
             enforceEvictionGate: false, drainerBatchSize: 16);
@@ -1705,9 +1699,9 @@ public sealed class RedisStreamRouteEngineTests
                 ? Task.FromException(new InvalidOperationException("boom"))
                 : Task.CompletedTask;
 
-        EnqueueReceipt first = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
-        EnqueueReceipt second = engine.Enqueue(vhost, "q", new ContentProperties(), [2], "", "q");
-        EnqueueReceipt third = engine.Enqueue(vhost, "q", new ContentProperties(), [3], "", "q");
+        var first = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
+        var second = engine.Enqueue(vhost, "q", new ContentProperties(), [2], "", "q");
+        var third = engine.Enqueue(vhost, "q", new ContentProperties(), [3], "", "q");
 
         Assert.True(await first.Durable);
         Assert.False(await second.Durable);
@@ -1718,21 +1712,21 @@ public sealed class RedisStreamRouteEngineTests
     [Fact]
     public async Task Max_length_eviction_under_pipelined_burst_is_mirrored()
     {
-        IDatabase db = TryConnectRedis();
-        string vhost = $"/maxlen-batch-{Guid.NewGuid():N}";
-        string queueKey = RedisKeys.QueueKey(vhost, "q");
+        var db = TryConnectRedis();
+        var vhost = $"/maxlen-batch-{Guid.NewGuid():N}";
+        var queueKey = RedisKeys.QueueKey(vhost, "q");
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 128,
             enforceEvictionGate: false, drainerBatchSize: 64);
         engine.DeclareQueue(new QueueInfo(vhost, "q", MaxLength: 2));
 
         List<EnqueueReceipt> receipts = [];
-        for (int i = 0; i < 50; i++)
+        for (var i = 0; i < 50; i++)
         {
             receipts.Add(engine.Enqueue(vhost, "q", new ContentProperties(), [(byte)i], "", "q"));
         }
 
-        foreach (EnqueueReceipt receipt in receipts)
+        foreach (var receipt in receipts)
         {
             Assert.True(await receipt.Durable);
         }
@@ -1740,17 +1734,17 @@ public sealed class RedisStreamRouteEngineTests
         await WaitUntilAsync(
             async () => await db.StreamLengthAsync(queueKey) == 2,
             "the evicted entries to be XDELed");
-        StreamEntry[] entries = await db.StreamRangeAsync(queueKey);
+        var entries = await db.StreamRangeAsync(queueKey);
         Assert.Equal([49UL, 50UL], entries.Select(entry => DecodeEntry(entry).EnvelopeId));
     }
 
     [Fact]
     public async Task Shutdown_completes_issued_batch_and_abandons_the_rest()
     {
-        IDatabase db = TryConnectRedis();
-        string vhost = $"/shutdown-{Guid.NewGuid():N}";
+        var db = TryConnectRedis();
+        var vhost = $"/shutdown-{Guid.NewGuid():N}";
         var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        int issued = 0;
+        var issued = 0;
         var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 64,
             enforceEvictionGate: false, drainerBatchSize: 8);
@@ -1761,7 +1755,7 @@ public sealed class RedisStreamRouteEngineTests
         };
 
         List<EnqueueReceipt> receipts = [];
-        for (int i = 0; i < 64; i++)
+        for (var i = 0; i < 64; i++)
         {
             receipts.Add(engine.Enqueue(vhost, "q", new ContentProperties(), [(byte)i], "", "q"));
         }
@@ -1769,12 +1763,12 @@ public sealed class RedisStreamRouteEngineTests
         await WaitUntilAsync(
             () => Task.FromResult(Volatile.Read(ref issued) >= 1),
             "the drainer to issue a write");
-        Task dispose = engine.DisposeAsync().AsTask();
+        var dispose = engine.DisposeAsync().AsTask();
         gate.TrySetResult(true);
         await dispose.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
 
-        int durable = 0;
-        foreach (EnqueueReceipt receipt in receipts)
+        var durable = 0;
+        foreach (var receipt in receipts)
         {
             if (await receipt.Durable.AsTask().WaitAsync(
                 TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken))
@@ -1799,7 +1793,7 @@ public sealed class RedisStreamRouteEngineTests
     public async Task Runtime_vhost_add_predeclares_defaults_and_mirrors_them()
     {
         var db = TryConnectRedis();
-        string vhost = $"/add-vhost-{Guid.NewGuid():N}";
+        var vhost = $"/add-vhost-{Guid.NewGuid():N}";
 
         await using var engine = new RedisStreamRouteEngine(
             db, ["/"], replayOnStart: false, drainerCapacity: 1024, enforceEvictionGate: false);
@@ -1817,8 +1811,8 @@ public sealed class RedisStreamRouteEngineTests
     public async Task Runtime_vhost_remove_is_empty_only()
     {
         var db = TryConnectRedis();
-        string occupied = $"/remove-occupied-{Guid.NewGuid():N}";
-        string empty = $"/remove-empty-{Guid.NewGuid():N}";
+        var occupied = $"/remove-occupied-{Guid.NewGuid():N}";
+        var empty = $"/remove-empty-{Guid.NewGuid():N}";
 
         await using var engine = new RedisStreamRouteEngine(
             db, ["/"], replayOnStart: false, drainerCapacity: 1024, enforceEvictionGate: false);
@@ -1835,7 +1829,7 @@ public sealed class RedisStreamRouteEngineTests
 
     private static async Task WaitUntilAsync(Func<Task<bool>> condition, string description)
     {
-        DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+        var deadline = DateTime.UtcNow.AddSeconds(5);
         while (DateTime.UtcNow < deadline)
         {
             if (await condition())
@@ -1850,10 +1844,10 @@ public sealed class RedisStreamRouteEngineTests
     }
 
     private static EnvelopeRecord DecodeEntry(StreamEntry entry) =>
-        StreamCodec.DecodeEnqueue(entry.Values.Select(value => (value.Name.ToString(), value.Value.ToString())).ToList());
+        StreamCodec.DecodeEnqueue([.. entry.Values.Select(value => (value.Name.ToString(), value.Value.ToString()))]);
 
     private static NameValueEntry[] Fields(EnvelopeRecord record) =>
-        StreamCodec.EncodeEnqueue(record).Select(field => new NameValueEntry(field.Field, field.Value)).ToArray();
+        [.. StreamCodec.EncodeEnqueue(record).Select(field => new NameValueEntry(field.Field, field.Value))];
 
     private sealed class TestConsumer(string tag) : IQueueConsumer
     {
@@ -1937,9 +1931,9 @@ public sealed class RedisStreamRouteEngineTests
     {
         var engine = new InMemoryEngine(["/"]);
         engine.DeclareQueue(new QueueInfo("/", "q", MaxLength: 3));
-        engine.Enqueue("/", "q", new ContentProperties(), new byte[] { 1 }, "fex", "rk");
-        engine.Enqueue("/", "q", new ContentProperties(), new byte[] { 2 }, "fex", "rk");
-        engine.Enqueue("/", "q", new ContentProperties(), new byte[] { 3 }, "fex", "rk");
+        engine.Enqueue("/", "q", new ContentProperties(), [1], "fex", "rk");
+        engine.Enqueue("/", "q", new ContentProperties(), [2], "fex", "rk");
+        engine.Enqueue("/", "q", new ContentProperties(), [3], "fex", "rk");
 
         // All 3 fit (max is 3)
         var c1 = engine.TryClaimForGet("/", "q", out var m1, out var _);
@@ -1947,7 +1941,7 @@ public sealed class RedisStreamRouteEngineTests
         Assert.Equal(1UL, m1!.EnvelopeId);
 
         // Enqueue a 4th message - oldest (1) should be dropped
-        engine.Enqueue("/", "q", new ContentProperties(), new byte[] { 4 }, "fex", "rk");
+        engine.Enqueue("/", "q", new ContentProperties(), [4], "fex", "rk");
 
         // q1 should now have messages 2, 3, 4 (1 was dropped)
         var c2 = engine.TryClaimForGet("/", "q", out var m2, out var _);
@@ -1974,7 +1968,7 @@ public sealed class ReclaimTests
     public async Task Engine_creates_consumer_group_for_each_queue_on_start()
     {
         var createdGroups = new List<string>();
-        IScriptedDatabase db = ScriptedRedis.Create((command, args) =>
+        var db = ScriptedRedis.Create((command, args) =>
         {
             switch (command.ToUpperInvariant())
             {
@@ -2002,7 +1996,7 @@ public sealed class ReclaimTests
         });
 
         var diag = new BrokerDiagnostics("reclaim-test");
-        string vhost = "/";
+        var vhost = "/";
         await using var engine = new RedisStreamRouteEngine(
             db,
             [vhost],
@@ -2016,10 +2010,10 @@ public sealed class ReclaimTests
         engine.DeclareQueue(new QueueInfo(vhost, "q2"));
 
         // Each group starts at $ (new messages only), with MKSTREAM.
-        string stream1 = RedisKeys.QueueKey(vhost, "q1");
-        string stream2 = RedisKeys.QueueKey(vhost, "q2");
-        string expected1 = $"{stream1} redismq:{vhost}:q1 $ MKSTREAM";
-        string expected2 = $"{stream2} redismq:{vhost}:q2 $ MKSTREAM";
+        var stream1 = RedisKeys.QueueKey(vhost, "q1");
+        var stream2 = RedisKeys.QueueKey(vhost, "q2");
+        var expected1 = $"{stream1} redismq:{vhost}:q1 $ MKSTREAM";
+        var expected2 = $"{stream2} redismq:{vhost}:q2 $ MKSTREAM";
 
         await WaitUntilAsync(
             () => Task.FromResult(
@@ -2034,8 +2028,8 @@ public sealed class ReclaimTests
     {
         const string vhost = "/busygroup";
         const string queue = "q";
-        int busyGroupAttempts = 0;
-        IScriptedDatabase db = ScriptedRedis.Create((command, args) =>
+        var busyGroupAttempts = 0;
+        var db = ScriptedRedis.Create((command, args) =>
         {
             if (command.Equals("XGROUP", StringComparison.OrdinalIgnoreCase))
             {
@@ -2056,7 +2050,7 @@ public sealed class ReclaimTests
             () => Task.FromResult(Volatile.Read(ref busyGroupAttempts) == 1),
             "the existing consumer group to be detected");
 
-        EnqueueReceipt receipt = engine.Enqueue(vhost, queue, new ContentProperties(), [1], "", "");
+        var receipt = engine.Enqueue(vhost, queue, new ContentProperties(), [1], "", "");
 
         Assert.True(await receipt.Durable);
         Assert.DoesNotContain(sink.Entries, entry => entry.Event == BrokerLogEvent.RedisMirrorFailed);
@@ -2064,7 +2058,7 @@ public sealed class ReclaimTests
 
     private static async Task WaitUntilAsync(Func<Task<bool>> condition, string what)
     {
-        DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
         while (DateTimeOffset.UtcNow < deadline)
         {
             if (await condition())
@@ -2082,8 +2076,8 @@ public sealed class ReclaimTests
     public async Task Reclaim_xautoclaim_replays_missing_entry_and_skips_in_flight_duplicate()
     {
         const string vhost = "/";
-        string queue = "q-reclaim";
-        string streamKey = RedisKeys.QueueKey(vhost, queue);
+        var queue = "q-reclaim";
+        var streamKey = RedisKeys.QueueKey(vhost, queue);
         var record = new EnvelopeRecord(
             EnvelopeId: 77,
             Exchange: "fex",
@@ -2093,12 +2087,11 @@ public sealed class ReclaimTests
             ExpiresAt: null,
             DeliveryCount: 2,
             Redelivered: true);
-        RedisResult entry = StreamEntry("10-0", record);
-        RedisResult claimedReply = RedisResult.Create(new RedisResult[]
-        {
+        var entry = StreamEntry("10-0", record);
+        var claimedReply = RedisResult.Create([
             Text("0-0"),
-            RedisResult.Create(new RedisResult[] { entry }),
-        });
+            RedisResult.Create([entry])
+        ]);
 
         string? seenGroup = null;
         string? seenConsumer = null;
@@ -2134,9 +2127,9 @@ public sealed class ReclaimTests
         Assert.Equal($"redismq:{vhost}:{queue}", seenGroup);
         Assert.StartsWith("redismq-consumer-", seenConsumer);
         Assert.NotEqual("redismq-consumer-1", seenConsumer);
-        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet(vhost, queue, out InMemoryMessage? first, out _));
+        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet(vhost, queue, out var first, out _));
         Assert.NotNull(first);
-        Assert.Equal(77UL, first!.EnvelopeId);
+        Assert.Equal(77UL, first.EnvelopeId);
         Assert.Equal([9, 8], first.Body);
         Assert.True(first.Redelivered);
 
@@ -2144,7 +2137,7 @@ public sealed class ReclaimTests
         // the in-memory system of record: the next sweep must not duplicate it.
         await engine.ReclaimOnceForTestAsync(TestContext.Current.CancellationToken);
         Assert.Equal(GetClaimOutcome.Empty, engine.TryClaimForGet(vhost, queue, out _, out _));
-        EngineHealth health = engine.GetEngineHealth();
+        var health = engine.GetEngineHealth();
         Assert.Equal(0, health.ReclaimFailures);
         Assert.NotNull(health.LastReclaimUtc);
     }
@@ -2153,8 +2146,8 @@ public sealed class ReclaimTests
     public async Task Reclaim_xclaim_fallback_claims_idle_pending_entry()
     {
         const string vhost = "/";
-        string queue = "q-fallback";
-        string streamKey = RedisKeys.QueueKey(vhost, queue);
+        var queue = "q-fallback";
+        var streamKey = RedisKeys.QueueKey(vhost, queue);
         var record = new EnvelopeRecord(
             EnvelopeId: 88,
             Exchange: "fex",
@@ -2164,15 +2157,13 @@ public sealed class ReclaimTests
             ExpiresAt: null,
             DeliveryCount: 0,
             Redelivered: false);
-        RedisResult pendingEntry = RedisResult.Create(new RedisResult[]
-        {
-            Text("123-0"), Text("dead-consumer"), Text("60000"), Text("1"),
-        });
-        RedisResult pendingReply = RedisResult.Create(new RedisResult[] { pendingEntry });
-        RedisResult claimedReply = RedisResult.Create(new RedisResult[]
-        {
-            StreamEntry("123-0", record),
-        });
+        var pendingEntry = RedisResult.Create([
+            Text("123-0"), Text("dead-consumer"), Text("60000"), Text("1")
+        ]);
+        var pendingReply = RedisResult.Create([pendingEntry]);
+        var claimedReply = RedisResult.Create([
+            StreamEntry("123-0", record)
+        ]);
 
         List<string> xclaimArgs = [];
         var db = ScriptedRedis.Create((command, args) =>
@@ -2187,7 +2178,7 @@ public sealed class ReclaimTests
                 case "XGROUP": return Text("OK");
                 case "XPENDING": return pendingReply;
                 case "XCLAIM":
-                    xclaimArgs = args.Select(arg => arg?.ToString() ?? string.Empty).ToList();
+                    xclaimArgs = [.. args.Select(arg => arg?.ToString() ?? string.Empty)];
                     return claimedReply;
                 default: return null;
             }
@@ -2208,17 +2199,48 @@ public sealed class ReclaimTests
         Assert.StartsWith("redismq-consumer-", xclaimArgs[2]);
         Assert.Equal("10000", xclaimArgs[3]);
         Assert.Equal("123-0", xclaimArgs[4]);
-        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet(vhost, queue, out InMemoryMessage? message, out _));
+        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet(vhost, queue, out var message, out _));
         Assert.Equal(88UL, message!.EnvelopeId);
         Assert.Equal([5, 6], message.Body);
+    }
+
+    [Fact]
+    public async Task Xclaim_write_command_sends_stream_ids_and_ignores_empty_ids()
+    {
+        const string vhost = "/xclaim-write";
+        const string queue = "q";
+        List<string> xclaimArgs = [];
+        var db = ScriptedRedis.Create((command, args) =>
+        {
+            if (command.Equals("XCLAIM", StringComparison.OrdinalIgnoreCase))
+            {
+                xclaimArgs = [.. args.Select(arg => arg?.ToString() ?? string.Empty)];
+                return RedisResult.Create(Array.Empty<RedisResult>());
+            }
+
+            return ProbeHandler(command, args);
+        });
+        await using var engine = new RedisStreamRouteEngine(
+            db, [vhost], replayOnStart: false, enforceEvictionGate: false);
+
+        await engine.ProcessWriteForTestAsync(WriteCommand.XClaim(vhost, queue));
+        Assert.Empty(xclaimArgs);
+
+        await engine.ProcessWriteForTestAsync(WriteCommand.XClaim(vhost, queue, "123-0", "124-0"));
+
+        Assert.Equal(RedisKeys.QueueKey(vhost, queue), xclaimArgs[0]);
+        Assert.Equal($"redismq:{vhost}:{queue}", xclaimArgs[1]);
+        Assert.StartsWith("redismq-consumer-", xclaimArgs[2]);
+        Assert.Equal("0", xclaimArgs[3]);
+        Assert.Equal(["123-0", "124-0"], xclaimArgs.Skip(4));
     }
 
     [Fact]
     public async Task Reclaim_failure_is_contained_recorded_in_health_and_recovers()
     {
         const string vhost = "/";
-        string queue = "q-fail";
-        bool fail = true;
+        var queue = "q-fail";
+        var fail = true;
         var sink = new RedisRecordingLogSink();
         using var diagnostics = new BrokerDiagnostics("reclaim-failure", sink);
         using var meter = new RedisMeterCollector();
@@ -2247,7 +2269,7 @@ public sealed class ReclaimTests
         engine.DeclareQueue(new QueueInfo(vhost, queue));
 
         await engine.ReclaimOnceForTestAsync(TestContext.Current.CancellationToken);
-        EngineHealth failed = engine.GetEngineHealth();
+        var failed = engine.GetEngineHealth();
         Assert.Equal(1, failed.ReclaimFailures);
         Assert.NotNull(failed.LastReclaimFailureUtc);
         Assert.NotNull(failed.LastReclaimUtc);
@@ -2261,7 +2283,7 @@ public sealed class ReclaimTests
 
         fail = false;
         await engine.ReclaimOnceForTestAsync(TestContext.Current.CancellationToken);
-        EngineHealth recovered = engine.GetEngineHealth();
+        var recovered = engine.GetEngineHealth();
         Assert.Equal(1, recovered.ReclaimFailures);
     }
 
@@ -2347,7 +2369,7 @@ public sealed class ReclaimTests
     public async Task Ack_xacks_the_queue_consumer_group_in_one_command()
     {
         const string vhost = "/";
-        string queue = "q-ack";
+        var queue = "q-ack";
         List<string[]> xackCalls = [];
         var db = ScriptedRedis.Create((command, args) =>
         {
@@ -2362,7 +2384,7 @@ public sealed class ReclaimTests
                 case "XACK":
                     lock (xackCalls)
                     {
-                        xackCalls.Add(args.Select(arg => arg?.ToString() ?? string.Empty).ToArray());
+                        xackCalls.Add([.. args.Select(arg => arg?.ToString() ?? string.Empty)]);
                     }
 
                     return Text("1");
@@ -2372,12 +2394,12 @@ public sealed class ReclaimTests
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, enforceEvictionGate: false);
         engine.DeclareQueue(new QueueInfo(vhost, queue));
-        EnqueueReceipt receipt = engine.Enqueue(
+        var receipt = engine.Enqueue(
             vhost, queue, new ContentProperties(), [1], "fex", "rk");
         Assert.True(await receipt.Durable);
         Assert.Equal(
             GetClaimOutcome.Claimed,
-            engine.TryClaimForGet(vhost, queue, out InMemoryMessage? claimed, out _));
+            engine.TryClaimForGet(vhost, queue, out var claimed, out _));
         engine.Acknowledge(vhost, queue, claimed!);
 
         await WaitUntilAsync(
@@ -2404,10 +2426,10 @@ public sealed class ReclaimTests
     public async Task Reclaim_nogroup_re_requests_consumer_group_without_counting_failure()
     {
         const string vhost = "/";
-        string queue = "q-nogroup";
-        string streamKey = RedisKeys.QueueKey(vhost, queue);
+        var queue = "q-nogroup";
+        var streamKey = RedisKeys.QueueKey(vhost, queue);
         List<string> createdGroups = [];
-        bool noGroup = true;
+        var noGroup = true;
         var db = ScriptedRedis.Create((command, args) =>
         {
             switch (command.ToUpperInvariant())
@@ -2430,11 +2452,10 @@ public sealed class ReclaimTests
                 case "XREADGROUP":
                     return RedisResult.Create(Array.Empty<RedisValue>());
                 case "XAUTOCLAIM":
-                    return RedisResult.Create(new RedisResult[]
-                    {
+                    return RedisResult.Create([
                         Text("0-0"),
-                        RedisResult.Create(Array.Empty<RedisResult>()),
-                    });
+                        RedisResult.Create(Array.Empty<RedisResult>())
+                    ]);
                 default: return null;
             }
         });
@@ -2446,7 +2467,7 @@ public sealed class ReclaimTests
             mirrorPolicy: new RedisMirrorPolicy { ReclaimInterval = TimeSpan.FromSeconds(10) });
         engine.DeclareQueue(new QueueInfo(vhost, queue));
 
-        string expectedGroup = $"CREATE {streamKey} redismq:{vhost}:{queue} $ MKSTREAM";
+        var expectedGroup = $"CREATE {streamKey} redismq:{vhost}:{queue} $ MKSTREAM";
         await WaitUntilAsync(
             () =>
             {
@@ -2472,7 +2493,7 @@ public sealed class ReclaimTests
                 }
             },
             "NOGROUP to re-request consumer-group creation");
-        EngineHealth health = engine.GetEngineHealth();
+        var health = engine.GetEngineHealth();
         Assert.Equal(0, health.ReclaimFailures);
         Assert.NotNull(health.LastReclaimUtc);
 
@@ -2488,12 +2509,12 @@ public sealed class ReclaimTests
         const string vhost = "/reap-delta-resync";
         string[] queues = ["expired-a", "expired-b"];
         List<string> deletedKeys = [];
-        IScriptedDatabase db = ScriptedRedis.Create(ProbeHandler);
+        var db = ScriptedRedis.Create(ProbeHandler);
         db.KeyDeleteHandler = key => deletedKeys.Add(key);
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, enforceEvictionGate: false);
 
-        foreach (string queue in queues)
+        foreach (var queue in queues)
         {
             engine.DeclareQueue(new QueueInfo(
                 vhost, queue, Expiration: TimeSpan.FromMilliseconds(10)));
@@ -2515,7 +2536,7 @@ public sealed class ReclaimTests
             return Task.CompletedTask;
         };
 
-        EngineDelta delta = engine.Reap(DateTimeOffset.UtcNow.AddSeconds(1));
+        var delta = engine.Reap(DateTimeOffset.UtcNow.AddSeconds(1));
 
         Assert.Equal(2, delta.DeletedQueues.Count);
         await WaitUntilAsync(
@@ -2541,7 +2562,7 @@ public sealed class ReclaimTests
         await engine.ProcessResyncForTestAsync(TestContext.Current.CancellationToken);
 
         Assert.False(engine.TopologyDirtyForTest);
-        foreach (string queue in queues)
+        foreach (var queue in queues)
         {
             Assert.Contains(RedisKeys.QueueKey(vhost, queue), deletedKeys);
         }
@@ -2552,13 +2573,13 @@ public sealed class ReclaimTests
     {
         const string vhost = "/reap-delta-redeclare-resync";
         string[] queues = ["redeclared", "still-deleted"];
-        string queueKey = RedisKeys.QueueKey(vhost, queues[0]);
+        var queueKey = RedisKeys.QueueKey(vhost, queues[0]);
         List<string> deletedKeys = [];
-        IScriptedDatabase db = ScriptedRedis.Create(ProbeHandler);
+        var db = ScriptedRedis.Create(ProbeHandler);
         db.KeyDeleteHandler = key => deletedKeys.Add(key);
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, enforceEvictionGate: false);
-        foreach (string queue in queues)
+        foreach (var queue in queues)
         {
             engine.DeclareQueue(new QueueInfo(
                 vhost, queue, Expiration: TimeSpan.FromMilliseconds(10)));
@@ -2580,7 +2601,7 @@ public sealed class ReclaimTests
             return Task.CompletedTask;
         };
 
-        EngineDelta delta = engine.Reap(DateTimeOffset.UtcNow.AddSeconds(1));
+        var delta = engine.Reap(DateTimeOffset.UtcNow.AddSeconds(1));
 
         Assert.Equal(2, delta.DeletedQueues.Count);
         await WaitUntilAsync(
@@ -2614,17 +2635,17 @@ public sealed class ReclaimTests
             vhost, expiredQueue, Expiration: TimeSpan.FromMilliseconds(10)));
         engine.DeclareQueue(new QueueInfo(vhost, keptQueue));
 
-        EnqueueReceipt expiredReceipt = engine.Enqueue(vhost, expiredQueue, new ContentProperties(), [1], "", "");
-        EnqueueReceipt keptReceipt = engine.Enqueue(vhost, keptQueue, new ContentProperties(), [2], "", "");
+        var expiredReceipt = engine.Enqueue(vhost, expiredQueue, new ContentProperties(), [1], "", "");
+        var keptReceipt = engine.Enqueue(vhost, keptQueue, new ContentProperties(), [2], "", "");
         Assert.True(await expiredReceipt.Durable);
         Assert.True(await keptReceipt.Durable);
 
-        System.Reflection.FieldInfo? streamIdsField = typeof(RedisStreamRouteEngine).GetField(
+        var streamIdsField = typeof(RedisStreamRouteEngine).GetField(
             "_streamIds",
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
         Assert.NotNull(streamIdsField);
-        System.Collections.IDictionary streamIds = Assert.IsAssignableFrom<System.Collections.IDictionary>(
-            streamIdsField!.GetValue(engine));
+        var streamIds = Assert.IsAssignableFrom<System.Collections.IDictionary>(
+            streamIdsField.GetValue(engine));
         object expiredKey = (vhost, expiredQueue, expiredReceipt.EnvelopeId);
         object keptKey = (vhost, keptQueue, keptReceipt.EnvelopeId);
         Assert.True(streamIds.Contains(expiredKey));
@@ -2646,7 +2667,7 @@ public sealed class ReclaimTests
             return Task.CompletedTask;
         };
 
-        EngineDelta delta = engine.Reap(DateTimeOffset.UtcNow.AddSeconds(1));
+        var delta = engine.Reap(DateTimeOffset.UtcNow.AddSeconds(1));
 
         Assert.Single(delta.DeletedQueues);
         await WaitUntilAsync(
@@ -2675,12 +2696,12 @@ public sealed class ReclaimTests
         await using var engine = new RedisStreamRouteEngine(
             ScriptedRedis.Create(ProbeHandler), [vhost], replayOnStart: false, enforceEvictionGate: false);
 
-        foreach (string queue in queues)
+        foreach (var queue in queues)
         {
             engine.DeclareQueue(new QueueInfo(vhost, queue));
         }
 
-        EnqueueReceipt[] receipts = queues
+        var receipts = queues
             .Select(queue => engine.Enqueue(
                 vhost, queue, new ContentProperties { Expiration = "1" }, [1], "", ""))
             .ToArray();
@@ -2702,7 +2723,7 @@ public sealed class ReclaimTests
             return Task.CompletedTask;
         };
 
-        EngineDelta delta = engine.Reap(DateTimeOffset.UtcNow.AddSeconds(1));
+        var delta = engine.Reap(DateTimeOffset.UtcNow.AddSeconds(1));
 
         Assert.Equal(2, delta.Removed.Count);
         await WaitUntilAsync(
@@ -2730,8 +2751,8 @@ public sealed class ReclaimTests
     public void Constructor_requires_a_non_empty_vhost_set()
     {
         Assert.Throws<ArgumentNullException>(() =>
-            new RedisStreamRouteEngine(null!, (IReadOnlyList<string>)null!, replayOnStart: false));
-        ArgumentException exception = Assert.Throws<ArgumentException>(() =>
+            new RedisStreamRouteEngine(null!, null!, replayOnStart: false));
+        var exception = Assert.Throws<ArgumentException>(() =>
             new RedisStreamRouteEngine(null!, [], replayOnStart: false));
 
         Assert.Equal("vhosts", exception.ParamName);
@@ -2754,7 +2775,7 @@ public sealed class ReclaimTests
             return ProbeHandler(command, args);
         });
 
-        RedisServerException exception = Assert.Throws<RedisServerException>(() =>
+        var exception = Assert.Throws<RedisServerException>(() =>
             new RedisStreamRouteEngine(
                 db, ["/"], replayOnStart: true, enforceEvictionGate: false, diagnostics: diag));
 
@@ -2763,7 +2784,7 @@ public sealed class ReclaimTests
             1,
             meter.For("redismq.redis.replay.failures")
                 .Count(record => record.Tags["broker.instance"] is "replay-fail"));
-        BrokerLogEntry failure = Assert.Single(
+        var failure = Assert.Single(
             sink.Entries,
             entry => entry.Event == BrokerLogEvent.RedisMirrorFailed);
         Assert.Equal(BrokerLogLevel.Error, failure.Level);
@@ -2778,11 +2799,11 @@ public sealed class ReclaimTests
         await using var engine = new RedisStreamRouteEngine(
             ScriptedRedis.Create(ProbeHandler), ["/"], replayOnStart: false, drainerCapacity: 1,
             enforceEvictionGate: false, diagnostics: diag);
-        SemaphoreSlim slots = engine.DrainerSlotsForTest!;
-        Assert.True(slots.Wait(0, TestContext.Current.CancellationToken));
+        var slots = engine.DrainerSlotsForTest!;
+        Assert.True(await slots.WaitAsync(0, TestContext.Current.CancellationToken));
         try
         {
-            EnqueueReceipt refused = engine.Enqueue("/", "q", new ContentProperties(), [1], "", "q");
+            var refused = engine.Enqueue("/", "q", new ContentProperties(), [1], "", "q");
 
             Assert.Equal(0UL, refused.EnvelopeId);
             Assert.False(await refused.Durable);
@@ -2792,7 +2813,7 @@ public sealed class ReclaimTests
             slots.Release();
         }
 
-        BrokerLogEntry warning = Assert.Single(
+        var warning = Assert.Single(
             sink.Entries,
             entry => entry.Event == BrokerLogEvent.DrainerSaturated);
         Assert.Equal(BrokerLogLevel.Warning, warning.Level);
@@ -2809,29 +2830,29 @@ public sealed class ReclaimTests
             ScriptedRedis.Create(ProbeHandler), [vhost], replayOnStart: false,
             enforceEvictionGate: false, diagnostics: diag);
         engine.DeclareQueue(new QueueInfo(vhost, "q"));
-        EnqueueReceipt receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "fex", "rk");
+        var receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "fex", "rk");
         Assert.True(await receipt.Durable);
         Assert.Equal(
             GetClaimOutcome.Claimed,
-            engine.TryClaimForGet(vhost, "q", out InMemoryMessage? claimed, out _));
+            engine.TryClaimForGet(vhost, "q", out var claimed, out _));
         Assert.True(engine.CompleteDrainerForTest());
 
-        EngineDelta delta = engine.Requeue(vhost, "q", claimed!);
+        var delta = engine.Requeue(vhost, "q", claimed!);
 
         Assert.Single(delta.Enqueued);
         Assert.Single(delta.Removed);
         Assert.Equal(
             GetClaimOutcome.Claimed,
-            engine.TryClaimForGet(vhost, "q", out InMemoryMessage? requeued, out _));
+            engine.TryClaimForGet(vhost, "q", out var requeued, out _));
         Assert.Equal(receipt.EnvelopeId, requeued!.EnvelopeId);
         Assert.True(requeued.Redelivered);
-        EngineHealth health = engine.GetEngineHealth();
+        var health = engine.GetEngineHealth();
         Assert.Equal(1, health.MirrorDropped);
         Assert.NotNull(health.LastMirrorDropUtc);
         Assert.Equal(0, health.MirrorFailures);
         Assert.Null(health.LastError);
         Assert.False(engine.TopologyDirtyForTest);
-        MeasurementRecord dropped = Assert.Single(
+        var dropped = Assert.Single(
             meter.For("redismq.redis.mirror.dropped"),
             record => record.Tags["broker.instance"] is "delta-drop");
         Assert.Equal("Delta", dropped.Tags["kind"]);
@@ -2852,7 +2873,7 @@ public sealed class ReclaimTests
             ScriptedRedis.Create(ProbeHandler), [vhost], replayOnStart: false,
             drainerCapacity: 2, enforceEvictionGate: false, diagnostics: diag, drainerBatchSize: 1);
         engine.DeclareQueue(new QueueInfo(vhost, "q", MaxLength: 1));
-        EnqueueReceipt first = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
+        var first = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
         Assert.True(await first.Durable);
 
         var blockerStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -2875,21 +2896,21 @@ public sealed class ReclaimTests
             // One queued command leaves one slot free: the enqueue write fits, the
             // follow-up removal does not.
             engine.DeclareExchange(new ExchangeInfo(vhost, "queued", "direct"));
-            EnqueueReceipt current = engine.Enqueue(vhost, "q", new ContentProperties(), [2], "", "q");
+            var current = engine.Enqueue(vhost, "q", new ContentProperties(), [2], "", "q");
             pending = current;
 
             Assert.Equal([first.EnvelopeId], current.DroppedEnvelopeIds);
-            EngineHealth health = engine.GetEngineHealth();
+            var health = engine.GetEngineHealth();
             Assert.Equal(1, health.MirrorDropped);
             Assert.Equal(0, health.MirrorFailures);
             Assert.Null(health.LastError);
             Assert.False(engine.TopologyDirtyForTest);
             Assert.Equal(
                 GetClaimOutcome.Claimed,
-                engine.TryClaimForGet(vhost, "q", out InMemoryMessage? survivor, out _));
+                engine.TryClaimForGet(vhost, "q", out var survivor, out _));
             Assert.Equal(current.EnvelopeId, survivor!.EnvelopeId);
             Assert.Equal([2], survivor.Body);
-            MeasurementRecord dropped = Assert.Single(
+            var dropped = Assert.Single(
                 meter.For("redismq.redis.mirror.dropped"),
                 record => record.Tags["broker.instance"] is "maxlen-drop");
             Assert.Equal("Remove", dropped.Tags["kind"]);
@@ -2937,7 +2958,7 @@ public sealed class ReclaimTests
             await writeStarted.Task.WaitAsync(
                 TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
-            ValueTask disposal = engine.DisposeAsync();
+            var disposal = engine.DisposeAsync();
             releaseWrite.TrySetResult(true);
             await disposal.AsTask().WaitAsync(
                 TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
@@ -2948,7 +2969,7 @@ public sealed class ReclaimTests
         }
 
         Assert.False(await receipt.Durable);
-        EngineHealth health = engine.GetEngineHealth();
+        var health = engine.GetEngineHealth();
         Assert.Equal(0, health.MirrorFailures);
         Assert.Equal(0, health.MirrorDropped);
         Assert.Null(health.LastError);
@@ -2970,7 +2991,7 @@ public sealed class ReclaimTests
                 RetryDelay = TimeSpan.FromSeconds(1),
                 ResyncTopologyOnReconnect = false,
             });
-        int attempts = 0;
+        var attempts = 0;
         var writeAttempted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         engine.WriteOverrideForTest = command =>
         {
@@ -2985,7 +3006,7 @@ public sealed class ReclaimTests
         };
 
         engine.DeclareQueue(new QueueInfo("/cancel-retry", "q"));
-        EnqueueReceipt receipt = engine.Enqueue("/cancel-retry", "q", new ContentProperties(), [1], "", "q");
+        var receipt = engine.Enqueue("/cancel-retry", "q", new ContentProperties(), [1], "", "q");
         await writeAttempted.Task.WaitAsync(
             TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         await WaitUntilAsync(
@@ -2999,7 +3020,7 @@ public sealed class ReclaimTests
 
         Assert.False(await receipt.Durable);
         Assert.Equal(1, Volatile.Read(ref attempts));
-        EngineHealth health = engine.GetEngineHealth();
+        var health = engine.GetEngineHealth();
         Assert.Equal(0, health.MirrorFailures);
         Assert.Null(health.LastError);
         Assert.DoesNotContain(sink.Entries, entry => entry.Event == BrokerLogEvent.RedisMirrorFailed);
@@ -3011,7 +3032,7 @@ public sealed class ReclaimTests
         const string vhost = "/xack-failure";
         using var diag = new BrokerDiagnostics("xack-failure");
         using var meter = new RedisMeterCollector();
-        int xackCalls = 0;
+        var xackCalls = 0;
         var db = ScriptedRedis.Create((command, args) =>
         {
             if (command.Equals("XACK", StringComparison.OrdinalIgnoreCase))
@@ -3025,11 +3046,11 @@ public sealed class ReclaimTests
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, enforceEvictionGate: false, diagnostics: diag);
         engine.DeclareQueue(new QueueInfo(vhost, "q"));
-        EnqueueReceipt receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
+        var receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
         Assert.True(await receipt.Durable);
         Assert.Equal(
             GetClaimOutcome.Claimed,
-            engine.TryClaimForGet(vhost, "q", out InMemoryMessage? claimed, out _));
+            engine.TryClaimForGet(vhost, "q", out var claimed, out _));
 
         engine.Acknowledge(vhost, "q", claimed!);
 
@@ -3040,7 +3061,7 @@ public sealed class ReclaimTests
                     && (string?)record.Tags["outcome"] == "success")),
             "the ack mirror write to succeed despite the XACK failure");
         Assert.Equal(1, Volatile.Read(ref xackCalls));
-        EngineHealth health = engine.GetEngineHealth();
+        var health = engine.GetEngineHealth();
         Assert.Equal(0, health.MirrorFailures);
         Assert.Equal("healthy", health.MirrorState);
         Assert.Null(health.LastError);
@@ -3067,12 +3088,12 @@ public sealed class ReclaimTests
             new string('x', 200),
             nameof(InvalidOperationException),
         ];
-        int nextFailure = -1;
+        var nextFailure = -1;
         engine.WriteOverrideForTest = _ => throw failures[Interlocked.Increment(ref nextFailure)];
 
-        for (int i = 0; i < failures.Length; i++)
+        for (var i = 0; i < failures.Length; i++)
         {
-            EnqueueReceipt failed = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
+            var failed = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
 
             Assert.False(await failed.Durable);
             Assert.Equal(expected[i], engine.GetEngineHealth().LastError);
@@ -3081,14 +3102,13 @@ public sealed class ReclaimTests
 
     private static RedisResult StreamEntry(string id, EnvelopeRecord record)
     {
-        RedisValue[] values = StreamCodec.EncodeEnqueue(record)
+        var values = StreamCodec.EncodeEnqueue(record)
             .SelectMany(pair => new RedisValue[] { pair.Field, pair.Value })
             .ToArray();
-        return RedisResult.Create(new RedisResult[]
-        {
+        return RedisResult.Create([
             Text(id),
-            RedisResult.Create(values),
-        });
+            RedisResult.Create(values)
+        ]);
     }
 
     private static RedisResult? ProbeHandler(string command, object[] args)
@@ -3118,7 +3138,7 @@ public sealed class ReclaimTests
 
     private static RedisResult? InfoReply(object[] args, string version = "7.4.12")
     {
-        string section = args.Length > 0 ? args[0]?.ToString() ?? string.Empty : string.Empty;
+        var section = args.Length > 0 ? args[0]?.ToString() ?? string.Empty : string.Empty;
         return section.ToLowerInvariant() switch
         {
             "server" => Text($"redis_version:{version}\r\nredis_mode:standalone\r\n"),
@@ -3132,7 +3152,7 @@ public sealed class ReclaimTests
     private static RedisResult? ConfigReply(object[] args)
     {
         if (args.Length < 2) return null;
-        string key = args[1]?.ToString() ?? string.Empty;
+        var key = args[1]?.ToString() ?? string.Empty;
         return key switch
         {
             "maxmemory-policy" => ConfigPair(key, "noeviction"),
@@ -3146,8 +3166,8 @@ public sealed class ReclaimTests
         RedisResult.Create((RedisValue)value);
 
     private static RedisResult ConfigPair(string key, string value) =>
-        RedisResult.Create(new RedisValue[] { key, value });
+        RedisResult.Create([key, value]);
 
     private static RedisResult CommandPresent() =>
-        RedisResult.Create(new RedisValue[] { "1" });
+        RedisResult.Create(["1"]);
 }

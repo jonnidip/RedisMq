@@ -25,9 +25,9 @@ internal static class Program
         }
         catch (BenchmarkUsageException ex)
         {
-            Console.Error.WriteLine(ex.Message);
-            Console.Error.WriteLine();
-            Console.Error.WriteLine(BenchmarkOptions.Usage);
+            await Console.Error.WriteLineAsync(ex.Message);
+            await Console.Error.WriteLineAsync();
+            await Console.Error.WriteLineAsync(BenchmarkOptions.Usage);
             return 2;
         }
 
@@ -40,7 +40,7 @@ internal static class Program
 
         try
         {
-            string redisVersion = await ReadRedisVersionAsync(options.Redis, stop.Token);
+            var redisVersion = await ReadRedisVersionAsync(options.Redis, stop.Token);
 
             List<ScenarioResult> results = [];
             switch (options.Scenario)
@@ -82,7 +82,7 @@ internal static class Program
                     break;
 
                 default:
-                    Console.Error.WriteLine($"Unknown scenario '{options.Scenario}'.");
+                    await Console.Error.WriteLineAsync($"Unknown scenario '{options.Scenario}'.");
                     return 2;
             }
 
@@ -106,12 +106,12 @@ internal static class Program
         }
         catch (OperationCanceledException)
         {
-            Console.Error.WriteLine("benchmark cancelled");
+            await Console.Error.WriteLineAsync("benchmark cancelled");
             return 1;
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"benchmark failed: {ex.Message}");
+            await Console.Error.WriteLineAsync($"benchmark failed: {ex.Message}");
             return 1;
         }
     }
@@ -121,7 +121,7 @@ internal static class Program
         Func<BenchmarkHost, CancellationToken, Task<ScenarioResult>> run,
         CancellationToken ct)
     {
-        await using BenchmarkHost host = await BenchmarkHost.StartAsync(options, ct);
+        await using var host = await BenchmarkHost.StartAsync(options, ct);
         try
         {
             return await run(host, ct);
@@ -169,15 +169,13 @@ internal static class Program
     {
         var configuration = ConfigurationOptions.Parse(endpoint);
         configuration.AbortOnConnectFail = true;
-        using IConnectionMultiplexer redis = await ConnectionMultiplexer.ConnectAsync(configuration);
-        RedisResult info = await redis.GetDatabase().ExecuteAsync("INFO", "server");
-        foreach (string line in info.ToString().Split('\n'))
+        await using var redis = await ConnectionMultiplexer.ConnectAsync(configuration);
+        var info = await redis.GetDatabase().ExecuteAsync("INFO", "server");
+        foreach (var line in info.ToString().Split('\n'))
         {
             const string prefix = "redis_version:";
             if (line.StartsWith(prefix, StringComparison.Ordinal))
-            {
                 return line[prefix.Length..].Trim();
-            }
         }
 
         return "unknown";

@@ -1,6 +1,3 @@
-using System;
-using System.Collections.Generic;
-using System.Linq;
 using RedisMQ.Broker.Codec;
 using RedisMQ.Broker.Memory;
 using Xunit;
@@ -22,18 +19,18 @@ public sealed class DeadLetterTests
         engine.Bind("/", "dlx", "target", "dead");
         engine.Enqueue(
             "/", "source", new ContentProperties(ContentType: "text/plain"), [1, 2], "origin-ex", "orig");
-        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "source", out InMemoryMessage? claimed, out _));
+        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "source", out var claimed, out _));
 
-        EngineDelta delta = engine.Reject("/", "source", claimed!);
+        var delta = engine.Reject("/", "source", claimed!);
 
-        InMemoryMessage copy = Assert.Single(engine.PeekQueue("target"));
+        var copy = Assert.Single(engine.PeekQueue("target"));
         Assert.Empty(engine.PeekQueue("source"));
         Assert.Equal("dlx", copy.Exchange);
         Assert.Equal("dead", copy.RoutingKey);
         Assert.Equal(new byte[] { 1, 2 }, copy.Body);
         Assert.Equal("text/plain", copy.Props.ContentType);
 
-        FieldTable death = Deaths(copy.Props)[0];
+        var death = Deaths(copy.Props)[0];
         Assert.Equal("source", Field(death, "queue"));
         Assert.Equal("rejected", Field(death, "reason"));
         Assert.Equal(1L, death["count"].Raw);
@@ -57,11 +54,11 @@ public sealed class DeadLetterTests
         engine.DeclareQueue(new QueueInfo("/", "source", DeadLetterExchange: "", DeadLetterRoutingKey: "target"));
         engine.DeclareQueue(new QueueInfo("/", "target"));
         engine.Enqueue("/", "source", new ContentProperties(), [7], "ex", "rk");
-        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "source", out InMemoryMessage? claimed, out _));
+        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "source", out var claimed, out _));
 
         engine.Reject("/", "source", claimed!);
 
-        InMemoryMessage copy = Assert.Single(engine.PeekQueue("target"));
+        var copy = Assert.Single(engine.PeekQueue("target"));
         Assert.Equal("rejected", Field(Deaths(copy.Props)[0], "reason"));
     }
 
@@ -73,13 +70,13 @@ public sealed class DeadLetterTests
             "/", "source", DeadLetterExchange: "", DeadLetterRoutingKey: "target", DeliveryLimit: 1));
         engine.DeclareQueue(new QueueInfo("/", "target"));
         engine.Enqueue("/", "source", new ContentProperties(), [1], "ex", "rk");
-        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "source", out InMemoryMessage? claimed, out _));
+        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "source", out var claimed, out _));
         Assert.Equal(1, claimed!.DeliveryCount);
 
-        EngineDelta delta = engine.Requeue("/", "source", claimed);
+        var delta = engine.Requeue("/", "source", claimed);
 
         Assert.Empty(engine.PeekQueue("source"));
-        InMemoryMessage copy = Assert.Single(engine.PeekQueue("target"));
+        var copy = Assert.Single(engine.PeekQueue("target"));
         Assert.Equal(0, copy.DeliveryCount);
         Assert.Equal("rejected", Field(Deaths(copy.Props)[0], "reason"));
         Assert.Single(delta.Enqueued);
@@ -95,12 +92,12 @@ public sealed class DeadLetterTests
         engine.Enqueue(
             "/", "source", new ContentProperties { Expiration = "1" }, [3], "ex", "rk");
 
-        DateTimeOffset reapedAt = DateTimeOffset.UtcNow.AddSeconds(1);
-        EngineDelta delta = engine.Reap(reapedAt);
+        var reapedAt = DateTimeOffset.UtcNow.AddSeconds(1);
+        var delta = engine.Reap(reapedAt);
 
         Assert.Empty(engine.PeekQueue("source"));
-        InMemoryMessage copy = Assert.Single(engine.PeekQueue("target"));
-        FieldTable death = Deaths(copy.Props)[0];
+        var copy = Assert.Single(engine.PeekQueue("target"));
+        var death = Deaths(copy.Props)[0];
         Assert.Equal("source", Field(death, "queue"));
         Assert.Equal("expired", Field(death, "reason"));
         Assert.Equal(reapedAt, death["time"].Raw);
@@ -114,9 +111,9 @@ public sealed class DeadLetterTests
         var engine = new InMemoryEngine(["/"]);
         engine.DeclareQueue(new QueueInfo("/", "source", DeadLetterExchange: "missing"));
         engine.Enqueue("/", "source", new ContentProperties(), [1], "ex", "rk");
-        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "source", out InMemoryMessage? claimed, out _));
+        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "source", out var claimed, out _));
 
-        EngineDelta delta = engine.Reject("/", "source", claimed!);
+        var delta = engine.Reject("/", "source", claimed!);
 
         Assert.Empty(engine.PeekQueue("source"));
         Assert.Empty(delta.Enqueued);
@@ -130,11 +127,11 @@ public sealed class DeadLetterTests
         engine.DeclareQueue(new QueueInfo("/", "source", DeadLetterExchange: "", DeadLetterRoutingKey: "target"));
         engine.DeclareQueue(new QueueInfo("/", "target"));
         engine.Enqueue("/", "source", new ContentProperties(), [9], "origin-ex", "rk");
-        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "source", out InMemoryMessage? claimed, out _));
+        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "source", out var claimed, out _));
 
         engine.Reject("/", "source", claimed!);
 
-        InMemoryMessage copy = Assert.Single(engine.PeekQueue("target"));
+        var copy = Assert.Single(engine.PeekQueue("target"));
         Assert.Equal(string.Empty, copy.Exchange); // the default exchange, not null
         Assert.Equal("target", copy.RoutingKey);
         Assert.Equal("origin-ex", Field(Deaths(copy.Props)[0], "exchange"));
@@ -146,19 +143,19 @@ public sealed class DeadLetterTests
         // The loop guard (pinned below) prevents the same (queue, reason) from
         // dead-lettering twice, so the increment half is exercised directly on the
         // header builder, exactly as RabbitMQ's own table update behaves.
-        DateTimeOffset first = DateTimeOffset.UtcNow.AddSeconds(-5);
+        var first = DateTimeOffset.UtcNow.AddSeconds(-5);
         var properties = new ContentProperties(
             Headers: new FieldTable([
                 new("x-death", FieldValue.List(FieldValue.From(Death("a", "rejected", 1, first, "ex-a")))),
             ]));
 
-        ContentProperties incremented = InMemoryEngine.WithDeath(properties, "a", "ex-a", "rejected", DateTimeOffset.UtcNow);
-        FieldTable match = Assert.Single(Deaths(incremented));
+        var incremented = InMemoryEngine.WithDeath(properties, "a", "ex-a", "rejected", DateTimeOffset.UtcNow);
+        var match = Assert.Single(Deaths(incremented));
         Assert.Equal(2L, match["count"].Raw);
         Assert.True((DateTimeOffset)match["time"].Raw! > first);
 
-        ContentProperties prepended = InMemoryEngine.WithDeath(properties, "b", "ex-b", "expired", DateTimeOffset.UtcNow);
-        FieldTable[] entries = Deaths(prepended);
+        var prepended = InMemoryEngine.WithDeath(properties, "b", "ex-b", "expired", DateTimeOffset.UtcNow);
+        var entries = Deaths(prepended);
         Assert.Equal(2, entries.Length);
         Assert.Equal("b", Field(entries[0], "queue"));
         Assert.Equal("expired", Field(entries[0], "reason"));
@@ -170,10 +167,10 @@ public sealed class DeadLetterTests
     [Fact]
     public void X_first_death_fields_are_set_once()
     {
-        DateTimeOffset first = DateTimeOffset.UtcNow.AddSeconds(-5);
-        ContentProperties once = InMemoryEngine.WithDeath(
+        var first = DateTimeOffset.UtcNow.AddSeconds(-5);
+        var once = InMemoryEngine.WithDeath(
             new ContentProperties(), "a", "ex-a", "rejected", first);
-        ContentProperties twice = InMemoryEngine.WithDeath(once, "b", "ex-b", "expired", DateTimeOffset.UtcNow);
+        var twice = InMemoryEngine.WithDeath(once, "b", "ex-b", "expired", DateTimeOffset.UtcNow);
 
         Assert.Equal("a", twice.Headers!["x-first-death-queue"].Raw);
         Assert.Equal("rejected", twice.Headers!["x-first-death-reason"].Raw);
@@ -188,13 +185,13 @@ public sealed class DeadLetterTests
         engine.DeclareQueue(new QueueInfo("/", "target"));
         engine.Enqueue(
             "/", "source", new ContentProperties { Expiration = "60000" }, [1], "ex", "rk");
-        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "source", out InMemoryMessage? claimed, out _));
+        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "source", out var claimed, out _));
         Assert.Equal(1, claimed!.DeliveryCount);
         Assert.NotNull(claimed.Expiration);
 
         engine.Reject("/", "source", claimed);
 
-        InMemoryMessage copy = Assert.Single(engine.PeekQueue("target"));
+        var copy = Assert.Single(engine.PeekQueue("target"));
         Assert.Equal(0, copy.DeliveryCount);
         Assert.Null(copy.Expiration);
         Assert.Null(copy.Props.Expiration);
@@ -211,9 +208,9 @@ public sealed class DeadLetterTests
                 FieldValue.From(Death("source", "rejected", 1, DateTimeOffset.UtcNow.AddSeconds(-1), "ex")))),
         ]);
         engine.Enqueue("/", "source", new ContentProperties(Headers: headers), [1], "ex", "rk");
-        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "source", out InMemoryMessage? claimed, out _));
+        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "source", out var claimed, out _));
 
-        EngineDelta delta = engine.Reject("/", "source", claimed!);
+        var delta = engine.Reject("/", "source", claimed!);
 
         Assert.Empty(engine.PeekQueue("target"));
         Assert.Empty(delta.Enqueued);

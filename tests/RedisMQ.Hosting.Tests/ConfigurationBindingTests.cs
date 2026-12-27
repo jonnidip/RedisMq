@@ -1,9 +1,6 @@
-using System;
-using System.Collections.Generic;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using RedisMQ.Broker.Server;
-using RedisMQ.Hosting;
 using RedisMQ.Redis;
 using Xunit;
 
@@ -50,9 +47,9 @@ public sealed class ConfigurationBindingTests
     {
         var services = new ServiceCollection();
         services.AddRedisMQBroker(Build());
-        using ServiceProvider provider = services.BuildServiceProvider();
+        using var provider = services.BuildServiceProvider();
 
-        RedisMqOptions options = provider.GetRequiredService<RedisMqOptions>();
+        var options = provider.GetRequiredService<RedisMqOptions>();
         Assert.Equal("bind-1", options.InstanceId);
         Assert.Equal("9.9.9", options.ServiceVersion);
         Assert.Equal(5673, options.Broker.Port);
@@ -60,10 +57,10 @@ public sealed class ConfigurationBindingTests
         Assert.Equal(65536u, options.Broker.FrameMax);
         Assert.Equal(TimeSpan.FromSeconds(7), options.Broker.ConfirmTimeout);
         Assert.Equal(TimeSpan.FromSeconds(9), options.Broker.ReaperInterval);
-        BrokerUser user = Assert.Single(options.Broker.Users);
+        var user = Assert.Single(options.Broker.Users);
         Assert.Equal("guest", user.Name);
         Assert.Equal("secret", user.Password);
-        BrokerPermission permission = Assert.Single(user.Permissions!);
+        var permission = Assert.Single(user.Permissions!);
         Assert.Equal("/", permission.Vhost);
         Assert.Equal(".*", permission.Read);
         Assert.True(options.Broker.Tls!.Enabled);
@@ -77,9 +74,9 @@ public sealed class ConfigurationBindingTests
     {
         var services = new ServiceCollection();
         services.AddRedisMQBroker(Build());
-        using ServiceProvider provider = services.BuildServiceProvider();
+        using var provider = services.BuildServiceProvider();
 
-        RedisEngineOptions redis = provider.GetRequiredService<RedisMqOptions>().Redis;
+        var redis = provider.GetRequiredService<RedisMqOptions>().Redis;
         Assert.Equal("localhost:6379", redis.ConnectionString);
         Assert.False(redis.ReplayOnStart);
         Assert.Equal(64, redis.DrainerCapacity);
@@ -99,9 +96,9 @@ public sealed class ConfigurationBindingTests
     {
         var services = new ServiceCollection();
         services.AddRedisMQBroker(new ConfigurationBuilder().Build());
-        using ServiceProvider provider = services.BuildServiceProvider();
+        using var provider = services.BuildServiceProvider();
 
-        RedisEngineOptions redis = provider.GetRequiredService<RedisMqOptions>().Redis;
+        var redis = provider.GetRequiredService<RedisMqOptions>().Redis;
         Assert.Null(redis.Profile);
         Assert.Equal(RedisDurabilityPolicy.Refuse, redis.DurabilityPolicy);
         Assert.True(redis.EnforceEvictionGate);

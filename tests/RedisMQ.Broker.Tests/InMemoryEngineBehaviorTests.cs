@@ -1,5 +1,3 @@
-using System;
-using System.Linq;
 using RedisMQ.Broker.Codec;
 using RedisMQ.Broker.Diagnostics;
 using RedisMQ.Broker.Memory;
@@ -36,7 +34,7 @@ public sealed class InMemoryEngineBehaviorTests
 
         engine.AddVhost("queued");
         engine.DeclareQueue(new QueueInfo("queued", "q"));
-        InvalidOperationException queued = Assert.Throws<InvalidOperationException>(
+        var queued = Assert.Throws<InvalidOperationException>(
             () => engine.RemoveVhost("queued"));
         Assert.Contains("contains queues", queued.Message, StringComparison.Ordinal);
 
@@ -47,7 +45,7 @@ public sealed class InMemoryEngineBehaviorTests
 
         engine.AddVhost("bound");
         engine.Bind("bound", "", "ghost", "rk");
-        InvalidOperationException bound = Assert.Throws<InvalidOperationException>(
+        var bound = Assert.Throws<InvalidOperationException>(
             () => engine.RemoveVhost("bound"));
         Assert.Contains("contains bindings", bound.Message, StringComparison.Ordinal);
 
@@ -57,7 +55,7 @@ public sealed class InMemoryEngineBehaviorTests
 
         engine.AddVhost("exchanged");
         engine.DeclareExchange(new ExchangeInfo("exchanged", "user-ex", "direct"));
-        InvalidOperationException exchanged = Assert.Throws<InvalidOperationException>(
+        var exchanged = Assert.Throws<InvalidOperationException>(
             () => engine.RemoveVhost("exchanged"));
         Assert.Contains("contains exchanges", exchanged.Message, StringComparison.Ordinal);
     }
@@ -92,7 +90,7 @@ public sealed class InMemoryEngineBehaviorTests
                 new("size", FieldValue.From("large")),
             ]));
 
-        ExchangeInfo exchange = engine.GetExchange("/", "h")!;
+        var exchange = engine.GetExchange("/", "h")!;
         var redOnly = new ContentProperties
         {
             Headers = new FieldTable([new("color", FieldValue.From("red"))]),
@@ -113,7 +111,7 @@ public sealed class InMemoryEngineBehaviorTests
         engine.DeclareExchange(new ExchangeInfo("/", "t", "topic"));
         engine.DeclareQueue(new QueueInfo("/", "q"));
         engine.Bind("/", "t", "q", "a.#");
-        ExchangeInfo exchange = engine.GetExchange("/", "t")!;
+        var exchange = engine.GetExchange("/", "t")!;
 
         Assert.Equal(["q"], engine.RouteTo(exchange, new ContentProperties(), "a"));
 
@@ -155,7 +153,7 @@ public sealed class InMemoryEngineBehaviorTests
         Assert.Equal(GetClaimOutcome.ExclusiveHeld, engine.TryClaimForGet("/", "q", out _, out _));
 
         engine.UnregisterConsumer("/", "q", "exclusive");
-        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "q", out InMemoryMessage? claimed, out _));
+        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "q", out var claimed, out _));
         Assert.NotNull(claimed);
     }
 
@@ -182,13 +180,13 @@ public sealed class InMemoryEngineBehaviorTests
         engine.DeclareExchange(new ExchangeInfo("/", "dlx", "direct"));
         engine.DeclareQueue(new QueueInfo("/", "source", DeadLetterExchange: "dlx"));
         engine.Enqueue("/", "source", new ContentProperties(), [1], "ex", "rk");
-        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "source", out InMemoryMessage? claimed, out _));
+        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "source", out var claimed, out _));
 
-        EngineDelta delta = engine.Reject("/", "source", claimed!);
+        var delta = engine.Reject("/", "source", claimed!);
 
         Assert.Empty(delta.Enqueued);
         Assert.Single(delta.Removed);
-        MeasurementRecord dropped = Assert.Single(
+        var dropped = Assert.Single(
             meter.For("redismq.deadletters.dropped"),
             r => r.Tags["broker.instance"] is "dl-unroutable");
         Assert.Equal("unroutable", dropped.Tags["reason"]);
@@ -205,14 +203,14 @@ public sealed class InMemoryEngineBehaviorTests
         engine.DeclareQueue(new QueueInfo("/", "target", MaxLength: 1));
         engine.Enqueue("/", "target", new ContentProperties(), [99], "", "target");
         engine.Enqueue("/", "source", new ContentProperties(), [1], "ex", "rk");
-        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "source", out InMemoryMessage? claimed, out _));
+        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "source", out var claimed, out _));
 
-        EngineDelta delta = engine.Reject("/", "source", claimed!);
+        var delta = engine.Reject("/", "source", claimed!);
 
-        InMemoryMessage remaining = Assert.Single(engine.PeekQueue("target"));
+        var remaining = Assert.Single(engine.PeekQueue("target"));
         Assert.Equal(new byte[] { 1 }, remaining.Body);
         Assert.Contains(delta.Removed, removed => removed.Queue == "target");
-        MeasurementRecord dropped = Assert.Single(
+        var dropped = Assert.Single(
             meter.For("redismq.messages.dropped"),
             r => r.Tags["broker.instance"] is "dl-max");
         Assert.Equal("target", dropped.Tags["queue"]);
@@ -233,7 +231,7 @@ public sealed class InMemoryEngineBehaviorTests
             "",
             "q");
 
-        InMemoryMessage message = Assert.Single(engine.PeekQueue("q"));
+        var message = Assert.Single(engine.PeekQueue("q"));
         Assert.Null(message.Expiration);
     }
 
@@ -245,7 +243,7 @@ public sealed class InMemoryEngineBehaviorTests
 
         public bool TryAdmitForDelivery(InMemoryMessage message) => false;
 
-        public System.Threading.Tasks.Task DrainDeliveryWritesAsync() =>
-            System.Threading.Tasks.Task.CompletedTask;
+        public Task DrainDeliveryWritesAsync() =>
+            Task.CompletedTask;
     }
 }

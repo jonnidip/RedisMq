@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Globalization;
-using System.Linq;
 using System.Threading.Channels;
 using RedisMQ.Broker.Codec;
 using RedisMQ.Broker.Diagnostics;
@@ -90,7 +89,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
             {
                 _capabilities = RedisCapabilityProbe.Probe(redis, capabilityOptions?.Profile);
                 LogDetectedProfile(_capabilities);
-                RedisDurabilityPolicy durabilityPolicy = !enforceEvictionGate
+                var durabilityPolicy = !enforceEvictionGate
                     ? RedisDurabilityPolicy.Off
                     : capabilityOptions?.DurabilityPolicy ?? RedisDurabilityPolicy.Refuse;
                 RedisDurabilityGate.Enforce(_capabilities, durabilityPolicy, _diagnostics);
@@ -192,6 +191,9 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
     /// dropped as if the channel were closed. True when a channel exists.</summary>
     internal bool CompleteDrainerForTest() => _channel?.Writer.TryComplete() ?? false;
 
+    /// <summary>Test seam: executes one Redis write command synchronously.</summary>
+    internal Task ProcessWriteForTestAsync(WriteCommand command) => WriteCommandToRedisAsync(command);
+
     /// <summary>The diagnostics instance this engine emits to (never disposed here).</summary>
     public BrokerDiagnostics Diagnostics => _diagnostics;
 
@@ -215,9 +217,9 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
             lastRecovery = _lastRecoveryUtc;
         }
 
-        bool probeSucceeded = _capabilities is not null
-            && string.IsNullOrWhiteSpace(_capabilities.ProbeError);
-        string? profile = probeSucceeded
+        var probeSucceeded = _capabilities is not null
+                             && string.IsNullOrWhiteSpace(_capabilities.ProbeError);
+        var profile = probeSucceeded
             ? _capabilities!.Profile.ToString().ToLowerInvariant()
             : null;
         return new EngineHealth(
@@ -251,7 +253,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
             return;
         }
 
-        string profile = capabilities.Profile.ToString().ToLowerInvariant();
+        var profile = capabilities.Profile.ToString().ToLowerInvariant();
         _diagnostics.WriteLog(
             BrokerLogLevel.Information,
             BrokerLogEvent.RedisProfileDetected,
@@ -417,7 +419,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
         }
 
         var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        WriteCommand command = WriteCommand.Enqueue(
+        var command = WriteCommand.Enqueue(
             vhost, queue, memoryReceipt.EnvelopeId, exchange, routingKey, body, properties,
             ExpirationOf(properties))
             with { Completion = completion, ReservedDrainerSlot = true };
@@ -434,7 +436,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
         {
             // x-max-length evictions are mirrored best-effort: a missed removal can
             // resurrect a dropped message on replay, but never lose a live one.
-            WriteCommand remove = WriteCommand.Remove(
+            var remove = WriteCommand.Remove(
                 vhost, queue, [.. memoryReceipt.DroppedEnvelopeIds]);
             if (!_channel.Writer.TryWrite(remove))
             {
@@ -459,7 +461,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
 
     public void UnregisterConsumer(string vhost, string queue, string consumerTag)
     {
-        bool existed = _memory.GetQueue(vhost, queue) is not null;
+        var existed = _memory.GetQueue(vhost, queue) is not null;
         _memory.UnregisterConsumer(vhost, queue, consumerTag);
 
         // InMemoryEngine removes an auto-delete queue when its last consumer leaves;
@@ -485,28 +487,28 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
 
     public EngineDelta Requeue(string vhost, string queue, InMemoryMessage message)
     {
-        EngineDelta delta = _memory.Requeue(vhost, queue, message);
+        var delta = _memory.Requeue(vhost, queue, message);
         MirrorDelta(delta);
         return delta;
     }
 
     public EngineDelta Acknowledge(string vhost, string queue, InMemoryMessage message)
     {
-        EngineDelta delta = _memory.Acknowledge(vhost, queue, message);
+        var delta = _memory.Acknowledge(vhost, queue, message);
         MirrorDelta(delta);
         return delta;
     }
 
     public EngineDelta Reject(string vhost, string queue, InMemoryMessage message)
     {
-        EngineDelta delta = _memory.Reject(vhost, queue, message);
+        var delta = _memory.Reject(vhost, queue, message);
         MirrorDelta(delta);
         return delta;
     }
 
     public EngineDelta Reap(DateTimeOffset now)
     {
-        EngineDelta delta = _memory.Reap(now);
+        var delta = _memory.Reap(now);
         MirrorDelta(delta);
         return delta;
     }
@@ -527,23 +529,23 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
 
         List<WriteCommand> batch = [];
 
-        foreach (QueuedMessage queued in delta.Enqueued)
+        foreach (var queued in delta.Enqueued)
         {
-            InMemoryMessage message = queued.Message;
+            var message = queued.Message;
             batch.Add(WriteCommand.Enqueue(
                 queued.Vhost, queued.Queue, message.EnvelopeId, message.Exchange, message.RoutingKey,
                 message.Body, message.Props, message.Expiration, message.DeliveryCount, message.Redelivered));
         }
 
-        foreach (IGrouping<(string Vhost, string Queue), QueuedMessageRef> group in
+        foreach (var group in
                  delta.Removed.GroupBy(removed => (removed.Vhost, removed.Queue)))
         {
             List<RedisValue> streamIds = [];
             lock (_streamIdsLock)
             {
-                foreach (QueuedMessageRef removed in group)
+                foreach (var removed in group)
                 {
-                    if (_streamIds.TryGetValue((group.Key.Vhost, group.Key.Queue, removed.EnvelopeId), out RedisValue streamId))
+                    if (_streamIds.TryGetValue((group.Key.Vhost, group.Key.Queue, removed.EnvelopeId), out var streamId))
                     {
                         streamIds.Add(streamId);
                     }
@@ -557,7 +559,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
             }
         }
 
-        foreach ((string vhost, string name) in delta.DeletedQueues)
+        foreach (var (vhost, name) in delta.DeletedQueues)
         {
             batch.Add(WriteCommand.DeleteQueue(vhost, name));
         }
@@ -567,7 +569,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
             return;
         }
 
-        WriteCommand outgoing = batch.Count == 1 ? batch[0] : WriteCommand.Delta([.. batch]);
+        var outgoing = batch.Count == 1 ? batch[0] : WriteCommand.Delta([.. batch]);
         if (!_channel.Writer.TryWrite(outgoing))
         {
             CountMirrorDropped(outgoing);
@@ -579,7 +581,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
     private static DateTimeOffset? ExpirationOf(ContentProperties properties)
     {
         if (string.IsNullOrEmpty(properties.Expiration)
-            || !long.TryParse(properties.Expiration, out long milliseconds)
+            || !long.TryParse(properties.Expiration, out var milliseconds)
             || milliseconds < 0)
         {
             return null;
@@ -606,7 +608,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
         List<(string Vhost, string Queue)> queuesToDelete = [];
         lock (_exclusiveQueues)
         {
-            foreach (KeyValuePair<(string Vhost, string Queue), string> entry in _exclusiveQueues)
+            foreach (var entry in _exclusiveQueues)
             {
                 if (!string.Equals(entry.Value, connectionId, StringComparison.Ordinal))
                 {
@@ -616,13 +618,13 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
                 queuesToDelete.Add(entry.Key);
             }
 
-            foreach ((string Vhost, string Queue) key in queuesToDelete)
+            foreach (var key in queuesToDelete)
             {
                 _exclusiveQueues.Remove(key);
             }
         }
 
-        foreach ((string vhost, string queue) in queuesToDelete)
+        foreach (var (vhost, queue) in queuesToDelete)
         {
             if (_memory.GetQueue(vhost, queue) is null)
             {
@@ -681,12 +683,12 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
     private async Task DrainAsync(CancellationToken ct)
     {
         List<WriteCommand> batch = new(_drainerBatchSize);
-        await foreach (WriteCommand first in _channel!.Reader.ReadAllAsync(ct))
+        await foreach (var first in _channel!.Reader.ReadAllAsync(ct))
         {
             batch.Clear();
             batch.Add(first);
             while (batch.Count < _drainerBatchSize
-                   && _channel.Reader.TryRead(out WriteCommand? next)
+                   && _channel.Reader.TryRead(out var next)
                    && next is not null)
             {
                 batch.Add(next);
@@ -697,7 +699,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
                 batch.Count,
                 new TagList());
 
-            int index = 0;
+            var index = 0;
             while (index < batch.Count)
             {
                 // Shutdown stops starting new mirror writes. Commands already issued
@@ -730,11 +732,11 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
                 List<(WriteCommand Command, Task Write, long Started)> pending = [];
                 while (index < batch.Count && !IsBarrier(batch[index]))
                 {
-                    WriteCommand command = batch[index++];
+                    var command = batch[index++];
                     pending.Add((command, WriteCommandToRedisAsync(command), Stopwatch.GetTimestamp()));
                 }
 
-                foreach ((WriteCommand command, Task write, long started) in pending)
+                foreach (var (command, write, started) in pending)
                 {
                     await CompleteAsync(command, write, started, ct);
                 }
@@ -761,7 +763,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
 
     private async Task ProcessSingleAsync(WriteCommand command, CancellationToken ct)
     {
-        long started = Stopwatch.GetTimestamp();
+        var started = Stopwatch.GetTimestamp();
         await CompleteAsync(command, WriteCommandToRedisAsync(command), started, ct);
     }
 
@@ -770,7 +772,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
 
     private TimeSpan RetryDelay(int attempt)
     {
-        double milliseconds = _mirrorPolicy.RetryDelay.TotalMilliseconds * Math.Pow(2, attempt - 1);
+        var milliseconds = _mirrorPolicy.RetryDelay.TotalMilliseconds * Math.Pow(2, attempt - 1);
         return TimeSpan.FromMilliseconds(Math.Min(milliseconds, 1000));
     }
 
@@ -779,7 +781,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
     /// stopping; any other final failure is thrown to the caller.</summary>
     private async Task<bool> ExecuteWithRetriesAsync(WriteCommand command, Task write, CancellationToken ct)
     {
-        int attempt = 0;
+        var attempt = 0;
         while (true)
         {
             try
@@ -816,10 +818,10 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
 
     private async Task CompleteAsync(WriteCommand command, Task write, long started, CancellationToken ct)
     {
-        bool succeeded = false;
+        var succeeded = false;
         try
         {
-            bool completed = false;
+            var completed = false;
             Exception? failure = null;
             try
             {
@@ -854,7 +856,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
                 // truth (basic.nack) rather than a lie.
                 Interlocked.Increment(ref _mirrorFailures);
                 MarkTopologyDirty(command);
-                string error = SanitizeMirrorError(failure);
+                var error = SanitizeMirrorError(failure);
                 lock (_healthLock)
                 {
                     _lastMirrorFailureUtc = DateTimeOffset.UtcNow;
@@ -904,8 +906,8 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
     /// Health reports this, never a stack trace or a connection string.</summary>
     private static string SanitizeMirrorError(Exception ex)
     {
-        string message = ex.Message.Length > 0 ? ex.Message : ex.GetType().Name;
-        int newline = message.IndexOfAny(['\r', '\n']);
+        var message = ex.Message.Length > 0 ? ex.Message : ex.GetType().Name;
+        var newline = message.IndexOfAny(['\r', '\n']);
         if (newline >= 0)
         {
             message = message[..newline];
@@ -930,8 +932,8 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
         switch (command.Kind)
         {
             case WriteCommandKind.DeclareQueue:
-                string declaredVhost = command.Vhost ?? string.Empty;
-                string declaredQueue = command.Name ?? string.Empty;
+                var declaredVhost = command.Vhost ?? string.Empty;
+                var declaredQueue = command.Name ?? string.Empty;
                 await _redis.StreamAddAsync(RedisKeys.TopologyKey(declaredVhost), ToEntries(fields));
                 // Create the queue's consumer group in the same drainer step so a
                 // healthy queue declaration does not enqueue a second barrier command
@@ -946,8 +948,8 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
                 break;
 
             case WriteCommandKind.Enqueue:
-                string queueKey = RedisKeys.QueueKey(command.Vhost ?? string.Empty, command.Queue ?? string.Empty);
-                RedisValue streamId = await _redis.StreamAddAsync(queueKey, ToEntries(fields));
+                var queueKey = RedisKeys.QueueKey(command.Vhost ?? string.Empty, command.Queue ?? string.Empty);
+                var streamId = await _redis.StreamAddAsync(queueKey, ToEntries(fields));
                 lock (_streamIdsLock)
                 {
                     _streamIds[(command.Vhost ?? string.Empty, command.Queue ?? string.Empty, command.EnvelopeId)] = streamId;
@@ -983,7 +985,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
                 break;
 
             case WriteCommandKind.Delta:
-                foreach (WriteCommand child in command.Batch ?? [])
+                foreach (var child in command.Batch ?? [])
                 {
                     await WriteCommandToRedisAsync(child);
                 }
@@ -1009,14 +1011,14 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
             return;
         }
 
-        string vhost = command.Vhost ?? string.Empty;
-        string queue = command.Queue ?? string.Empty;
+        var vhost = command.Vhost ?? string.Empty;
+        var queue = command.Queue ?? string.Empty;
         List<RedisValue> streamIds = [];
         lock (_streamIdsLock)
         {
-            foreach (ulong envelopeId in envelopeIds)
+            foreach (var envelopeId in envelopeIds)
             {
-                if (_streamIds.Remove((vhost, queue, envelopeId), out RedisValue streamId))
+                if (_streamIds.Remove((vhost, queue, envelopeId), out var streamId))
                 {
                     streamIds.Add(streamId);
                 }
@@ -1043,11 +1045,11 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
             return;
         }
 
-        string groupName = ConsumerGroupName(vhost, queue);
-        object[] args = new object[2 + streamIds.Length];
+        var groupName = ConsumerGroupName(vhost, queue);
+        var args = new object[2 + streamIds.Length];
         args[0] = RedisKeys.QueueKey(vhost, queue);
         args[1] = groupName;
-        for (int i = 0; i < streamIds.Length; i++)
+        for (var i = 0; i < streamIds.Length; i++)
         {
             args[2 + i] = streamIds[i];
         }
@@ -1072,8 +1074,8 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
             return;
         }
 
-        string vhost = command.Vhost ?? string.Empty;
-        string queue = command.Queue ?? string.Empty;
+        var vhost = command.Vhost ?? string.Empty;
+        var queue = command.Queue ?? string.Empty;
         RedisValue[] values = [.. streamIds.Select(id => (RedisValue)id)];
         await _redis.StreamDeleteAsync(RedisKeys.QueueKey(vhost, queue), values);
 
@@ -1084,7 +1086,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
         lock (_streamIdsLock)
         {
             List<(string, string, ulong)> stale = [];
-            foreach (((string Vhost, string Queue, ulong EnvelopeId) key, RedisValue value) in _streamIds)
+            foreach (var (key, value) in _streamIds)
             {
                 if (key.Vhost == vhost && key.Queue == queue && streamIds.Contains(value.ToString()))
                 {
@@ -1092,7 +1094,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
                 }
             }
 
-            foreach ((string, string, ulong) key in stale)
+            foreach (var key in stale)
             {
                 _streamIds.Remove(key);
             }
@@ -1106,7 +1108,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
             List<(string, string, ulong)> stale = _streamIds.Keys
                 .Where(key => key.Vhost == vhost && key.Queue == queue)
                 .ToList();
-            foreach ((string, string, ulong) key in stale)
+            foreach (var key in stale)
             {
                 _streamIds.Remove(key);
             }
@@ -1125,7 +1127,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
         // Replay topology: exchanges, queues, bindings from {mq:top:<vhost>}.
         // Call _memory directly (not this.DeclareExchange etc.) so the drainer
         // is not fed a second copy of each entry.
-        foreach (string vhost in VhostsSnapshot())
+        foreach (var vhost in VhostsSnapshot())
         {
             var topologyResult = await _redis.ExecuteAsync("XRANGE", RedisKeys.TopologyKey(vhost), "-", "+");
             ReplayTopologyEntries(topologyResult);
@@ -1133,11 +1135,11 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
 
         // Replay ready queues: for each known queue in each vhost, read its stream
         // and rebuild the ready buffer (without touching the drainer).
-        foreach (string vhost in VhostsSnapshot())
+        foreach (var vhost in VhostsSnapshot())
         {
-            foreach (string queueName in _memory.QueueNamesOfVhost(vhost))
+            foreach (var queueName in _memory.QueueNamesOfVhost(vhost))
             {
-                string queueKey = RedisKeys.QueueKey(vhost, queueName);
+                var queueKey = RedisKeys.QueueKey(vhost, queueName);
                 var queueResult = await _redis.ExecuteAsync("XRANGE", queueKey, "-", "+");
                 await ReplayQueueEntriesAsync(vhost, queueName, queueResult);
             }
@@ -1147,9 +1149,9 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
         // track their pending entries. Groups start at $ so only new messages after
         // group creation are tracked; replayed entries are already in memory. Issued
         // through the drainer so no Redis I/O runs on the constructing thread.
-        foreach (string vhost in VhostsSnapshot())
+        foreach (var vhost in VhostsSnapshot())
         {
-            foreach (string queueName in _memory.QueueNamesOfVhost(vhost))
+            foreach (var queueName in _memory.QueueNamesOfVhost(vhost))
             {
                 RequestConsumerGroup(vhost, queueName);
             }
@@ -1158,19 +1160,19 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
 
     private void ReplayTopologyEntries(RedisResult result)
     {
-        for (int i = 0; i < result.Length; i++)
+        for (var i = 0; i < result.Length; i++)
         {
             var entry = result[i]; // RedisResult: [id, [field1, value1, field2, value2, ...]]
             var id = (string)entry[0]!;
             var fields = (string[])entry[1]!;
             var dict = new Dictionary<string, string>(StringComparer.Ordinal);
-            for (int j = 0; j < fields.Length; j += 2)
+            for (var j = 0; j < fields.Length; j += 2)
             {
-                dict[fields[j]!] = fields[j + 1]!;
+                dict[fields[j]] = fields[j + 1];
             }
 
-            string kind = dict.GetValueOrDefault("kind") ?? string.Empty;
-            string vhost = dict.GetValueOrDefault("vhost") ?? string.Empty;
+            var kind = dict.GetValueOrDefault("kind") ?? string.Empty;
+            var vhost = dict.GetValueOrDefault("vhost") ?? string.Empty;
 
             switch (kind)
             {
@@ -1237,15 +1239,15 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
     {
         ArgumentNullException.ThrowIfNull(_redis);
         List<(string Id, EnvelopeRecord Record)> entries = [];
-        for (int i = 0; i < result.Length; i++)
+        for (var i = 0; i < result.Length; i++)
         {
             var entry = result[i]; // RedisResult: [id, [field1, value1, field2, value2, ...]]
             var id = (string)entry[0]!;
             var fields = (string[])entry[1]!;
             var dict = new Dictionary<string, string>(StringComparer.Ordinal);
-            for (int j = 0; j < fields.Length; j += 2)
+            for (var j = 0; j < fields.Length; j += 2)
             {
-                dict[fields[j]!] = fields[j + 1]!;
+                dict[fields[j]] = fields[j + 1];
             }
 
             entries.Add((id, StreamCodec.DecodeEnqueue(dict.Select(kv => (kv.Key, kv.Value)).ToList())));
@@ -1253,9 +1255,9 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
 
         Dictionary<ulong, (string Id, EnvelopeRecord Record)> winners = [];
         List<RedisValue> stale = [];
-        foreach ((string id, EnvelopeRecord record) in entries)
+        foreach (var (id, record) in entries)
         {
-            if (!winners.TryGetValue(record.EnvelopeId, out (string Id, EnvelopeRecord Record) current))
+            if (!winners.TryGetValue(record.EnvelopeId, out var current))
             {
                 winners[record.EnvelopeId] = (id, record);
                 continue;
@@ -1277,11 +1279,11 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
             await _redis.StreamDeleteAsync(RedisKeys.QueueKey(vhost, queueName), [.. stale]);
         }
 
-        foreach (KeyValuePair<ulong, (string Id, EnvelopeRecord Record)> winner in winners)
+        foreach (var winner in winners)
         {
-            ulong envelopeId = winner.Key;
-            string streamId = winner.Value.Id;
-            EnvelopeRecord record = winner.Value.Record;
+            var envelopeId = winner.Key;
+            var streamId = winner.Value.Id;
+            var record = winner.Value.Record;
             var message = new InMemoryMessage(
                 record.Properties,
                 record.Body,
@@ -1313,15 +1315,15 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
 
     private static int CompareStreamId(string left, string right)
     {
-        (long LeftMs, long LeftSeq) = ParseStreamId(left);
-        (long RightMs, long RightSeq) = ParseStreamId(right);
-        int byMillis = LeftMs.CompareTo(RightMs);
+        var (LeftMs, LeftSeq) = ParseStreamId(left);
+        var (RightMs, RightSeq) = ParseStreamId(right);
+        var byMillis = LeftMs.CompareTo(RightMs);
         return byMillis != 0 ? byMillis : LeftSeq.CompareTo(RightSeq);
     }
 
     private static (long Milliseconds, long Sequence) ParseStreamId(string id)
     {
-        int dash = id.IndexOf('-');
+        var dash = id.IndexOf('-');
         return dash < 0
             ? (0, 0)
             : (long.Parse(id[..dash], CultureInfo.InvariantCulture), long.Parse(id[(dash + 1)..], CultureInfo.InvariantCulture));
@@ -1330,7 +1332,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
     /// <inheritdoc/>
     public async ValueTask DisposeAsync()
     {
-        _stopCts.Cancel();
+        await _stopCts.CancelAsync();
         if (_resyncSchedulerTask is not null)
         {
             try
@@ -1383,7 +1385,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
             return;
         }
 
-        while (_channel.Reader.TryRead(out WriteCommand? command) && command is not null)
+        while (_channel.Reader.TryRead(out var command) && command is not null)
         {
             AbandonWrite(command);
         }

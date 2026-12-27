@@ -1,6 +1,4 @@
-using System.Linq;
 using System.Text;
-using System.Threading.Tasks;
 using RedisMQ.Broker.Codec;
 using RedisMQ.Broker.Memory;
 using RedisMQ.Broker.Protocol;
@@ -24,7 +22,7 @@ public sealed class OverflowRejectPublishTests
         Assert.False(engine.Enqueue("/", "q", new ContentProperties(), [1], "", "q").Rejected);
         Assert.False(engine.Enqueue("/", "q", new ContentProperties(), [2], "", "q").Rejected);
 
-        EnqueueReceipt rejected = engine.Enqueue("/", "q", new ContentProperties(), [3], "", "q");
+        var rejected = engine.Enqueue("/", "q", new ContentProperties(), [3], "", "q");
         Assert.True(rejected.Rejected);
         Assert.Equal(0UL, rejected.EnvelopeId);
         Assert.False(await rejected.Durable);
@@ -41,11 +39,11 @@ public sealed class OverflowRejectPublishTests
         Assert.False(engine.Enqueue("/", "q", new ContentProperties(), [1], "", "q").Rejected);
 
         // Holding the only message unacked empties the ready buffer: a new copy fits.
-        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "q", out InMemoryMessage? inFlight, out _));
+        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "q", out var inFlight, out _));
         Assert.NotNull(inFlight);
         Assert.False(engine.Enqueue("/", "q", new ContentProperties(), [2], "", "q").Rejected);
 
-        EnqueueReceipt rejected = engine.Enqueue("/", "q", new ContentProperties(), [3], "", "q");
+        var rejected = engine.Enqueue("/", "q", new ContentProperties(), [3], "", "q");
         Assert.True(rejected.Rejected);
         Assert.False(await rejected.Durable);
     }
@@ -56,7 +54,7 @@ public sealed class OverflowRejectPublishTests
         var engine = new InMemoryEngine(["/"]);
         engine.DeclareQueue(new QueueInfo("/", "q", MaxLength: 0, Overflow: QueueOverflow.RejectPublish));
 
-        EnqueueReceipt rejected = engine.Enqueue("/", "q", new ContentProperties(), [1], "", "q");
+        var rejected = engine.Enqueue("/", "q", new ContentProperties(), [1], "", "q");
         Assert.True(rejected.Rejected);
         Assert.False(await rejected.Durable);
         Assert.Empty(engine.PeekQueue("q"));
@@ -68,7 +66,7 @@ public sealed class OverflowRejectPublishTests
         var engine = new InMemoryEngine(["/"]);
         engine.DeclareQueue(new QueueInfo("/", "q", Overflow: QueueOverflow.RejectPublish));
 
-        for (int i = 0; i < 5; i++)
+        for (var i = 0; i < 5; i++)
         {
             Assert.False(engine.Enqueue("/", "q", new ContentProperties(), [(byte)i], "", "q").Rejected);
         }
@@ -85,7 +83,7 @@ public sealed class OverflowRejectPublishTests
         Assert.Equal(QueueOverflow.DropHead, engine.GetQueue("/", "q")!.Overflow);
         Assert.False(engine.Enqueue("/", "q", new ContentProperties(), [1], "", "q").Rejected);
 
-        EnqueueReceipt second = engine.Enqueue("/", "q", new ContentProperties(), [2], "", "q");
+        var second = engine.Enqueue("/", "q", new ContentProperties(), [2], "", "q");
         Assert.False(second.Rejected);
         Assert.Equal([1UL], second.DroppedEnvelopeIds);
 
@@ -96,7 +94,7 @@ public sealed class OverflowRejectPublishTests
     public async Task Declare_persists_x_overflow_over_the_wire()
     {
         var engine = new InMemoryEngine(["/"]);
-        await using DiagnosticsWireHarness harness = DiagnosticsWireHarness.Start(engine: engine);
+        await using var harness = DiagnosticsWireHarness.Start(engine: engine);
         try
         {
             await harness.HandshakeAsync();
@@ -107,7 +105,7 @@ public sealed class OverflowRejectPublishTests
                 new("x-overflow", FieldValue.From("reject-publish")),
             ]));
 
-            QueueInfo stored = engine.GetQueue("/", "q")!;
+            var stored = engine.GetQueue("/", "q")!;
             Assert.Equal(1, stored.MaxLength);
             Assert.Equal(QueueOverflow.RejectPublish, stored.Overflow);
         }
@@ -121,7 +119,7 @@ public sealed class OverflowRejectPublishTests
     public async Task Explicit_drop_head_redeclare_is_equivalent_to_an_absent_argument()
     {
         var engine = new InMemoryEngine(["/"]);
-        await using DiagnosticsWireHarness harness = DiagnosticsWireHarness.Start(engine: engine);
+        await using var harness = DiagnosticsWireHarness.Start(engine: engine);
         try
         {
             await harness.HandshakeAsync();
@@ -147,7 +145,7 @@ public sealed class OverflowRejectPublishTests
     public async Task Redeclare_with_a_different_overflow_is_inequivalent()
     {
         var engine = new InMemoryEngine(["/"]);
-        await using DiagnosticsWireHarness harness = DiagnosticsWireHarness.Start(engine: engine);
+        await using var harness = DiagnosticsWireHarness.Start(engine: engine);
         try
         {
             await harness.HandshakeAsync();
@@ -164,7 +162,7 @@ public sealed class OverflowRejectPublishTests
                     new("x-overflow", FieldValue.From("drop-head")),
                 ]))));
 
-            AmqpMethod close = await harness.ReadMethodOnChannelAsync(1, 20, 40);
+            var close = await harness.ReadMethodOnChannelAsync(1, 20, 40);
             Assert.Equal((short)AmqpConstants.PreconditionFailed, close.Get("reply-code"));
             Assert.Contains("inequivalent arg 'x-overflow'", (string)close.Get("reply-text")!);
         }
@@ -178,7 +176,7 @@ public sealed class OverflowRejectPublishTests
     public async Task Invalid_overflow_values_are_precondition_failures()
     {
         var engine = new InMemoryEngine(["/"]);
-        await using DiagnosticsWireHarness harness = DiagnosticsWireHarness.Start(engine: engine);
+        await using var harness = DiagnosticsWireHarness.Start(engine: engine);
         try
         {
             await harness.HandshakeAsync();
@@ -191,12 +189,12 @@ public sealed class OverflowRejectPublishTests
                 ("non-string", FieldValue.From(1L)),
             ];
 
-            foreach ((string _, FieldValue value) in cases)
+            foreach (var (_, value) in cases)
             {
                 await harness.Client.SendAsync(MethodFrame(
                     1, QueueDeclare(1, "q", new FieldTable([new("x-overflow", value)]))));
 
-                AmqpMethod close = await harness.ReadMethodOnChannelAsync(1, 20, 40);
+                var close = await harness.ReadMethodOnChannelAsync(1, 20, 40);
                 Assert.Equal((short)AmqpConstants.PreconditionFailed, close.Get("reply-code"));
                 Assert.Contains("invalid arg 'x-overflow'", (string)close.Get("reply-text")!);
 
@@ -215,7 +213,7 @@ public sealed class OverflowRejectPublishTests
     public async Task Confirm_mode_nacks_a_rejected_publish_but_other_queues_keep_the_copy()
     {
         var engine = new InMemoryEngine(["/"]);
-        await using DiagnosticsWireHarness harness = DiagnosticsWireHarness.Start(engine: engine);
+        await using var harness = DiagnosticsWireHarness.Start(engine: engine);
         try
         {
             await harness.HandshakeAsync();
@@ -230,11 +228,11 @@ public sealed class OverflowRejectPublishTests
             await harness.BindAsync(1, "q-room", "fx", "");
 
             await harness.PublishAsync(1, "fx", "", body: "one");
-            AmqpMethod first = await harness.ReadMethodOnChannelAsync(1, 60, 80);
+            var first = await harness.ReadMethodOnChannelAsync(1, 60, 80);
             Assert.Equal(1L, first.Get("delivery-tag"));
 
             await harness.PublishAsync(1, "fx", "", body: "two");
-            AmqpMethod second = await harness.ReadMethodOnChannelAsync(1, 60, 120);
+            var second = await harness.ReadMethodOnChannelAsync(1, 60, 120);
             Assert.Equal(2L, second.Get("delivery-tag"));
             Assert.False(second.Get("requeue") is true);
 
@@ -252,7 +250,7 @@ public sealed class OverflowRejectPublishTests
     public async Task Non_confirm_channel_drops_a_rejected_publish_silently()
     {
         var engine = new InMemoryEngine(["/"]);
-        await using DiagnosticsWireHarness harness = DiagnosticsWireHarness.Start(engine: engine);
+        await using var harness = DiagnosticsWireHarness.Start(engine: engine);
         try
         {
             await harness.HandshakeAsync();
@@ -281,7 +279,7 @@ public sealed class OverflowRejectPublishTests
     {
         var payloadWriter = new ByteWriter();
         MethodCodec.WriteMethod(ref payloadWriter, method);
-        byte[] payload = payloadWriter.ToArray();
+        var payload = payloadWriter.ToArray();
         var frame = new ByteWriter();
         FrameWriter.WriteMethod(ref frame, channel, method.ClassId, method.MethodId, payload.AsSpan(4));
         return frame.ToArray();
@@ -289,9 +287,9 @@ public sealed class OverflowRejectPublishTests
 
     private static AmqpMethod QueueDeclare(ushort channel, string queue, FieldTable arguments)
     {
-        if (!MethodRegistry.TryGetByName("queue.declare", out MethodSchema? schema))
+        if (!MethodRegistry.TryGetByName("queue.declare", out var schema))
         {
-            throw new System.InvalidOperationException("Registry is missing queue.declare");
+            throw new InvalidOperationException("Registry is missing queue.declare");
         }
 
         var method = new AmqpMethod(schema!);

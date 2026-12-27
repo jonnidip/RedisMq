@@ -3,10 +3,10 @@ namespace RedisMQ.Broker.Server;
 using System;
 using System.Diagnostics;
 using System.IO;
-using RedisMQ.Broker.Codec;
-using RedisMQ.Broker.Diagnostics;
-using RedisMQ.Broker.Memory;
-using RedisMQ.Broker.Protocol;
+using Codec;
+using Diagnostics;
+using Memory;
+using Protocol;
 
 /// <summary>
 /// What a channel <see cref="ChannelContext.OnMethod"/> / content dispatch decision
@@ -214,7 +214,7 @@ public sealed class ChannelContext
     // never put a deliver ahead of a reply the channel already promised. The single
     // drainer (_writerGate) runs jobs strictly in schedule order.
     private readonly SemaphoreSlim _writerGate = new(1, 1);
-    private readonly object _writerLock = new();
+    private readonly Lock _writerLock = new();
     private readonly Queue<WriterJob> _writerJobs = [];
 
     private readonly string _connectionId;
@@ -278,8 +278,8 @@ public sealed class ChannelContext
                 return false;
             }
 
-            long oldest = long.MaxValue;
-            foreach (Unacked entry in _unacked.Values)
+            var oldest = long.MaxValue;
+            foreach (var entry in _unacked.Values)
             {
                 oldest = Math.Min(oldest, entry.DeliveredAt);
             }
@@ -307,8 +307,8 @@ public sealed class ChannelContext
                 return false;
             }
 
-            long oldest = long.MaxValue;
-            foreach (Unacked entry in _unacked.Values)
+            var oldest = long.MaxValue;
+            foreach (var entry in _unacked.Values)
             {
                 oldest = Math.Min(oldest, entry.DeliveredAt);
             }
@@ -363,7 +363,7 @@ public sealed class ChannelContext
 
     private ChannelOutcome OnStarting(AmqpMethod method)
     {
-        if (method.ClassId == 20 && method.MethodId == 10)
+        if (method is { ClassId: 20, MethodId: 10 })
         {
             _state = ChannelState.Running;
             if (!_openedCounted)
@@ -421,52 +421,84 @@ public sealed class ChannelContext
         // rabbit_command_assembler: while content is owed (header or body), ANY method
         // frame is an unexpected_frame with the pending publish's ids. The intercept
         // runs before state dispatch so not-implemented or declare logic can hijack it.
-        if (_pendingContentPhase != ContentPhase.ExpectMethod)
-        {
-            return _pendingContentPhase switch
-            {
-                ContentPhase.ExpectBody => UnexpectedFrame(
-                    "UNEXPECTED_FRAME - expected content body, got non content body frame instead",
-                    _pendingPublish!.ClassId, _pendingPublish.MethodId),
-                _ => UnexpectedFrame(
-                    $"UNEXPECTED_FRAME - expected content header for class {_pendingPublish!.ClassId}, " +
-                    "got non content header frame instead",
-                    _pendingPublish.ClassId, _pendingPublish.MethodId),
-            };
-        }
+        var pendingFrameOutcome = UnexpectedPendingFrame();
+        if (pendingFrameOutcome is not null) return pendingFrameOutcome;
 
-        ushort classId = method.ClassId;
-        ushort methodId = method.MethodId;
-        return (classId, methodId) switch
+        return method.ClassId switch
         {
-            (20, 10) => new ChannelOutcomeHardError( // rabbit_channel's second channel.open
+            20 => OnRunningChannel(method),
+            40 => method.MethodId == 10 ? OnExchangeDeclare(method) : UnimplementedMethod(method),
+            50 => OnRunningQueue(method),
+            60 => OnRunningBasic(method),
+            85 => method.MethodId == 10 ? OnConfirmSelect(method) : UnimplementedMethod(method),
+            90 => OnRunningTransaction(method),
+            _ => UnimplementedMethod(method),
+        };
+    }
+
+    private ChannelOutcome OnRunningChannel(AmqpMethod method) => method.MethodId switch
+    {
+        10 => new ChannelOutcomeHardError( // rabbit_channel's second channel.open
                 AmqpConstants.ChannelError,
                 "CHANNEL_ERROR - second 'channel.open' seen",
                 0, 0),
-            (20, 20) => OnChannelFlow(method),
-            (20, 40) => new ChannelOutcomeReply( // client-initiated close: close-ok retires the number
+        20 => OnChannelFlow(method),
+        40 => new ChannelOutcomeReply( // client-initiated close: close-ok retires the number
                 NewMethod("channel.close-ok"), RetireAfter: true),
-            (40, 10) => OnExchangeDeclare(method),
-            (50, 10) => OnQueueDeclare(method),
-            (50, 20) => OnQueueBind(method),
-            (50, 50) => OnQueueUnbind(method),
-            (60, 10) => OnBasicQos(method),
-            (60, 20) => OnBasicConsume(method),
-            (60, 30) => OnBasicCancel(method),
-            (60, 40) => OnBasicPublish(method),
-            (60, 70) => OnBasicGet(method),
-            (60, 80) => OnBasicAck(method), // basic.ack: rabbit_channel collect_acks
-            (60, 90) => OnBasicReject(method),
-            (60, 120) => OnBasicNack(method), // (60,100) is recover-async: outside the M0 set
-            (60, 110) => OnBasicRecover(method),
-            (85, 10) => OnConfirmSelect(method), // confirm.select: enable publisher confirms
-            (90, 10) => OnTxSelect(method), // tx.select: transactional channel mode
-            (90, 20) => OnTxCommit(method),
-            (90, 30) => OnTxRollback(method),
-            _ => new ChannelOutcomeHardError(
-                AmqpConstants.NotImplemented,
-                $"NOT_IMPLEMENTED - {method.Schema.Name} ({classId},{methodId}) is not part of the M0 channel method set",
-                classId, methodId),
+        _ => UnimplementedMethod(method),
+    };
+
+    private ChannelOutcome OnRunningQueue(AmqpMethod method) => method.MethodId switch
+    {
+        10 => OnQueueDeclare(method),
+        20 => OnQueueBind(method),
+        50 => OnQueueUnbind(method),
+        _ => UnimplementedMethod(method),
+    };
+
+    private ChannelOutcome OnRunningBasic(AmqpMethod method) => method.MethodId switch
+    {
+        10 => OnBasicQos(method),
+        20 => OnBasicConsume(method),
+        30 => OnBasicCancel(method),
+        40 => OnBasicPublish(method),
+        70 => OnBasicGet(method),
+        80 => OnBasicAck(method), // basic.ack: rabbit_channel collect_acks
+        90 => OnBasicReject(method),
+        120 => OnBasicNack(method), // (60,100) is recover-async: outside the M0 set
+        110 => OnBasicRecover(method),
+        _ => UnimplementedMethod(method),
+    };
+
+    private ChannelOutcome OnRunningTransaction(AmqpMethod method) => method.MethodId switch
+    {
+        10 => OnTxSelect(method), // tx.select: transactional channel mode
+        20 => OnTxCommit(method),
+        30 => OnTxRollback(method),
+        _ => UnimplementedMethod(method),
+    };
+
+    private static ChannelOutcome UnimplementedMethod(AmqpMethod method) => new ChannelOutcomeHardError(
+        AmqpConstants.NotImplemented,
+        $"NOT_IMPLEMENTED - {method.Schema.Name} ({method.ClassId},{method.MethodId}) is not part of the M0 channel method set",
+        method.ClassId, method.MethodId);
+
+    private ChannelOutcome? UnexpectedPendingFrame()
+    {
+        if (_pendingContentPhase == ContentPhase.ExpectMethod)
+        {
+            return null;
+        }
+
+        return _pendingContentPhase switch
+        {
+            ContentPhase.ExpectBody => UnexpectedFrame(
+                "UNEXPECTED_FRAME - expected content body, got non content body frame instead",
+                _pendingPublish!.ClassId, _pendingPublish.MethodId),
+            _ => UnexpectedFrame(
+                $"UNEXPECTED_FRAME - expected content header for class {_pendingPublish!.ClassId}, " +
+                "got non content header frame instead",
+                _pendingPublish.ClassId, _pendingPublish.MethodId),
         };
     }
 
@@ -519,7 +551,7 @@ public sealed class ChannelContext
         // close (conceptually the assembler's "expected content header for class 60,
         // got one for class N instead" path; M0 leaves it at the codec boundary).
         var reader = new ByteReader(frame.Payload.Span);
-        ContentHeader header = ContentHeaderCodec.Read(ref reader);
+        var header = ContentHeaderCodec.Read(ref reader);
 
         // The declared-size cap rides at header arrival — the assembler checks the
         if (header.BodySize > _maxMessageSize)
@@ -555,8 +587,8 @@ public sealed class ChannelContext
                 _pendingPublish!.ClassId, _pendingPublish.MethodId);
         }
 
-        long declared = _pendingHeader!.BodySize;
-        long accumulated = _pendingBody!.Length;
+        var declared = _pendingHeader!.BodySize;
+        var accumulated = _pendingBody!.Length;
 
         // The assembler's own eagle-eye clauses — both hard frame_error closes, and
         // both with the source's wordings: an empty fragment while bytes are owed, or
@@ -595,33 +627,27 @@ public sealed class ChannelContext
     /// confirm loop otherwise.</summary>
     private ChannelOutcome FinishPublish()
     {
-        AmqpMethod method = _pendingPublish!;
-        ContentHeader header = _pendingHeader!;
-        byte[] body = _pendingBody!.ToArray();
+        var method = _pendingPublish!;
+        var header = _pendingHeader!;
+        var body = _pendingBody!.ToArray();
         // Capture the confirm sequence before ResetPendingContent clears it.
         var pendingConfirmSequence = _pendingConfirmSequence;
         ResetPendingContent();
 
-        string exchangeName = method.Get("exchange") as string ?? string.Empty;
-        string routingKey = method.Get("routing-key") as string ?? string.Empty;
+        var exchangeName = method.Get("exchange") as string ?? string.Empty;
+        var routingKey = method.Get("routing-key") as string ?? string.Empty;
 
-        Activity? activity = _diagnostics.StartPublishActivity(
+        var activity = _diagnostics.StartPublishActivity(
             _vhost, exchangeName, routingKey, body.Length);
         // A transactional publish counts its size at commit, when it is delivered;
         // a rolled-back batch must not leave a size measurement behind.
-        if (_tx is null)
-        {
-            _diagnostics.Measure(
-                _diagnostics.PublishSize,
-                body.Length,
-                new TagList { { "vhost", _vhost } });
-        }
+        MeasurePublishSize(body);
 
-        string outcome = "error";
+        var outcome = "error";
         ExchangeInfo? resolvedExchange = null;
-        bool recorded = false;
-        bool handedOff = false;
-        bool buffered = false;
+        var recorded = false;
+        var handedOff = false;
+        var buffered = false;
 
         // One count (and one span tag) per dispatch, whatever path it takes.
         void RecordOutcome()
@@ -649,43 +675,22 @@ public sealed class ChannelContext
 
         try
         {
-            // rabbit_channel: handle_method(#'basic.publish'{immediate = true}, ...)
-            // exits protocol_error(not_implemented, "immediate=true") — hard, and it
-            // receives the already-assembled content, before any exchange lookup.
-            if (method.Get("immediate") is true)
+            var refusal = ResolvePublishExchange(
+                method, exchangeName, routingKey, ref outcome, out var exchange);
+            if (refusal is not null)
             {
-                outcome = "refused";
-                return new ChannelOutcomeHardError(
-                    AmqpConstants.NotImplemented,
-                    "NOT_IMPLEMENTED - immediate=true",
-                    method.ClassId, method.MethodId);
+                return refusal;
             }
 
-            // check_write_permitted runs before lookup_or_die. On the default exchange
-            // the routing key names the queue the write is checked against.
-            if (!CanWrite(exchangeName.Length == 0 ? routingKey : exchangeName))
-            {
-                outcome = "refused";
-                return PermissionRefused("write", "exchange", exchangeName.Length == 0 ? routingKey : exchangeName, method);
-            }
-
-            // lookup_or_die happens after the full content assembly (it receives the
-            // content), not-found being the ordinary soft 404.
-            ExchangeInfo? exchange = _engine.GetExchange(_vhost, exchangeName);
-            if (exchange is null)
-            {
-                outcome = "refused";
-                return NotFound(kind: "exchange", exchangeName, method);
-            }
-
-            resolvedExchange = exchange;
+            var resolved = exchange!;
+            resolvedExchange = resolved;
 
             // rabbit_exchange's default-exchange clause: the queue resource NAMED by the
             // routing key, no binding table — an absent queue is unroutable, NOT a
             // not-found (verified in the source; see the Task 6 report).
-            IReadOnlyList<string> targets = exchangeName.Length == 0
+            var targets = exchangeName.Length == 0
                 ? (_engine.GetQueue(_vhost, routingKey) is null ? [] : [routingKey])
-                : _engine.RouteTo(exchange, header.Properties, routingKey);
+                : _engine.RouteTo(resolved, header.Properties, routingKey);
 
             // Transactional channel: the routing decision is frozen now, the copies land
             // only when tx.commit arrives. The span and the outcome measurement stay with
@@ -697,7 +702,7 @@ public sealed class ChannelContext
                     body,
                     targets,
                     exchangeName,
-                    exchange.Type,
+                    resolved.Type,
                     routingKey,
                     Mandatory: method.Get("mandatory") is true,
                     Activity: activity));
@@ -705,58 +710,7 @@ public sealed class ChannelContext
                 return new ChannelOutcomeSilent();
             }
 
-            ChannelOutcomeBasicReturn? returnFirst = null;
-            List<EnqueueReceipt> receipts = [];
-
-            if (targets.Count == 0)
-            {
-                // process_routing_mandatory: mandatory + nothing routed → basic.return
-                // (no_route) carrying the publishing origin and the full content back;
-                // non-mandatory → messages_unroutable_dropped, just an ack. In confirm
-                // mode the return rides the confirm loop so it stays ordered with the
-                // ack for the same sequence; otherwise it goes out inline.
-                if (method.Get("mandatory") is true)
-                {
-                    outcome = "mandatory_return";
-                    returnFirst = new ChannelOutcomeBasicReturn(
-                        NewMethod("basic.return", basicReturn =>
-                        {
-                            basicReturn.Set("reply-code", (short)AmqpConstants.NoRoute); // NO_ROUTE
-                            basicReturn.Set("reply-text", "NO_ROUTE");
-                            basicReturn.Set("exchange", exchangeName);
-                            basicReturn.Set("routing-key", routingKey);
-                        }),
-                        header.Properties,
-                        body);
-                }
-                else
-                {
-                    outcome = "unroutable";
-                }
-            }
-            else
-            {
-                outcome = "routed";
-                foreach (string queue in targets)
-                {
-                    // One engine entry per routed queue, in binding-insertion order; the
-                    // body ownership may move because the engine stores its own defensive copy.
-                    receipts.Add(_engine.Enqueue(_vhost, queue, header.Properties, body, exchangeName, routingKey));
-                }
-
-                // An engine refusal (drainer exhaustion, storage rejection) is reported
-                // as EnvelopeId 0; an x-overflow=reject-publish verdict is reported by
-                // Rejected. Either way the publish did not fully land even if other
-                // queues accepted a copy.
-                if (receipts.Exists(static receipt => receipt.Rejected))
-                {
-                    outcome = "rejected";
-                }
-                else if (receipts.Exists(static receipt => receipt.EnvelopeId == 0))
-                {
-                    outcome = "refused";
-                }
-            }
+            var returnFirst = RoutePublishTargets(targets, method, exchangeName, routingKey, header, body, out var receipts, out outcome);
 
             if (!_confirmMode)
             {
@@ -770,7 +724,7 @@ public sealed class ChannelContext
             // hand-off so the span carries the dispatch outcome even if the loop stops it
             // immediately.
             RecordOutcome();
-            long sequence = pendingConfirmSequence ?? ++_confirmSequence;
+            var sequence = pendingConfirmSequence ?? ++_confirmSequence;
             _host.EnqueueConfirm(new PendingConfirm(
                 this,
                 _channel,
@@ -802,6 +756,113 @@ public sealed class ChannelContext
         }
     }
 
+    private ChannelOutcome? ResolvePublishExchange(AmqpMethod method, string exchangeName, string routingKey,
+        ref string outcome, out ExchangeInfo? exchange)
+    {
+        // rabbit_channel: handle_method(#'basic.publish'{immediate = true}, ...)
+        // exits protocol_error(not_implemented, "immediate=true") — hard, and it
+        // receives the already-assembled content, before any exchange lookup.
+        if (method.Get("immediate") is true)
+        {
+            outcome = "refused";
+            exchange = null;
+            return new ChannelOutcomeHardError(
+                AmqpConstants.NotImplemented,
+                "NOT_IMPLEMENTED - immediate=true",
+                method.ClassId, method.MethodId);
+        }
+
+        // check_write_permitted runs before lookup_or_die. On the default exchange
+        // the routing key names the queue the write is checked against.
+        if (!CanWrite(exchangeName.Length == 0 ? routingKey : exchangeName))
+        {
+            outcome = "refused";
+            exchange = null;
+            return PermissionRefused("write", "exchange", exchangeName.Length == 0 ? routingKey : exchangeName, method);
+        }
+
+        // lookup_or_die happens after the full content assembly (it receives the
+        // content), not-found being the ordinary soft 404.
+        exchange = _engine.GetExchange(_vhost, exchangeName);
+        if (exchange is null)
+        {
+            outcome = "refused";
+            return NotFound(kind: "exchange", exchangeName, method);
+        }
+
+        return null;
+    }
+
+    private ChannelOutcomeBasicReturn? RoutePublishTargets(IReadOnlyList<string> targets, AmqpMethod method, string exchangeName,
+        string routingKey, ContentHeader header, byte[] body, out List<EnqueueReceipt> receipts, out string outcome)
+    {
+        ChannelOutcomeBasicReturn? returnFirst = null;
+        receipts = [];
+
+        if (targets.Count == 0)
+        {
+            // process_routing_mandatory: mandatory + nothing routed → basic.return
+            // (no_route) carrying the publishing origin and the full content back;
+            // non-mandatory → messages_unroutable_dropped, just an ack. In confirm
+            // mode the return rides the confirm loop so it stays ordered with the
+            // ack for the same sequence; otherwise it goes out inline.
+            if (method.Get("mandatory") is true)
+            {
+                outcome = "mandatory_return";
+                returnFirst = new ChannelOutcomeBasicReturn(
+                    NewMethod("basic.return", basicReturn =>
+                    {
+                        basicReturn.Set("reply-code", (short)AmqpConstants.NoRoute); // NO_ROUTE
+                        basicReturn.Set("reply-text", "NO_ROUTE");
+                        basicReturn.Set("exchange", exchangeName);
+                        basicReturn.Set("routing-key", routingKey);
+                    }),
+                    header.Properties,
+                    body);
+            }
+            else
+            {
+                outcome = "unroutable";
+            }
+        }
+        else
+        {
+            outcome = "routed";
+            foreach (var queue in targets)
+            {
+                // One engine entry per routed queue, in binding-insertion order; the
+                // body ownership may move because the engine stores its own defensive copy.
+                receipts.Add(_engine.Enqueue(_vhost, queue, header.Properties, body, exchangeName, routingKey));
+            }
+
+            // An engine refusal (drainer exhaustion, storage rejection) is reported
+            // as EnvelopeId 0; an x-overflow=reject-publish verdict is reported by
+            // Rejected. Either way the publish did not fully land even if other
+            // queues accepted a copy.
+            if (receipts.Exists(static receipt => receipt.Rejected))
+            {
+                outcome = "rejected";
+            }
+            else if (receipts.Exists(static receipt => receipt.EnvelopeId == 0))
+            {
+                outcome = "refused";
+            }
+        }
+
+        return returnFirst;
+    }
+
+    private void MeasurePublishSize(byte[] body)
+    {
+        if (_tx is null)
+        {
+            _diagnostics.Measure(
+                _diagnostics.PublishSize,
+                body.Length,
+                new TagList { { "vhost", _vhost } });
+        }
+    }
+
     private void ResetPendingContent()
     {
         _pendingPublish = null;
@@ -818,7 +879,7 @@ public sealed class ChannelContext
 
     private ChannelOutcome OnChannelFlow(AmqpMethod method)
     {
-        bool active = method.Get("active") is true;
+        var active = method.Get("active") is true;
         _flowActive = active;
         if (active)
         {
@@ -835,14 +896,14 @@ public sealed class ChannelContext
 
     private ChannelOutcome OnExchangeDeclare(AmqpMethod method)
     {
-        string name = method.Get("exchange") as string ?? string.Empty;
-        string type = method.Get("type") as string ?? string.Empty;
-        bool passive = method.Get("passive") is true;
-        bool durable = method.Get("durable") is true;
-        bool autoDelete = method.Get("auto-delete") is true;
-        bool internalExchange = method.Get("internal") is true;
-        bool nowait = method.Get("nowait") is true;
-        FieldTable arguments = method.Get("arguments") as FieldTable ?? new FieldTable();
+        var name = method.Get("exchange") as string ?? string.Empty;
+        var type = method.Get("type") as string ?? string.Empty;
+        var passive = method.Get("passive") is true;
+        var durable = method.Get("durable") is true;
+        var autoDelete = method.Get("auto-delete") is true;
+        var internalExchange = method.Get("internal") is true;
+        var nowait = method.Get("nowait") is true;
+        var arguments = method.Get("arguments") as FieldTable ?? new FieldTable();
 
         if (!passive && arguments.Count > 0)
         {
@@ -863,7 +924,7 @@ public sealed class ChannelContext
                 return PermissionRefused("configure", "exchange", name, method);
             }
 
-            ExchangeInfo? existing = _engine.GetExchange(_vhost, name);
+            var existing = _engine.GetExchange(_vhost, name);
             if (existing is null)
             {
                 return NotFound(kind: "exchange", name, method);
@@ -891,7 +952,7 @@ public sealed class ChannelContext
             return PermissionRefused("configure", "exchange", name, method);
         }
 
-        ExchangeInfo? declared = _engine.GetExchange(_vhost, name);
+        var declared = _engine.GetExchange(_vhost, name);
         if (declared is not null)
         {
             return DeclaredExchangeOutcome(method, name, declared, type, durable, autoDelete, internalExchange, nowait);
@@ -910,7 +971,7 @@ public sealed class ChannelContext
         // engine's single lock, so a racing creator with different flags cannot
         // overwrite it — the loser sees the winner's record and re-runs the equivalence
         // ladder against it (last-write-wins is unreachable).
-        ExchangeInfo? prior = _engine.DeclareExchange(new ExchangeInfo(_vhost, name, type, durable, autoDelete, internalExchange));
+        var prior = _engine.DeclareExchange(new ExchangeInfo(_vhost, name, type, durable, autoDelete, internalExchange));
         if (prior is not null)
         {
             return DeclaredExchangeOutcome(method, name, prior, type, durable, autoDelete, internalExchange, nowait);
@@ -966,13 +1027,13 @@ public sealed class ChannelContext
 
     private ChannelOutcome OnQueueDeclare(AmqpMethod method)
     {
-        string name = method.Get("queue") as string ?? string.Empty;
-        bool passive = method.Get("passive") is true;
-        bool durable = method.Get("durable") is true;
-        bool exclusive = method.Get("exclusive") is true;
-        bool autoDelete = method.Get("auto-delete") is true;
-        bool nowait = method.Get("nowait") is true;
-        FieldTable arguments = method.Get("arguments") as FieldTable ?? new FieldTable();
+        var name = method.Get("queue") as string ?? string.Empty;
+        var passive = method.Get("passive") is true;
+        var durable = method.Get("durable") is true;
+        var exclusive = method.Get("exclusive") is true;
+        var autoDelete = method.Get("auto-delete") is true;
+        var nowait = method.Get("nowait") is true;
+        var arguments = method.Get("arguments") as FieldTable ?? new FieldTable();
 
         // M4: queue.declare accepts x-max-length, x-expires, x-delivery-limit and the
         // two dead-letter arguments. Unknown arguments keep the M0 not_implemented
@@ -980,7 +1041,7 @@ public sealed class ChannelContext
         QueueDeclareArguments parsed = default;
         if (!passive && arguments.Count > 0)
         {
-            if (!TryReadQueueArguments(method, name, arguments, out parsed, out ChannelOutcome? failure))
+            if (!TryReadQueueArguments(method, name, arguments, out parsed, out var failure))
             {
                 return failure!;
             }
@@ -995,7 +1056,7 @@ public sealed class ChannelContext
                 return PermissionRefused("configure", "queue", name, method);
             }
 
-            QueueInfo? existing = _engine.GetQueue(_vhost, name);
+            var existing = _engine.GetQueue(_vhost, name);
             if (existing is null)
             {
                 return NotFound(kind: "queue", name, method);
@@ -1016,10 +1077,10 @@ public sealed class ChannelContext
 
         // Server-generated names bypass the reserved check the way RabbitMQ's
         // generation arm does (it is a sibling pendant of check_name).
-        string actual = name;
+        var actual = name;
         if (actual.Length == 0)
         {
-            actual = $"amq.gen-{Guid.NewGuid().ToString("N")}"; // rabbit_guid's amq.gen + token
+            actual = $"amq.gen-{Guid.NewGuid():N}"; // rabbit_guid's amq.gen + token
         }
 
         // A generated name is checked after generation, exactly like RabbitMQ's
@@ -1029,7 +1090,7 @@ public sealed class ChannelContext
             return PermissionRefused("configure", "queue", actual, method);
         }
 
-        QueueInfo? declared = _engine.GetQueue(_vhost, actual);
+        var declared = _engine.GetQueue(_vhost, actual);
         if (declared is not null)
         {
             return DeclaredQueueOutcome(method, actual, declared, durable, exclusive, autoDelete, parsed, nowait);
@@ -1038,7 +1099,7 @@ public sealed class ChannelContext
         // Creation-only compare-and-set (see the exchange arm): a racing creator's
         // record is returned rather than overwritten, and the loser runs the same
         // resource_locked-first ladder against the winner's record.
-        QueueInfo? prior = _engine.DeclareQueue(new QueueInfo(
+        var prior = _engine.DeclareQueue(new QueueInfo(
             _vhost,
             actual,
             durable,
@@ -1130,7 +1191,7 @@ public sealed class ChannelContext
 
         // x-overflow is normalized to the strategy (absent = drop-head), so an explicit
         // drop-head redeclare of a queue declared without the argument is equivalent.
-        QueueOverflow receivedOverflow = arguments.Overflow ?? QueueOverflow.DropHead;
+        var receivedOverflow = arguments.Overflow ?? QueueOverflow.DropHead;
         if (declared.Overflow != receivedOverflow)
         {
             return InequivalentQueue(
@@ -1173,12 +1234,12 @@ public sealed class ChannelContext
         string? deadLetterRoutingKey = null;
         QueueOverflow? overflow = null;
 
-        foreach ((string key, FieldValue value) in arguments)
+        foreach (var (key, value) in arguments)
         {
             switch (key)
             {
                 case "x-max-length":
-                    if (!TryReadNonNegativeIntegral(value, out long maxLengthValue))
+                    if (!TryReadNonNegativeIntegral(value, out var maxLengthValue))
                     {
                         failure = InvalidQueueArgument(method, queue, key);
                         return false;
@@ -1188,7 +1249,7 @@ public sealed class ChannelContext
                     break;
 
                 case "x-expires":
-                    if (!TryReadNonNegativeIntegral(value, out long expiresValue))
+                    if (!TryReadNonNegativeIntegral(value, out var expiresValue))
                     {
                         failure = InvalidQueueArgument(method, queue, key);
                         return false;
@@ -1198,7 +1259,7 @@ public sealed class ChannelContext
                     break;
 
                 case "x-delivery-limit":
-                    if (!TryReadNonNegativeIntegral(value, out long deliveryLimitValue))
+                    if (!TryReadNonNegativeIntegral(value, out var deliveryLimitValue))
                     {
                         failure = InvalidQueueArgument(method, queue, key);
                         return false;
@@ -1226,7 +1287,7 @@ public sealed class ChannelContext
                     break;
 
                 case "x-overflow":
-                    if (!TryReadOverflow(value, out QueueOverflow overflowValue))
+                    if (!TryReadOverflow(value, out var overflowValue))
                     {
                         failure = InvalidQueueArgument(method, queue, key);
                         return false;
@@ -1317,10 +1378,10 @@ public sealed class ChannelContext
 
     private ChannelOutcome BindingAction(AmqpMethod method, bool add)
     {
-        string queue = method.Get("queue") as string ?? string.Empty;
-        string exchange = method.Get("exchange") as string ?? string.Empty;
-        string routingKey = method.Get("routing-key") as string ?? string.Empty;
-        FieldTable arguments = method.Get("arguments") as FieldTable ?? new FieldTable();
+        var queue = method.Get("queue") as string ?? string.Empty;
+        var exchange = method.Get("exchange") as string ?? string.Empty;
+        var routingKey = method.Get("routing-key") as string ?? string.Empty;
+        var arguments = method.Get("arguments") as FieldTable ?? new FieldTable();
 
         // M3: queue.bind carries the binding arguments (headers exchanges match on
         // them); nothing is refused here.
@@ -1329,7 +1390,7 @@ public sealed class ChannelContext
         // queue expands to the most recently declared queue or dies with
         // "no previously declared queue"; the routing key expands only when the
         // original queue name and key were both empty.
-        string queueName = queue;
+        var queueName = queue;
         if (queueName.Length == 0)
         {
             if (_mostRecentlyDeclaredQueue.Length == 0)
@@ -1340,7 +1401,7 @@ public sealed class ChannelContext
             queueName = _mostRecentlyDeclaredQueue;
         }
 
-        string key = routingKey;
+        var key = routingKey;
         if (queue.Length == 0 && key.Length == 0)
         {
             key = _mostRecentlyDeclaredQueue; // reached only when the queue expansion succeeded
@@ -1365,13 +1426,13 @@ public sealed class ChannelContext
             return PermissionRefused("write", "exchange", exchange, method);
         }
 
-        ExchangeInfo? source = _engine.GetExchange(_vhost, exchange);
+        var source = _engine.GetExchange(_vhost, exchange);
         if (source is null)
         {
             return NotFound(kind: "exchange", exchange, method); // the exchange side resolves first
         }
 
-        QueueInfo? destination = _engine.GetQueue(_vhost, queueName);
+        var destination = _engine.GetQueue(_vhost, queueName);
         if (destination is null)
         {
             return NotFound(kind: "queue", queueName, method);
@@ -1387,7 +1448,7 @@ public sealed class ChannelContext
         }
 
         // queue.bind honors nowait; queue.unbind has no nowait field and always answers.
-        string replyName = add ? "queue.bind-ok" : "queue.unbind-ok";
+        var replyName = add ? "queue.bind-ok" : "queue.unbind-ok";
         if (add && method.Get("nowait") is true)
         {
             return new ChannelOutcomeSilent();
@@ -1404,8 +1465,8 @@ public sealed class ChannelContext
         // Short → short. global=true is DEMOTED to the per-channel limit (RabbitMQ 4.4
         // path with the global_qos flag off — ledger correction): the flag is read and
         // ignored, and the limit is what actually gates.
-        int size = method.Get("prefetch-size") as int? ?? 0;
-        short count = method.Get("prefetch-count") as short? ?? (short)0;
+        var size = method.Get("prefetch-size") as int? ?? 0;
+        var count = method.Get("prefetch-count") as short? ?? 0;
         lock (_deliveryLock)
         {
             _prefetchSize = size;
@@ -1426,11 +1487,11 @@ public sealed class ChannelContext
     /// and ignored (4.4's channel handler also pattern-drops it).</summary>
     private ChannelOutcome OnBasicConsume(AmqpMethod method)
     {
-        string queue = method.Get("queue") as string ?? string.Empty;
-        string requestedTag = method.Get("consumer-tag") as string ?? string.Empty;
-        bool noAck = method.Get("no-ack") is true;
-        bool exclusive = method.Get("exclusive") is true;
-        bool nowait = method.Get("nowait") is true;
+        var queue = method.Get("queue") as string ?? string.Empty;
+        var requestedTag = method.Get("consumer-tag") as string ?? string.Empty;
+        var noAck = method.Get("no-ack") is true;
+        var exclusive = method.Get("exclusive") is true;
+        var nowait = method.Get("nowait") is true;
 
         // check_read_permitted runs before the lookup_or_die.
         if (!CanRead(queue))
@@ -1455,7 +1516,7 @@ public sealed class ChannelContext
                 $"NOT_ALLOWED - attempt to reuse consumer tag '{requestedTag}'");
         }
 
-        string tag = requestedTag;
+        var tag = requestedTag;
         if (tag.Length == 0)
         {
             tag = $"amq.ctag-{++_serverConsumerTags:x}";
@@ -1487,7 +1548,7 @@ public sealed class ChannelContext
             return new ChannelOutcomeSilent();
         }
 
-        ChannelOutcome reply = ChainReply("basic.consume-ok", ok => ok.Set("consumer-tag", tag));
+        var reply = ChainReply("basic.consume-ok", ok => ok.Set("consumer-tag", tag));
 
         // AMQP requires consume-ok before any delivery for the new consumer. Registering
         // wakes the queue pump, which may claim and schedule a deliver before this method
@@ -1509,11 +1570,10 @@ public sealed class ChannelContext
     /// gets silence.</summary>
     private ChannelOutcome OnBasicCancel(AmqpMethod method)
     {
-        string tag = method.Get("consumer-tag") as string ?? string.Empty;
-        bool nowait = method.Get("nowait") is true;
-        if (_consumerQueues.TryGetValue(tag, out string? queue))
+        var tag = method.Get("consumer-tag") as string ?? string.Empty;
+        var nowait = method.Get("nowait") is true;
+        if (_consumerQueues.Remove(tag, out var queue))
         {
-            _consumerQueues.Remove(tag);
             _consumerEntries.Remove(tag);
             _engine.UnregisterConsumer(_vhost, queue, tag);
         }
@@ -1533,8 +1593,8 @@ public sealed class ChannelContext
     /// toward the channel gate like any other delivery.</summary>
     private ChannelOutcome OnBasicGet(AmqpMethod method)
     {
-        string queue = method.Get("queue") as string ?? string.Empty;
-        bool noAck = method.Get("no-ack") is true;
+        var queue = method.Get("queue") as string ?? string.Empty;
+        var noAck = method.Get("no-ack") is true;
 
         // check_read_permitted runs before the claim.
         if (!CanRead(queue))
@@ -1542,7 +1602,7 @@ public sealed class ChannelContext
             return PermissionRefused("read", "queue", queue, method);
         }
 
-        GetClaimOutcome outcome = _engine.TryClaimForGet(_vhost, queue, out InMemoryMessage? message, out int remaining);
+        var outcome = _engine.TryClaimForGet(_vhost, queue, out var message, out var remaining);
         switch (outcome)
         {
             case GetClaimOutcome.QueueNotFound:
@@ -1584,7 +1644,7 @@ public sealed class ChannelContext
             }
         }
 
-        InMemoryMessage claimed = message!;
+        var claimed = message!;
         if (tornDown)
         {
             // The channel is already tearing down: return the claimed message instead
@@ -1609,12 +1669,12 @@ public sealed class ChannelContext
                 { "queue", queue },
                 { "auto_ack", noAck ? "true" : "false" },
             });
-        Activity? activity = _diagnostics.StartDeliverActivity(
+        var activity = _diagnostics.StartDeliverActivity(
             _vhost, queue, tag, claimed.Redelivered, claimed.Body.Length);
 
         ScheduleWriterJob(async () =>
         {
-            bool failed = false;
+            var failed = false;
             try
             {
                 await _host.WriteMethodToWireAsync(_channel, NewMethod("basic.get-ok", ok =>
@@ -1624,8 +1684,8 @@ public sealed class ChannelContext
                     ok.Set("message-count", remaining);
                     ok.Set("exchange", claimed.Exchange);
                     ok.Set("routing-key", claimed.RoutingKey);
-                }), default);
-                await _host.WriteContentToWireAsync(_channel, claimed.Props, claimed.Body, default);
+                }), CancellationToken.None);
+                await _host.WriteContentToWireAsync(_channel, claimed.Props, claimed.Body, CancellationToken.None);
             }
             catch (Exception ex)
             {
@@ -1708,7 +1768,7 @@ public sealed class ChannelContext
             {
                 // collect_acks: tag 0 = the ledger's whole content; otherwise every
                 // entry at or below the tag (existence of the tag itself is not owed).
-                foreach ((long key, Unacked value) in _unacked)
+                foreach (var (key, value) in _unacked)
                 {
                     if (tag == 0 || key <= tag)
                     {
@@ -1718,7 +1778,7 @@ public sealed class ChannelContext
             }
             else
             {
-                if (!_unacked.TryGetValue(tag, out Unacked entry))
+                if (!_unacked.TryGetValue(tag, out var entry))
                 {
                     return Soft(
                         method,
@@ -1736,7 +1796,7 @@ public sealed class ChannelContext
             if (_tx is not null)
             {
                 List<Unacked> claimed = [];
-                foreach (Unacked entry in settled)
+                foreach (var entry in settled)
                 {
                     if (_tx.ClaimedTags.Add(entry.Tag))
                     {
@@ -1760,12 +1820,12 @@ public sealed class ChannelContext
                 return new ChannelOutcomeSilent();
             }
 
-            foreach (Unacked entry in settled)
+            foreach (var entry in settled)
             {
                 _unacked.Remove(entry.Tag);
             }
 
-            foreach (Unacked entry in settled)
+            foreach (var entry in settled)
             {
                 _outstandingBytes -= entry.Message.Body.LongLength;
             }
@@ -1787,7 +1847,7 @@ public sealed class ChannelContext
         switch (action)
         {
             case SettleAction.Requeue:
-                foreach (Unacked entry in settled)
+                foreach (var entry in settled)
                 {
                     _engine.Requeue(_vhost, entry.Queue, entry.Message);
                 }
@@ -1795,7 +1855,7 @@ public sealed class ChannelContext
                 break;
 
             case SettleAction.Ack:
-                foreach (Unacked entry in settled)
+                foreach (var entry in settled)
                 {
                     _engine.Acknowledge(_vhost, entry.Queue, entry.Message);
                 }
@@ -1803,7 +1863,7 @@ public sealed class ChannelContext
                 break;
 
             case SettleAction.Reject:
-                foreach (Unacked entry in settled)
+                foreach (var entry in settled)
                 {
                     _engine.Reject(_vhost, entry.Queue, entry.Message);
                 }
@@ -1815,8 +1875,8 @@ public sealed class ChannelContext
 
         // One settlement per ledger entry, tagged by the effective action and the wire
         // verb that asked for it; the unacked gauge falls by exactly one per entry.
-        string kind = action.ToString().ToLowerInvariant();
-        foreach (Unacked entry in settled)
+        var kind = action.ToString().ToLowerInvariant();
+        foreach (var entry in settled)
         {
             _diagnostics.Count(
                 _diagnostics.Settlements,
@@ -1863,17 +1923,17 @@ public sealed class ChannelContext
 
         // recover settles this channel's whole ledger without one of the three settle
         // verbs, so the gauge falls here but no `redismq.settlements` series is emitted.
-        foreach (Unacked entry in plan)
+        foreach (var entry in plan)
         {
             _runtime.DeliverySettled(_vhost, entry.Queue);
         }
 
         // recover-ok's write goes first, the requeue plan second: the chain keeps the
         // order, so the reply is on the wire before any redelivery of the requeued set.
-        ScheduleWriterJob(() => _host.WriteMethodToWireAsync(_channel, NewMethod("basic.recover-ok"), default));
+        ScheduleWriterJob(() => _host.WriteMethodToWireAsync(_channel, NewMethod("basic.recover-ok"), CancellationToken.None));
         ScheduleWriterJob(async () =>
         {
-            foreach (Unacked entry in plan)
+            foreach (var entry in plan)
             {
                 _engine.Requeue(_vhost, entry.Queue, entry.Message);
             }
@@ -1947,11 +2007,11 @@ public sealed class ChannelContext
     /// scheduled before tx.commit-ok so the client sees them first.</summary>
     private ChannelOutcome CommitTransaction(AmqpMethod method)
     {
-        TransactionState tx = _tx!;
+        var tx = _tx!;
         _tx = new TransactionState();
-        bool complete = true;
+        var complete = true;
         List<ChannelOutcomeBasicReturn> returns = [];
-        foreach (TxPublish publish in tx.Publishes)
+        foreach (var publish in tx.Publishes)
         {
             complete &= DeliverTxPublish(publish, returns);
         }
@@ -1965,9 +2025,9 @@ public sealed class ChannelContext
                 "PRECONDITION_FAILED - partial tx completion");
         }
 
-        foreach (ChannelOutcomeBasicReturn returned in returns)
+        foreach (var returned in returns)
         {
-            ScheduleWriterJob(() => _host.WriteReturnToWireAsync(_channel, returned, default));
+            ScheduleWriterJob(() => _host.WriteReturnToWireAsync(_channel, returned, CancellationToken.None));
         }
 
         return ChainReply("tx.commit-ok");
@@ -1980,7 +2040,7 @@ public sealed class ChannelContext
     private bool DeliverTxPublish(TxPublish publish, List<ChannelOutcomeBasicReturn> returns)
     {
         string outcome;
-        bool complete = true;
+        var complete = true;
         if (publish.Targets.Count == 0)
         {
             if (publish.Mandatory)
@@ -2004,9 +2064,9 @@ public sealed class ChannelContext
         }
         else
         {
-            bool rejected = false;
-            bool refused = false;
-            foreach (string queue in publish.Targets)
+            var rejected = false;
+            var refused = false;
+            foreach (var queue in publish.Targets)
             {
                 if (_engine.GetQueue(_vhost, queue) is null)
                 {
@@ -2014,7 +2074,7 @@ public sealed class ChannelContext
                     continue;
                 }
 
-                EnqueueReceipt receipt = _engine.Enqueue(
+                var receipt = _engine.Enqueue(
                     _vhost, queue, publish.Header.Properties, publish.Body,
                     publish.ExchangeName, publish.RoutingKey);
                 rejected |= receipt.Rejected;
@@ -2048,7 +2108,7 @@ public sealed class ChannelContext
     /// the engine call and the settlement metric all happen now.</summary>
     private void ApplyTxSettlements(TransactionState tx)
     {
-        foreach (List<TxSettle> batch in tx.SettleBatches)
+        foreach (var batch in tx.SettleBatches)
         {
             if (batch.Count == 0)
             {
@@ -2058,7 +2118,7 @@ public sealed class ChannelContext
             List<Unacked> entries = [];
             lock (_deliveryLock)
             {
-                foreach (TxSettle item in batch)
+                foreach (var item in batch)
                 {
                     // Defensive: only serialized code removes ledger entries today
                     // (dispatch, recover, teardown), so a claimed tag is always
@@ -2082,9 +2142,9 @@ public sealed class ChannelContext
 
     private ChannelOutcome RollbackTransaction()
     {
-        TransactionState tx = _tx!;
+        var tx = _tx!;
         _tx = new TransactionState();
-        foreach (TxPublish publish in tx.Publishes)
+        foreach (var publish in tx.Publishes)
         {
             BrokerDiagnostics.StopActivity(publish.Activity, "abandoned");
         }
@@ -2149,18 +2209,18 @@ public sealed class ChannelContext
 
         if (tx is not null)
         {
-            foreach (TxPublish publish in tx.Publishes)
+            foreach (var publish in tx.Publishes)
             {
                 BrokerDiagnostics.StopActivity(publish.Activity, "abandoned");
             }
         }
 
-        foreach (Unacked entry in plan)
+        foreach (var entry in plan)
         {
             _runtime.DeliverySettled(_vhost, entry.Queue);
         }
 
-        foreach ((string queue, string tag) in consumers)
+        foreach (var (queue, tag) in consumers)
         {
             _consumerQueues.Remove(tag);
             _consumerEntries.Remove(tag);
@@ -2168,7 +2228,7 @@ public sealed class ChannelContext
         }
 
         plan.Sort((left, right) => left.Tag.CompareTo(right.Tag));
-        foreach (Unacked entry in plan)
+        foreach (var entry in plan)
         {
             _engine.Requeue(_vhost, entry.Queue, entry.Message);
         }
@@ -2191,7 +2251,7 @@ public sealed class ChannelContext
     /// class carries only select/select-ok.</summary>
     internal void ScheduleConfirmResult(long sequence, bool ack)
     {
-        AmqpMethod method = ack
+        var method = ack
             ? NewMethod("basic.ack", confirm =>
             {
                 confirm.Set("delivery-tag", sequence);
@@ -2204,13 +2264,13 @@ public sealed class ChannelContext
                 confirm.Set("requeue", false);
             });
 
-        ScheduleWriterJob(() => _host.WriteMethodToWireAsync(_channel, method, default));
+        ScheduleWriterJob(() => _host.WriteMethodToWireAsync(_channel, method, CancellationToken.None));
     }
 
     /// <summary>Schedules a mandatory-unroutable basic.return (with its content) on
     /// the same chain the confirm for that sequence rides.</summary>
     internal void ScheduleConfirmReturn(ChannelOutcomeBasicReturn returned) =>
-        ScheduleWriterJob(() => _host.WriteReturnToWireAsync(_channel, returned, default));
+        ScheduleWriterJob(() => _host.WriteReturnToWireAsync(_channel, returned, CancellationToken.None));
 
     /// <summary>Drains everything scheduled so far; the confirm loop calls this after
     /// scheduling its return/ack/nack pair.</summary>
@@ -2254,12 +2314,12 @@ public sealed class ChannelContext
                 return;
             }
 
-            int next = 0;
+            var next = 0;
             try
             {
                 while (next < batch.Count)
                 {
-                    WriterJob job = batch[next++];
+                    var job = batch[next++];
                     await job.Run();
                 }
             }
@@ -2292,7 +2352,7 @@ public sealed class ChannelContext
             _writerJobs.Clear();
         }
 
-        foreach (WriterJob job in pending)
+        foreach (var job in pending)
         {
             job.Abandon?.Invoke();
         }
@@ -2305,8 +2365,8 @@ public sealed class ChannelContext
     /// dispatches it.</summary>
     private ChannelOutcome ChainReply(string name, Action<AmqpMethod>? setFields = null)
     {
-        AmqpMethod reply = NewMethod(name, setFields);
-        ScheduleWriterJob(() => _host.WriteMethodToWireAsync(_channel, reply, default));
+        var reply = NewMethod(name, setFields);
+        ScheduleWriterJob(() => _host.WriteMethodToWireAsync(_channel, reply, CancellationToken.None));
         return ChannelOutcomeChain.Instance;
     }
 
@@ -2322,7 +2382,7 @@ public sealed class ChannelContext
             queues = [.. _consumerQueues.Values.Distinct()];
         }
 
-        foreach (string queue in queues)
+        foreach (var queue in queues)
         {
             _engine.Nudge(_vhost, queue);
         }
@@ -2391,7 +2451,7 @@ public sealed class ChannelContext
         public bool TryAdmitForDelivery(InMemoryMessage message)
         {
             long deliveryTag;
-            bool autoAck = false;
+            var autoAck = false;
             lock (owner._deliveryLock)
             {
                 // Teardown sets this under the same lock before it snapshots and
@@ -2428,7 +2488,7 @@ public sealed class ChannelContext
                         return false;
                     }
 
-                    long bytes = message.Body.LongLength;
+                    var bytes = message.Body.LongLength;
                     if (owner._prefetchSize > 0 && owner._outstandingBytes + bytes > owner._prefetchSize)
                     {
                         return false;
@@ -2443,7 +2503,7 @@ public sealed class ChannelContext
                     owner._runtime.DeliveryClaimed(owner._vhost, queueName);
                 }
 
-                AmqpMethod deliver = ChannelContext.NewMethod("basic.deliver", deliverRecord =>
+                var deliver = NewMethod("basic.deliver", deliverRecord =>
                 {
                     deliverRecord.Set("consumer-tag", consumerTag);
                     deliverRecord.Set("delivery-tag", deliveryTag);
@@ -2460,16 +2520,16 @@ public sealed class ChannelContext
                         { "queue", queueName },
                         { "auto_ack", autoAck ? "true" : "false" },
                     });
-                Activity? activity = owner._diagnostics.StartDeliverActivity(
+                var activity = owner._diagnostics.StartDeliverActivity(
                     owner._vhost, queueName, deliveryTag, message.Redelivered, message.Body.Length);
 
                 owner.ScheduleWriterJob(async () =>
                 {
-                    bool failed = false;
+                    var failed = false;
                     try
                     {
                         await owner._host.WriteDeliveryToWireAsync(
-                            owner._channel, deliver, message.Props, message.Body, default);
+                            owner._channel, deliver, message.Props, message.Body, CancellationToken.None);
                     }
                     catch (Exception ex)
                     {

@@ -198,7 +198,7 @@ public sealed class MethodRegistryTests
         {
             var schema = MethodRegistry.Schema(expected.ClassId, expected.MethodId);
             Assert.NotNull(schema);
-            Assert.Equal(expected.FullName, schema!.Name);
+            Assert.Equal(expected.FullName, schema.Name);
             Assert.True(MethodRegistry.TryGetByName(expected.FullName, out var byName));
             Assert.Same(schema, byName);
         }
@@ -272,7 +272,7 @@ public sealed class MethodRegistryTests
         var properties = MethodRegistry.ContentProperties(60);
         Assert.NotNull(properties);
         var expected = basicProperties.EnumerateArray().ToArray();
-        Assert.Equal(expected.Length, properties!.Count);
+        Assert.Equal(expected.Length, properties.Count);
         for (var i = 0; i < expected.Length; i++)
         {
             Assert.Equal(expected[i].GetProperty("name").GetString(), properties[i].Name);
@@ -310,10 +310,10 @@ public sealed class MethodRegistryTests
         Assert.Equal(Direction.ServerToClient, start.Direction);
         Assert.Equal(("version-major", WireType.Octet), (start.Fields[0].Name, start.Fields[0].Type));
         Assert.Equal(
-            new[] { "version-major", "version-minor", "server-properties", "mechanisms", "locales" },
+            ["version-major", "version-minor", "server-properties", "mechanisms", "locales"],
             start.Fields.Select(f => f.Name));
         Assert.Equal(
-            new[] { WireType.Octet, WireType.Octet, WireType.Table, WireType.Longstr, WireType.Longstr },
+            [WireType.Octet, WireType.Octet, WireType.Table, WireType.Longstr, WireType.Longstr],
             start.Fields.Select(f => f.Type));
     }
 
@@ -326,7 +326,7 @@ public sealed class MethodRegistryTests
         Assert.Equal(WireType.PackedBit, declare.Fields[2].Type); // passive, first of a 5-bit run
         Assert.Equal(WireType.DependingBit, declare.Fields[6].Type);
         Assert.Equal(("arguments", WireType.Table), (declare.Fields[^1].Name, declare.Fields[^1].Type));
-        Assert.Equal(new[] { "passive", "durable", "exclusive", "auto-delete", "nowait", "arguments" }, declare.Fields.Skip(2).Select(f => f.Name));
+        Assert.Equal(["passive", "durable", "exclusive", "auto-delete", "nowait", "arguments"], declare.Fields.Skip(2).Select(f => f.Name));
     }
 
     [Fact]
@@ -334,10 +334,10 @@ public sealed class MethodRegistryTests
     {
         var publish = MethodRegistry.Schema(60, 40)!;
         Assert.Equal(
-            new[] { "ticket", "exchange", "routing-key", "mandatory", "immediate" },
+            ["ticket", "exchange", "routing-key", "mandatory", "immediate"],
             publish.Fields.Select(f => f.Name));
         Assert.Equal(
-            new[] { WireType.Short, WireType.Shortstr, WireType.Shortstr, WireType.PackedBit, WireType.DependingBit },
+            [WireType.Short, WireType.Shortstr, WireType.Shortstr, WireType.PackedBit, WireType.DependingBit],
             publish.Fields.Select(f => f.Type));
         Assert.True(publish.HasContent);
     }
@@ -347,17 +347,16 @@ public sealed class MethodRegistryTests
     {
         var ack = MethodRegistry.Schema(60, 80)!;
         Assert.Equal(
-            new[] { new AmqpField("delivery-tag", WireType.LongLong), new AmqpField("multiple", WireType.Bit) },
+            [new AmqpField("delivery-tag", WireType.LongLong), new AmqpField("multiple", WireType.Bit)],
             ack.Fields);
 
         var nack = MethodRegistry.Schema(60, 120)!;
         Assert.Equal(
-            new[]
-            {
+            [
                 new AmqpField("delivery-tag", WireType.LongLong),
                 new AmqpField("multiple", WireType.PackedBit),
-                new AmqpField("requeue", WireType.DependingBit),
-            },
+                new AmqpField("requeue", WireType.DependingBit)
+            ],
             nack.Fields);
         Assert.False(ack.HasContent);
         Assert.False(nack.HasContent);

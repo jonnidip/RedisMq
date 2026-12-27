@@ -39,14 +39,14 @@ public sealed class BrokerCertificate : IDisposable
     {
         ArgumentNullException.ThrowIfNull(options);
 
-        string path = RequireFile(options.CertificatePath, "TLS certificate");
+        var path = RequireFile(options.CertificatePath, "TLS certificate");
         X509Certificate2 certificate;
         if (options.CertificateKeyPath is { Length: > 0 } keyPath)
         {
             RequireFile(keyPath, "TLS certificate key");
             try
             {
-                using X509Certificate2 fromPem = X509Certificate2.CreateFromPemFile(path, keyPath);
+                using var fromPem = X509Certificate2.CreateFromPemFile(path, keyPath);
                 certificate = ReloadPortable(fromPem);
             }
             catch (CryptographicException exception)
@@ -79,12 +79,12 @@ public sealed class BrokerCertificate : IDisposable
         }
 
         X509Certificate2Collection? authorities = null;
-        bool ownershipTransferred = false;
+        var ownershipTransferred = false;
         try
         {
             if (options.ClientCertificateRequired)
             {
-                string caPath = RequireFile(
+                var caPath = RequireFile(
                     options.ClientCertificateAuthorityPath, "TLS client certificate authority");
                 authorities = new X509Certificate2Collection();
                 try
@@ -116,7 +116,7 @@ public sealed class BrokerCertificate : IDisposable
                 certificate.Dispose();
                 if (authorities is not null)
                 {
-                    foreach (X509Certificate2 authority in authorities)
+                    foreach (var authority in authorities)
                     {
                         authority.Dispose();
                     }
@@ -151,7 +151,7 @@ public sealed class BrokerCertificate : IDisposable
         Certificate.Dispose();
         if (_clientAuthorities is not null)
         {
-            foreach (X509Certificate2 authority in _clientAuthorities)
+            foreach (var authority in _clientAuthorities)
             {
                 authority.Dispose();
             }
@@ -169,8 +169,8 @@ public sealed class BrokerCertificate : IDisposable
             return false;
         }
 
-        using X509Certificate2 client = certificate as X509Certificate2
-            ?? X509CertificateLoader.LoadCertificate(certificate.GetRawCertData());
+        using var client = certificate as X509Certificate2
+                           ?? X509CertificateLoader.LoadCertificate(certificate.GetRawCertData());
         using var custom = new X509Chain();
         custom.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
         custom.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
@@ -197,7 +197,7 @@ public sealed class BrokerCertificate : IDisposable
     /// lives in the platform's SslStream-compatible key set.</summary>
     private static X509Certificate2 ReloadPortable(X509Certificate2 certificate)
     {
-        byte[] pfx = certificate.Export(X509ContentType.Pkcs12);
+        var pfx = certificate.Export(X509ContentType.Pkcs12);
         return X509CertificateLoader.LoadPkcs12(pfx, password: null, KeyStorageFlags);
     }
 
@@ -209,11 +209,8 @@ public sealed class BrokerCertificate : IDisposable
                 $"TLS is enabled but no {description.ToLowerInvariant()} path is configured");
         }
 
-        if (!File.Exists(path))
-        {
-            throw new BrokerConfigurationException($"The {description.ToLowerInvariant()} '{path}' does not exist");
-        }
-
-        return path;
+        return File.Exists(path)
+            ? path
+            : throw new BrokerConfigurationException($"The {description.ToLowerInvariant()} '{path}' does not exist");
     }
 }

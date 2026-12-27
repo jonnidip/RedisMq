@@ -1,8 +1,3 @@
-using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Linq;
-using System.Threading.Tasks;
 using RedisMQ.Broker.Codec;
 using RedisMQ.Broker.Diagnostics;
 using RedisMQ.Broker.Memory;
@@ -25,7 +20,7 @@ public sealed class HealthTests
         var server = new AmqpBrokerServer(
             new BrokerServerOptions { Vhosts = ["/"] }, engine, diagnostics: diag);
 
-        BrokerHealth health = server.GetHealth();
+        var health = server.GetHealth();
 
         Assert.False(health.Live);
         Assert.False(health.Ready);
@@ -47,12 +42,12 @@ public sealed class HealthTests
         await WaitUntilAsync(
             () =>
             {
-                BrokerHealth snapshot = harness.Server.GetHealth();
+                var snapshot = harness.Server.GetHealth();
                 return snapshot.Queues.Count == 1 && snapshot.Queues[0].Ready == 1;
             },
             "the published message was not visible to health");
 
-        BrokerHealth health = harness.Server.GetHealth();
+        var health = harness.Server.GetHealth();
 
         Assert.True(health.Live);
         Assert.True(health.Ready);
@@ -72,7 +67,7 @@ public sealed class HealthTests
         await server.StartAsync();
         try
         {
-            BrokerHealth health = server.GetHealth();
+            var health = server.GetHealth();
             Assert.False(health.Ready);
             Assert.Equal("redis disconnected", health.Detail);
         }
@@ -103,21 +98,21 @@ public sealed class HealthTests
             await WaitUntilAsync(
                 () =>
                 {
-                    BrokerHealth snapshot = server.GetHealth();
+                    var snapshot = server.GetHealth();
                     return !snapshot.Live && snapshot.Detail == "listener failed";
                 },
                 "the listener accept failure was not reflected in health");
 
-            BrokerHealth health = server.GetHealth();
+            var health = server.GetHealth();
             Assert.False(health.Live);
             Assert.False(health.Ready);
             Assert.Equal("listener failed", health.Detail);
 
-            BrokerLogEntry entry = Assert.Single(
+            var entry = Assert.Single(
                 sink.Entries, e => e.Event == BrokerLogEvent.ListenerFailed);
             Assert.Equal(BrokerLogLevel.Error, entry.Level);
             Assert.Equal("listener accept failed", entry.Message);
-            IOException exception = Assert.IsType<IOException>(entry.Exception);
+            var exception = Assert.IsType<IOException>(entry.Exception);
             Assert.Equal("accept failed", exception.Message);
         }
         finally
@@ -130,7 +125,7 @@ public sealed class HealthTests
     public async Task Health_prunes_unacked_for_a_queue_deleted_while_a_delivery_is_outstanding()
     {
         using var diag = new BrokerDiagnostics("health-prune");
-        BrokerServerOptions options = DiagnosticsWireHarness.NewOptions();
+        var options = DiagnosticsWireHarness.NewOptions();
         var engine = new InMemoryEngine(options.Vhosts, diag);
         await using var harness = DiagnosticsWireHarness.Start(
             options: options,
@@ -142,12 +137,12 @@ public sealed class HealthTests
         await harness.PublishAsync(1, "", "q");
         _ = await harness.BasicGetAsync(1, "q", noAck: false);
 
-        BrokerHealth before = harness.Server.GetHealth();
+        var before = harness.Server.GetHealth();
         Assert.Equal(1, Assert.Single(before.Queues).Unacked);
 
         engine.DeleteQueue("/", "q");
 
-        BrokerHealth after = harness.Server.GetHealth();
+        var after = harness.Server.GetHealth();
         Assert.Empty(after.Queues);
         Assert.Empty(harness.Server.RuntimeState.UnackedSnapshot());
 
@@ -164,7 +159,7 @@ public sealed class HealthTests
         await server.StartAsync();
         try
         {
-            BrokerHealth health = server.GetHealth();
+            var health = server.GetHealth();
             Assert.True(health.Ready);
             Assert.Equal("custom", health.Engine.Kind);
             Assert.False(health.Engine.Durable);
@@ -178,7 +173,7 @@ public sealed class HealthTests
 
     private static async Task WaitUntilAsync(Func<bool> condition, string description)
     {
-        DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+        var deadline = DateTime.UtcNow.AddSeconds(5);
         while (DateTime.UtcNow < deadline)
         {
             if (condition())

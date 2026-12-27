@@ -37,54 +37,44 @@ internal static class Gate
 
         void CheckMinimum(string thresholdKey, string metricKey)
         {
-            if (!thresholds.TryGetValue(thresholdKey, out double minimum))
-            {
+            if (!thresholds.TryGetValue(thresholdKey, out var minimum))
                 return;
-            }
 
-            if (!metrics.TryGetValue(metricKey, out double actual))
+            if (!metrics.TryGetValue(metricKey, out var actual))
             {
                 failures.Add($"{metricKey} is missing from the metrics");
                 return;
             }
 
             if (actual < minimum)
-            {
                 failures.Add($"{metricKey} {Format(actual)} is below the required {Format(minimum)}");
-            }
         }
 
         void CheckMaximum(string thresholdKey, string metricKey)
         {
-            if (!thresholds.TryGetValue(thresholdKey, out double maximum))
-            {
+            if (!thresholds.TryGetValue(thresholdKey, out var maximum))
                 return;
-            }
 
-            if (!metrics.TryGetValue(metricKey, out double actual))
+            if (!metrics.TryGetValue(metricKey, out var actual))
             {
                 failures.Add($"{metricKey} is missing from the metrics");
                 return;
             }
 
-            if (actual > maximum)
-            {
+            if (actual > maximum) 
                 failures.Add($"{metricKey} {Format(actual)} exceeds the allowed {Format(maximum)}");
-            }
         }
 
         void CheckZero(string metricKey)
         {
-            if (!metrics.TryGetValue(metricKey, out double actual))
+            if (!metrics.TryGetValue(metricKey, out var actual))
             {
                 failures.Add($"{metricKey} is missing from the metrics");
                 return;
             }
 
-            if (actual != 0)
-            {
+            if (actual != 0) 
                 failures.Add($"{metricKey} is {Format(actual)}, expected zero");
-            }
         }
     }
 
@@ -138,37 +128,32 @@ internal static class PerfReport
 
     public static async Task WriteAsync(string path, PerfReportDocument report, CancellationToken ct)
     {
-        string fullPath = Path.GetFullPath(path);
-        string? directory = Path.GetDirectoryName(fullPath);
-        if (!string.IsNullOrEmpty(directory))
-        {
+        var fullPath = Path.GetFullPath(path);
+        var directory = Path.GetDirectoryName(fullPath);
+        if (!string.IsNullOrEmpty(directory)) 
             Directory.CreateDirectory(directory);
-        }
 
         await File.WriteAllTextAsync(fullPath, JsonSerializer.Serialize(report, JsonOptions), ct);
     }
 
     public static void Print(PerfReportDocument report, string reportPath)
     {
-        foreach (ScenarioResult result in report.Results)
+        foreach (var result in report.Results)
         {
             Console.WriteLine();
             Console.WriteLine($"[{result.Name}] {(result.Passed ? "PASS" : "FAIL")}");
-            foreach (KeyValuePair<string, double> metric in result.Metrics.OrderBy(pair => pair.Key, StringComparer.Ordinal))
-            {
+            foreach (var metric in result.Metrics.OrderBy(pair => pair.Key, StringComparer.Ordinal)) 
                 Console.WriteLine($"  {metric.Key,-24} {metric.Value,14:0.###}");
-            }
 
             if (result.Thresholds.Count > 0)
             {
                 Console.WriteLine(
-                    "  thresholds               " +
-                    string.Join(
+                    $"  thresholds               {string.Join(
                         ", ",
-                        result.Thresholds.Select(pair => $"{pair.Key}={pair.Value:0.###}")));
+                        result.Thresholds.Select(pair => $"{pair.Key}={pair.Value:0.###}"))}");
             }
 
-            foreach (string failure in result.Failures)
+            foreach (var failure in result.Failures)
             {
                 Console.WriteLine($"  FAILURE: {failure}");
             }

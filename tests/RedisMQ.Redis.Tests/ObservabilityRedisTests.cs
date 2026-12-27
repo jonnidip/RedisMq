@@ -1,12 +1,7 @@
-using System;
-using System.Collections.Generic;
 using System.Diagnostics.Metrics;
-using System.Linq;
-using System.Threading.Tasks;
 using RedisMQ.Broker.Codec;
 using RedisMQ.Broker.Diagnostics;
 using RedisMQ.Broker.Memory;
-using RedisMQ.Redis;
 using StackExchange.Redis;
 using Xunit;
 
@@ -21,17 +16,17 @@ public sealed class ObservabilityRedisTests
     [Fact]
     public async Task Mirror_failure_is_counted_logged_once_and_recovery_is_logged()
     {
-        IDatabase db = TryConnectRedis();
+        var db = TryConnectRedis();
         var sink = new RedisRecordingLogSink();
         using var diag = new BrokerDiagnostics("redis1", sink);
         using var meter = new RedisMeterCollector();
-        string vhost = $"/obs-mirror-{Guid.NewGuid():N}";
+        var vhost = $"/obs-mirror-{Guid.NewGuid():N}";
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 16,
             enforceEvictionGate: false, diagnostics: diag);
         engine.WriteOverrideForTest = _ => throw new InvalidOperationException("mirror down");
 
-        EnqueueReceipt failed = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
+        var failed = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
         Assert.False(await failed.Durable);
         await WaitUntilAsync(
             () => meter.For("redismq.redis.mirror.commands")
@@ -39,7 +34,7 @@ public sealed class ObservabilityRedisTests
             "the mirror failure was not counted");
 
         engine.WriteOverrideForTest = null;
-        EnqueueReceipt recovered = engine.Enqueue(vhost, "q", new ContentProperties(), [2], "", "q");
+        var recovered = engine.Enqueue(vhost, "q", new ContentProperties(), [2], "", "q");
         Assert.True(await recovered.Durable);
 
         Assert.Single(sink.Entries, e =>
@@ -52,17 +47,17 @@ public sealed class ObservabilityRedisTests
     [Fact]
     public async Task Saturated_drainer_refuses_the_publish_and_counts_it()
     {
-        IDatabase db = TryConnectRedis();
+        var db = TryConnectRedis();
         using var diag = new BrokerDiagnostics("redis2");
         using var meter = new RedisMeterCollector();
-        string vhost = $"/obs-sat-{Guid.NewGuid():N}";
+        var vhost = $"/obs-sat-{Guid.NewGuid():N}";
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 1,
             enforceEvictionGate: false, diagnostics: diag);
-        Assert.True(engine.DrainerSlotsForTest!.Wait(0, TestContext.Current.CancellationToken));
+        Assert.True(await engine.DrainerSlotsForTest!.WaitAsync(0, TestContext.Current.CancellationToken));
         try
         {
-            EnqueueReceipt refused = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
+            var refused = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
             Assert.Equal(0UL, refused.EnvelopeId);
             Assert.False(await refused.Durable);
         }
@@ -78,10 +73,10 @@ public sealed class ObservabilityRedisTests
     [Fact]
     public async Task Drainer_channel_drop_is_counted_without_flipping_health()
     {
-        IDatabase db = TryConnectRedis();
+        var db = TryConnectRedis();
         using var diag = new BrokerDiagnostics("redis3");
         using var meter = new RedisMeterCollector();
-        string vhost = $"/obs-drop-{Guid.NewGuid():N}";
+        var vhost = $"/obs-drop-{Guid.NewGuid():N}";
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 16,
             enforceEvictionGate: false, diagnostics: diag);
@@ -89,11 +84,11 @@ public sealed class ObservabilityRedisTests
 
         engine.DeclareExchange(new ExchangeInfo(vhost, "x", "direct"));
 
-        MeasurementRecord dropped = Assert.Single(
+        var dropped = Assert.Single(
             meter.For("redismq.redis.mirror.dropped"),
             r => r.Tags["broker.instance"] is "redis3");
         Assert.Equal("channel_full", dropped.Tags["reason"]);
-        EngineHealth health = engine.GetEngineHealth();
+        var health = engine.GetEngineHealth();
         Assert.True(health.Durable);
         Assert.True(health.RedisConnected);
         Assert.Equal(1, health.MirrorDropped);
@@ -102,13 +97,13 @@ public sealed class ObservabilityRedisTests
     [Fact]
     public async Task Redis_health_reports_connected_and_depth()
     {
-        IDatabase db = TryConnectRedis();
+        var db = TryConnectRedis();
         using var diag = new BrokerDiagnostics("redis4");
-        string vhost = $"/obs-health-{Guid.NewGuid():N}";
+        var vhost = $"/obs-health-{Guid.NewGuid():N}";
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 16,
             enforceEvictionGate: false, diagnostics: diag);
-        EngineHealth health = engine.GetEngineHealth();
+        var health = engine.GetEngineHealth();
         Assert.Equal("redis", health.Kind);
         Assert.True(health.Durable);
         Assert.True(health.RedisConnected);
@@ -119,10 +114,10 @@ public sealed class ObservabilityRedisTests
     [Fact]
     public async Task Replay_counts_restored_messages()
     {
-        IDatabase db = TryConnectRedis();
+        var db = TryConnectRedis();
         using var diag = new BrokerDiagnostics("redis5");
         using var meter = new RedisMeterCollector();
-        string vhost = $"/obs-replay-{Guid.NewGuid():N}";
+        var vhost = $"/obs-replay-{Guid.NewGuid():N}";
         await using (var writer = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 16, enforceEvictionGate: false))
         {
@@ -140,10 +135,10 @@ public sealed class ObservabilityRedisTests
     [Fact]
     public async Task Dispose_counts_queued_writes_as_shutdown_drops()
     {
-        IDatabase db = TryConnectRedis();
+        var db = TryConnectRedis();
         using var diag = new BrokerDiagnostics("redis6");
         using var meter = new RedisMeterCollector();
-        string vhost = $"/obs-shutdown-{Guid.NewGuid():N}";
+        var vhost = $"/obs-shutdown-{Guid.NewGuid():N}";
         // Batch size 1 keeps one command in flight so the two behind it stay queued
         // when disposal cancels the loop; with a larger batch they would all be
         // issued together and none would be abandoned.
@@ -154,8 +149,8 @@ public sealed class ObservabilityRedisTests
         engine.WriteOverrideForTest = _ => gate.Task;
 
         _ = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
-        EnqueueReceipt second = engine.Enqueue(vhost, "q", new ContentProperties(), [2], "", "q");
-        EnqueueReceipt third = engine.Enqueue(vhost, "q", new ContentProperties(), [3], "", "q");
+        var second = engine.Enqueue(vhost, "q", new ContentProperties(), [2], "", "q");
+        var third = engine.Enqueue(vhost, "q", new ContentProperties(), [3], "", "q");
 
         // Wait until the drainer holds the first command, so the two behind it are
         // deterministically still queued when disposal cancels the loop.
@@ -163,7 +158,7 @@ public sealed class ObservabilityRedisTests
             () => engine.GetEngineHealth().DrainerDepth == 2,
             "the drainer did not take the first command");
 
-        ValueTask disposal = engine.DisposeAsync();
+        var disposal = engine.DisposeAsync();
         gate.SetResult(true);
         await disposal;
 
@@ -180,17 +175,17 @@ public sealed class ObservabilityRedisTests
     [Fact]
     public async Task Drainer_records_batch_size()
     {
-        IDatabase db = TryConnectRedis();
+        var db = TryConnectRedis();
         using var diag = new BrokerDiagnostics("redis-batch");
         using var meter = new RedisMeterCollector();
-        string vhost = $"/obs-batch-{Guid.NewGuid():N}";
+        var vhost = $"/obs-batch-{Guid.NewGuid():N}";
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 64,
             enforceEvictionGate: false, diagnostics: diag, drainerBatchSize: 16);
 
-        for (int i = 0; i < 32; i++)
+        for (var i = 0; i < 32; i++)
         {
-            EnqueueReceipt receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [(byte)i], "", "q");
+            var receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [(byte)i], "", "q");
             Assert.True(await receipt.Durable);
         }
 
@@ -205,17 +200,17 @@ public sealed class ObservabilityRedisTests
     [Fact]
     public async Task FailFast_refuses_publish_before_memory_when_redis_is_disconnected()
     {
-        IDatabase db = TryConnectRedis();
+        var db = TryConnectRedis();
         using var diag = new BrokerDiagnostics("gate1");
         using var meter = new RedisMeterCollector();
-        string vhost = $"/gate-{Guid.NewGuid():N}";
+        var vhost = $"/gate-{Guid.NewGuid():N}";
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 16,
             enforceEvictionGate: false, diagnostics: diag);
         engine.DeclareQueue(new QueueInfo(vhost, "q"));
         engine.IsConnectedForTest = () => false;
 
-        EnqueueReceipt refused = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
+        var refused = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
 
         Assert.Equal(0UL, refused.EnvelopeId);
         Assert.False(await refused.Durable);
@@ -228,8 +223,8 @@ public sealed class ObservabilityRedisTests
     [Fact]
     public async Task BestEffort_lands_the_message_in_memory_when_redis_is_disconnected()
     {
-        IDatabase db = TryConnectRedis();
-        string vhost = $"/gate-best-{Guid.NewGuid():N}";
+        var db = TryConnectRedis();
+        var vhost = $"/gate-best-{Guid.NewGuid():N}";
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 16,
             enforceEvictionGate: false,
@@ -242,11 +237,11 @@ public sealed class ObservabilityRedisTests
         engine.IsConnectedForTest = () => false;
         engine.WriteOverrideForTest = _ => throw new InvalidOperationException("redis down");
 
-        EnqueueReceipt receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
+        var receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
 
         Assert.NotEqual(0UL, receipt.EnvelopeId);
         Assert.False(await receipt.Durable);
-        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet(vhost, "q", out InMemoryMessage? claimed, out _));
+        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet(vhost, "q", out var claimed, out _));
         Assert.Equal([1], claimed!.Body);
     }
 
@@ -255,7 +250,7 @@ public sealed class ObservabilityRedisTests
     {
         await using var engine = new RedisStreamRouteEngine(null!, ["/"], replayOnStart: false);
 
-        EnqueueReceipt receipt = engine.Enqueue("/", "q", new ContentProperties(), [1], "", "q");
+        var receipt = engine.Enqueue("/", "q", new ContentProperties(), [1], "", "q");
 
         Assert.NotEqual(0UL, receipt.EnvelopeId);
         Assert.True(await receipt.Durable);
@@ -264,10 +259,10 @@ public sealed class ObservabilityRedisTests
     [Fact]
     public async Task Transient_mirror_failure_is_retried_until_success()
     {
-        IDatabase db = TryConnectRedis();
+        var db = TryConnectRedis();
         using var diag = new BrokerDiagnostics("retry1");
         using var meter = new RedisMeterCollector();
-        string vhost = $"/retry-{Guid.NewGuid():N}";
+        var vhost = $"/retry-{Guid.NewGuid():N}";
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 16,
             enforceEvictionGate: false, diagnostics: diag,
@@ -276,7 +271,7 @@ public sealed class ObservabilityRedisTests
                 RetryCount = 2,
                 RetryDelay = TimeSpan.FromMilliseconds(1),
             });
-        int attempts = 0;
+        var attempts = 0;
         engine.WriteOverrideForTest = _ =>
         {
             if (Interlocked.Increment(ref attempts) <= 2)
@@ -287,7 +282,7 @@ public sealed class ObservabilityRedisTests
             return Task.CompletedTask;
         };
 
-        EnqueueReceipt receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
+        var receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
 
         Assert.True(await receipt.Durable);
         Assert.Equal(3, Volatile.Read(ref attempts));
@@ -299,8 +294,8 @@ public sealed class ObservabilityRedisTests
     [Fact]
     public async Task Topology_retries_keep_declarations_in_order()
     {
-        IDatabase db = TryConnectRedis();
-        string vhost = $"/topology-order-{Guid.NewGuid():N}";
+        var db = TryConnectRedis();
+        var vhost = $"/topology-order-{Guid.NewGuid():N}";
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 16,
             enforceEvictionGate: false,
@@ -313,7 +308,7 @@ public sealed class ObservabilityRedisTests
 
         var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        int attempts = 0;
+        var attempts = 0;
         engine.WriteOverrideForTest = async command =>
         {
             if (command.Kind == WriteCommandKind.DeclareExchange)
@@ -348,11 +343,11 @@ public sealed class ObservabilityRedisTests
         engine.DeclareQueue(new QueueInfo(vhost, "q", MaxLength: 9));
         release.TrySetResult();
 
-        string topologyKey = RedisKeys.TopologyKey(vhost);
+        var topologyKey = RedisKeys.TopologyKey(vhost);
         await WaitUntilAsync(
             async () => await db.StreamLengthAsync(topologyKey) == 2,
             "both declares were mirrored");
-        List<Dictionary<string, string>> entries = await ReadTopologyAsync(db, vhost);
+        var entries = await ReadTopologyAsync(db, vhost);
         Assert.Equal(
             ["7", "9"],
             entries
@@ -364,10 +359,10 @@ public sealed class ObservabilityRedisTests
     [Fact]
     public async Task Permanent_transient_failure_nacks_after_the_retry_budget()
     {
-        IDatabase db = TryConnectRedis();
+        var db = TryConnectRedis();
         using var diag = new BrokerDiagnostics("retry2");
         using var meter = new RedisMeterCollector();
-        string vhost = $"/retry-perm-{Guid.NewGuid():N}";
+        var vhost = $"/retry-perm-{Guid.NewGuid():N}";
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 16,
             enforceEvictionGate: false, diagnostics: diag,
@@ -376,14 +371,14 @@ public sealed class ObservabilityRedisTests
                 RetryCount = 2,
                 RetryDelay = TimeSpan.FromMilliseconds(1),
             });
-        int attempts = 0;
+        var attempts = 0;
         engine.WriteOverrideForTest = _ =>
         {
             Interlocked.Increment(ref attempts);
             throw new RedisConnectionException(ConnectionFailureType.UnableToConnect, "still down");
         };
 
-        EnqueueReceipt receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
+        var receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
 
         Assert.False(await receipt.Durable);
         Assert.Equal(3, Volatile.Read(ref attempts));
@@ -395,10 +390,10 @@ public sealed class ObservabilityRedisTests
     [Fact]
     public async Task Non_transient_mirror_failure_is_not_retried()
     {
-        IDatabase db = TryConnectRedis();
+        var db = TryConnectRedis();
         using var diag = new BrokerDiagnostics("retry3");
         using var meter = new RedisMeterCollector();
-        string vhost = $"/retry-perm2-{Guid.NewGuid():N}";
+        var vhost = $"/retry-perm2-{Guid.NewGuid():N}";
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 16,
             enforceEvictionGate: false, diagnostics: diag,
@@ -407,14 +402,14 @@ public sealed class ObservabilityRedisTests
                 RetryCount = 2,
                 RetryDelay = TimeSpan.FromMilliseconds(1),
             });
-        int attempts = 0;
+        var attempts = 0;
         engine.WriteOverrideForTest = _ =>
         {
             Interlocked.Increment(ref attempts);
             throw new RedisServerException("wrong type");
         };
 
-        EnqueueReceipt receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
+        var receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
 
         Assert.False(await receipt.Durable);
         Assert.Equal(1, Volatile.Read(ref attempts));
@@ -425,8 +420,8 @@ public sealed class ObservabilityRedisTests
     [Fact]
     public async Task Mirror_state_reports_disconnected_degraded_and_recovered()
     {
-        IDatabase db = TryConnectRedis();
-        string vhost = $"/health-state-{Guid.NewGuid():N}";
+        var db = TryConnectRedis();
+        var vhost = $"/health-state-{Guid.NewGuid():N}";
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 16,
             enforceEvictionGate: false,
@@ -442,7 +437,7 @@ public sealed class ObservabilityRedisTests
 
         engine.WriteOverrideForTest = null;
         Assert.True(await engine.Enqueue(vhost, "q", new ContentProperties(), [2], "", "q").Durable);
-        EngineHealth recovered = engine.GetEngineHealth();
+        var recovered = engine.GetEngineHealth();
         Assert.Equal("healthy", recovered.MirrorState);
         Assert.NotNull(recovered.LastRecoveryUtc);
     }
@@ -452,16 +447,16 @@ public sealed class ObservabilityRedisTests
     private static async Task<List<Dictionary<string, string>>> ReadTopologyAsync(
         IDatabase db, string vhost)
     {
-        RedisResult result = await db.ExecuteAsync("XRANGE", RedisKeys.TopologyKey(vhost), "-", "+");
+        var result = await db.ExecuteAsync("XRANGE", RedisKeys.TopologyKey(vhost), "-", "+");
         List<Dictionary<string, string>> entries = [];
-        for (int i = 0; i < result.Length; i++)
+        for (var i = 0; i < result.Length; i++)
         {
             var entry = result[i];
             var fields = (string[])entry[1]!;
             Dictionary<string, string> dict = new(StringComparer.Ordinal);
-            for (int j = 0; j < fields.Length; j += 2)
+            for (var j = 0; j < fields.Length; j += 2)
             {
-                dict[fields[j]!] = fields[j + 1]!;
+                dict[fields[j]] = fields[j + 1];
             }
 
             entries.Add(dict);
@@ -472,7 +467,7 @@ public sealed class ObservabilityRedisTests
 
     private static async Task WaitUntilAsync(Func<Task<bool>> condition, string description)
     {
-        DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+        var deadline = DateTime.UtcNow.AddSeconds(5);
         while (DateTime.UtcNow < deadline)
         {
             if (await condition())
@@ -488,7 +483,7 @@ public sealed class ObservabilityRedisTests
 
     private static async Task WaitUntilAsync(Func<bool> condition, string description)
     {
-        DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+        var deadline = DateTime.UtcNow.AddSeconds(5);
         while (DateTime.UtcNow < deadline)
         {
             if (condition())
@@ -549,7 +544,7 @@ internal sealed class RedisMeterCollector : IDisposable
         ReadOnlySpan<KeyValuePair<string, object?>> tags)
     {
         Dictionary<string, object?> copy = new(StringComparer.Ordinal);
-        foreach (KeyValuePair<string, object?> tag in tags)
+        foreach (var tag in tags)
         {
             copy[tag.Key] = tag.Value;
         }

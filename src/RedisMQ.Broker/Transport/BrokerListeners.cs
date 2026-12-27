@@ -43,7 +43,7 @@ public static class BrokerListeners
 
     private static void DisposeAll(List<IListenerTransport> listeners)
     {
-        foreach (IListenerTransport listener in listeners)
+        foreach (var listener in listeners)
         {
             if (listener is IAsyncDisposable disposable)
             {

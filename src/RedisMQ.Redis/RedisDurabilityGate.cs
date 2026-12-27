@@ -31,8 +31,8 @@ public static class RedisDurabilityGate
                 "set maxmemory-policy noeviction."));
         }
 
-        bool aofUnsafe = capabilities.AofEnabled == false
-            || string.Equals(capabilities.AofFsync, "no", StringComparison.OrdinalIgnoreCase);
+        var aofUnsafe = capabilities.AofEnabled == false
+                        || string.Equals(capabilities.AofFsync, "no", StringComparison.OrdinalIgnoreCase);
 
         if (aofUnsafe && capabilities.Profile == RedisDeploymentProfile.Standard)
         {
@@ -66,15 +66,15 @@ public static class RedisDurabilityGate
             return;
         }
 
-        IReadOnlyList<RedisDurabilityIssue> issues = Evaluate(capabilities);
+        var issues = Evaluate(capabilities);
         if (issues.Count == 0)
         {
             return;
         }
 
-        string profile = capabilities.Profile.ToString().ToLowerInvariant();
-        string details = string.Join(" ", issues.Select(issue => issue.Detail));
-        string message =
+        var profile = capabilities.Profile.ToString().ToLowerInvariant();
+        var details = string.Join(" ", issues.Select(issue => issue.Detail));
+        var message =
             $"Redis profile '{profile}' failed the durability gate: {details} " +
             "Configure Redis safely or set the durability policy to Warn or Off.";
 

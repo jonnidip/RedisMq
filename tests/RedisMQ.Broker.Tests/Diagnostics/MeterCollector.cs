@@ -83,7 +83,7 @@ internal sealed class MeterCollector : IDisposable
         ReadOnlySpan<KeyValuePair<string, object?>> tags)
     {
         Dictionary<string, object?> copy = new(StringComparer.Ordinal);
-        foreach (KeyValuePair<string, object?> tag in tags)
+        foreach (var tag in tags)
         {
             copy[tag.Key] = tag.Value;
         }

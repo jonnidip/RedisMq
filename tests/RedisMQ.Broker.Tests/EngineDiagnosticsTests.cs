@@ -19,7 +19,7 @@ public sealed class EngineDiagnosticsTests
         engine.Enqueue("/", "q", new ContentProperties(), [1], "", "q");
         engine.RegisterConsumer("/", "q", new RefusingConsumer("ctag"));
 
-        QueueSnapshot snapshot = Assert.Single(engine.QueueSnapshots());
+        var snapshot = Assert.Single(engine.QueueSnapshots());
         Assert.Equal("/", snapshot.Vhost);
         Assert.Equal("q", snapshot.Name);
         Assert.Equal(1, snapshot.Ready);
@@ -32,7 +32,7 @@ public sealed class EngineDiagnosticsTests
     {
         using var engine = new InMemoryEngine(["/"], new BrokerDiagnostics("engine2"));
 
-        EngineHealth health = engine.GetEngineHealth();
+        var health = engine.GetEngineHealth();
 
         Assert.Equal("memory", health.Kind);
         Assert.False(health.Durable);
@@ -50,7 +50,7 @@ public sealed class EngineDiagnosticsTests
         engine.DeclareQueue(new QueueInfo("/", "q"));
         engine.Enqueue("/", "q", new ContentProperties(), [1], "", "q");
 
-        MeasurementRecord ready = Assert.Single(
+        var ready = Assert.Single(
             meter.ObserveGauges("redismq.messages.ready"),
             r => r.Tags["broker.instance"] is "engine3" && r.Tags["queue"] is "q");
 

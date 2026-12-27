@@ -1,7 +1,3 @@
-using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Linq;
 using System.Xml.Linq;
 using Xunit;
 
@@ -17,24 +13,24 @@ public sealed class DockerfileTests
     [Fact]
     public void Dockerfile_copies_every_referenced_project_before_restore()
     {
-        string root = FindRepositoryRoot();
-        string[] lines = File.ReadAllLines(Path.Combine(root, "Dockerfile"));
+        var root = FindRepositoryRoot();
+        var lines = File.ReadAllLines(Path.Combine(root, "Dockerfile"));
 
-        int restore = Array.FindIndex(
+        var restore = Array.FindIndex(
             lines,
             line => line.TrimStart().StartsWith("RUN dotnet restore", StringComparison.Ordinal));
         Assert.True(restore > 0, "The Dockerfile must COPY project files before 'dotnet restore'.");
 
-        string preRestore = string.Join(
+        var preRestore = string.Join(
             "\n",
             lines.Take(restore).Select(line => line.Replace('\\', '/')));
 
-        List<string> referenced = ReferencedProjects(
+        var referenced = ReferencedProjects(
             Path.Combine(root, "samples", "RedisMQ.Host", "RedisMQ.Host.csproj"),
             root);
 
         Assert.NotEmpty(referenced);
-        foreach (string project in referenced)
+        foreach (var project in referenced)
         {
             Assert.Contains(project, preRestore, StringComparison.Ordinal);
         }
@@ -49,15 +45,15 @@ public sealed class DockerfileTests
 
         while (pending.Count > 0)
         {
-            string current = pending.Dequeue();
+            var current = pending.Dequeue();
             if (!seen.Add(current))
             {
                 continue;
             }
 
-            foreach (XElement reference in XDocument.Load(current).Descendants("ProjectReference"))
+            foreach (var reference in XDocument.Load(current).Descendants("ProjectReference"))
             {
-                string? include = reference.Attribute("Include")?.Value;
+                var include = reference.Attribute("Include")?.Value;
                 if (include is null)
                 {
                     continue;
@@ -65,7 +61,7 @@ public sealed class DockerfileTests
 
                 // MSBuild writes Include with backslashes; on Unix those are ordinary
                 // filename characters, so normalize before resolving.
-                string resolved = Path.GetFullPath(
+                var resolved = Path.GetFullPath(
                     Path.Combine(Path.GetDirectoryName(current)!, include.Replace('\\', '/')));
                 result.Add(Path.GetRelativePath(root, resolved).Replace('\\', '/'));
                 pending.Enqueue(resolved);

@@ -1,11 +1,10 @@
-using RedisMQ.Broker.Diagnostics;
 using RedisMQ.Broker.Server;
 using RedisMQ.Hosting;
 
-WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
+var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddRedisMQBroker(builder.Configuration);
 
-WebApplication app = builder.Build();
+var app = builder.Build();
 
 app.MapGet("/", (IConfiguration configuration) =>
     Results.Text(
@@ -14,13 +13,13 @@ app.MapGet("/", (IConfiguration configuration) =>
 
 app.MapGet("/livez", (AmqpBrokerServer server) =>
 {
-    BrokerHealth health = server.GetHealth();
+    var health = server.GetHealth();
     return health.Live ? Results.Ok() : Results.StatusCode(503);
 });
 
 app.MapGet("/healthz", (AmqpBrokerServer server) =>
 {
-    BrokerHealth health = server.GetHealth();
+    var health = server.GetHealth();
     return Results.Json(health, statusCode: health.Ready ? 200 : 503);
 });
 

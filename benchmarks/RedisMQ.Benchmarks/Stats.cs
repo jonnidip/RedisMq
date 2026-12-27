@@ -7,13 +7,11 @@ internal static class Stats
     public static double Percentile(IReadOnlyList<double> values, double percent)
     {
         if (values.Count == 0)
-        {
             return 0;
-        }
 
         double[] sorted = [.. values];
         Array.Sort(sorted);
-        int rank = Math.Clamp(
+        var rank = Math.Clamp(
             (int)Math.Ceiling(percent / 100.0 * sorted.Length) - 1,
             0,
             sorted.Length - 1);

@@ -21,7 +21,7 @@ public sealed class BrokerTlsOptionsValidationTests
             },
         };
 
-        BrokerConfigurationException failure = Assert.Throws<BrokerConfigurationException>(
+        var failure = Assert.Throws<BrokerConfigurationException>(
             () => options.Validate());
         Assert.Contains("HandshakeTimeout", failure.Message, StringComparison.Ordinal);
     }

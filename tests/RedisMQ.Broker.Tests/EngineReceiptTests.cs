@@ -12,8 +12,8 @@ public sealed class EngineReceiptTests
         var engine = new InMemoryEngine(["/"]);
         engine.DeclareQueue(new QueueInfo("/", "q"));
 
-        EnqueueReceipt first = engine.Enqueue("/", "q", new ContentProperties(), [1], "fex", "rk");
-        EnqueueReceipt second = engine.Enqueue("/", "q", new ContentProperties(), [2], "fex", "rk");
+        var first = engine.Enqueue("/", "q", new ContentProperties(), [1], "fex", "rk");
+        var second = engine.Enqueue("/", "q", new ContentProperties(), [2], "fex", "rk");
 
         Assert.Equal(1UL, first.EnvelopeId);
         Assert.Equal(2UL, second.EnvelopeId);
@@ -29,7 +29,7 @@ public sealed class EngineReceiptTests
 
         engine.Enqueue("/", "q", new ContentProperties(), [1], "fex", "rk");
         engine.Enqueue("/", "q", new ContentProperties(), [2], "fex", "rk");
-        EnqueueReceipt third = engine.Enqueue("/", "q", new ContentProperties(), [3], "fex", "rk");
+        var third = engine.Enqueue("/", "q", new ContentProperties(), [3], "fex", "rk");
 
         Assert.Equal(3UL, third.EnvelopeId);
         Assert.Equal([1UL], third.DroppedEnvelopeIds);
@@ -44,7 +44,7 @@ public sealed class EngineReceiptTests
         engine.ReplayEnqueue("/", "q", new InMemoryMessage(
             new ContentProperties(), [9], "fex", "rk", EnvelopeId: 100));
 
-        EnqueueReceipt receipt = engine.Enqueue("/", "q", new ContentProperties(), [1], "fex", "rk");
+        var receipt = engine.Enqueue("/", "q", new ContentProperties(), [1], "fex", "rk");
 
         Assert.Equal(101UL, receipt.EnvelopeId);
     }

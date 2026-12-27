@@ -1,7 +1,6 @@
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Diagnostics;
-using System.IO.Pipelines;
 using System.Text;
 using System.Threading.Channels;
 using RedisMQ.Broker.Codec;
@@ -257,14 +256,14 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
         {
             // Connection end sweeps the survivors: every live channel's consumers die
             // and requeue their unacked deliveries (RabbitMQ's connection-cleanup).
-            foreach (ChannelContext channel in _channels.Values)
+            foreach (var channel in _channels.Values)
             {
                 channel.MarkClosed("connection");
             }
 
             if (!_disposed)
             {
-                foreach (ChannelContext channel in _channels.Values)
+                foreach (var channel in _channels.Values)
                 {
                     channel.TearDownActiveConsumers();
                 }
@@ -303,12 +302,12 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
         _timer?.Dispose();
         _consumerTimeoutTimer?.Dispose();
         _handshakeCts.CancelAfter(Timeout.InfiniteTimeSpan);
-        _stopCts.Cancel();
-        _heartbeatCts.Cancel();
+        await _stopCts.CancelAsync();
+        await _heartbeatCts.CancelAsync();
 
         // Confirm loop: stop admitting, unblock a pump parked in EnqueueConfirm, then
         // let the loop observe cancellation before the transport goes away.
-        _confirmCts?.Cancel();
+        await _confirmCts?.CancelAsync();
         _confirmQueue?.Writer.TryComplete();
         try
         {
@@ -346,7 +345,7 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
         const int headerLength = 8;
         while (true)
         {
-            ReadResult read = await _transport.Reader.ReadAsync(ct);
+            var read = await _transport.Reader.ReadAsync(ct);
             var buffer = read.Buffer;
             if (buffer.Length < headerLength)
             {
@@ -361,7 +360,7 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
 
             Span<byte> header = stackalloc byte[headerLength];
             buffer.Slice(0, headerLength).CopyTo(header);
-            bool matches = header.SequenceEqual(ProtocolHeaderBytes);
+            var matches = header.SequenceEqual(ProtocolHeaderBytes);
             _transport.Reader.AdvanceTo(matches ? buffer.Slice(0, headerLength).End : buffer.End);
             if (!matches)
             {
@@ -414,7 +413,7 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
             // transition stays single-threaded with the frame dispatch.
             await ProcessTimedOutChannelsAsync(ct);
 
-            ReadResult read = await _transport.Reader.ReadAsync(ct);
+            var read = await _transport.Reader.ReadAsync(ct);
             if (read.IsCanceled)
             {
                 if (read.IsCompleted)
@@ -461,11 +460,12 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
                 // non-zero channel is an unexpected_frame with the reader's own
                 // wording, in any state (rabbit_reader has no clause that accepts one).
                 return frame.Channel == 0
-                    ? true
-                    : await CloseConnectionAsync(
-                        AmqpConstants.UnexpectedFrame,
-                        UnexpectedFrameText(frame.Type, frame.Payload.Span),
-                        0, 0, ct);
+                       || await CloseConnectionAsync(
+                                            AmqpConstants.UnexpectedFrame,
+                                            UnexpectedFrameText(frame.Type, frame.Payload.Span),
+                                            0,
+                                            0,
+                                            ct);
             case AmqpFrame.FrameMethod:
                 return await HandleMethodFrameAsync(frame, ct);
             case AmqpFrame.FrameHeader:
@@ -486,10 +486,10 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
             return $"UNEXPECTED_FRAME - type {frameType}, all octets = <<>>";
         }
 
-        int shown = Math.Min(payload.Length, 16);
+        var shown = Math.Min(payload.Length, 16);
         var snippet = new StringBuilder(shown * 6 + 4);
         snippet.Append("<<");
-        for (int index = 0; index < shown; index++)
+        for (var index = 0; index < shown; index++)
         {
             if (index > 0)
             {
@@ -500,7 +500,7 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
         }
 
         snippet.Append(">>");
-        string phrase = payload.Length <= 16 ? "all octets" : "first 16 octets";
+        var phrase = payload.Length <= 16 ? "all octets" : "first 16 octets";
         return $"UNEXPECTED_FRAME - type {frameType}, {phrase} = {snippet}";
     }
 
@@ -530,7 +530,7 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
             return true;
         }
 
-        ChannelContext? known = _channels.TryGetValue(frame.Channel, out ChannelContext? found) ? found : null;
+        var known = _channels.TryGetValue(frame.Channel, out var found) ? found : null;
         if (known is not null && known.IsMourning)
         {
             return true; // the mourning catch-all discards content with no reply
@@ -561,8 +561,8 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
     private async Task<bool> HandleMethodFrameAsync(AmqpFrame frame, CancellationToken ct)
     {
         var payload = new ByteReader(frame.Payload.Span);
-        ushort classId = payload.ReadUShort();
-        ushort methodId = payload.ReadUShort();
+        var classId = payload.ReadUShort();
+        var methodId = payload.ReadUShort();
 
         if (frame.Channel != 0)
         {
@@ -576,7 +576,7 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
                     0, 0, ct);
             }
 
-            MethodSchema? channelSchema = MethodRegistry.Schema(classId, methodId);
+            var channelSchema = MethodRegistry.Schema(classId, methodId);
             if (channelSchema is null)
             {
                 return await CloseConnectionAsync(
@@ -601,7 +601,7 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
             return await DispatchChannelMethodAsync(frame.Channel, channelMethod, ct);
         }
 
-        MethodSchema? schema = MethodRegistry.Schema(classId, methodId);
+        var schema = MethodRegistry.Schema(classId, methodId);
         if (schema is null)
         {
             return await CloseConnectionAsync(
@@ -709,14 +709,14 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
         // same soft not-allowed close RabbitMQ sends, on the offending channel.
         if (method.ClassId == 20 && method.MethodId == 10 && _channelMax != 0)
         {
-            bool freshOpen = !_channels.TryGetValue(channel, out ChannelContext? existing) ||
-                existing.IsStarting;
+            var freshOpen = !_channels.TryGetValue(channel, out var existing) ||
+                            existing.IsStarting;
             if (freshOpen)
             {
-                int openCount = _channels.Values.Count(context => context.IsOpen);
+                var openCount = _channels.Values.Count(context => context.IsOpen);
                 if (openCount >= _channelMax)
                 {
-                    ChannelContext refused = GetOrCreateChannel(channel);
+                    var refused = GetOrCreateChannel(channel);
                     refused.Mourn();
                     return await SendChannelCloseAsync(
                         channel,
@@ -728,7 +728,7 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
             }
         }
 
-        ChannelContext context = GetOrCreateChannel(channel);
+        var context = GetOrCreateChannel(channel);
         return await DispatchChannelOutcomeAsync(channel, context, context.OnMethod(method), ct);
     }
 
@@ -806,7 +806,7 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
     /// the "expected 'channel.open'" guard).</summary>
     private ChannelContext GetOrCreateChannel(ushort channel)
     {
-        if (_channels.TryGetValue(channel, out ChannelContext? existing))
+        if (_channels.TryGetValue(channel, out var existing))
         {
             return existing;
         }
@@ -833,7 +833,7 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
             return;
         }
 
-        int capacity = Math.Max(1, _options.ConfirmQueueCapacity);
+        var capacity = Math.Max(1, _options.ConfirmQueueCapacity);
         _confirmCts = CancellationTokenSource.CreateLinkedTokenSource(_stopCts.Token);
         _confirmSlots = new SemaphoreSlim(capacity, int.MaxValue);
         _confirmQueue = Channel.CreateBounded<PendingConfirm>(new BoundedChannelOptions(capacity)
@@ -854,8 +854,8 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
     {
         ArgumentNullException.ThrowIfNull(confirm);
 
-        SemaphoreSlim? slots = _confirmSlots;
-        Channel<PendingConfirm>? queue = _confirmQueue;
+        var slots = _confirmSlots;
+        var queue = _confirmQueue;
         if (slots is null || queue is null)
         {
             BrokerDiagnostics.StopActivity(confirm.Activity, "dropped");
@@ -896,12 +896,12 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
         {
             while (await reader.WaitToReadAsync(ct))
             {
-                while (reader.TryRead(out PendingConfirm? confirm))
+                while (reader.TryRead(out var confirm))
                 {
-                    string outcome = "dropped";
+                    var outcome = "dropped";
                     try
                     {
-                        ConfirmOutcome result = await ProcessConfirmAsync(confirm, ct);
+                        var result = await ProcessConfirmAsync(confirm, ct);
                         outcome = result switch
                         {
                             ConfirmOutcome.Ack => "ack",
@@ -937,7 +937,7 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
         {
             // Drain whatever was admitted but never processed: every owned span must be
             // stopped exactly once, even when the connection ends with work queued.
-            while (reader.TryRead(out PendingConfirm? leftover))
+            while (reader.TryRead(out var leftover))
             {
                 BrokerDiagnostics.StopActivity(leftover.Activity, "dropped");
                 _confirmSlots?.Release();
@@ -954,7 +954,7 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
     private async Task<ConfirmOutcome> ProcessConfirmAsync(PendingConfirm confirm, CancellationToken ct)
     {
         bool ack;
-        bool timedOut = false;
+        var timedOut = false;
         try
         {
             if (confirm.Receipts.Count == 0)
@@ -963,13 +963,13 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
             }
             else
             {
-                Task<bool>[] pending = new Task<bool>[confirm.Receipts.Count];
-                for (int index = 0; index < pending.Length; index++)
+                var pending = new Task<bool>[confirm.Receipts.Count];
+                for (var index = 0; index < pending.Length; index++)
                 {
                     pending[index] = confirm.Receipts[index].Durable.AsTask();
                 }
 
-                bool[] results = await Task.WhenAll(pending).WaitAsync(_options.ConfirmTimeout, ct);
+                var results = await Task.WhenAll(pending).WaitAsync(_options.ConfirmTimeout, ct);
                 ack = Array.TrueForAll(results, static durable => durable);
             }
         }
@@ -989,17 +989,17 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
 
         // Liveness: channels are retired and re-created under the same number, so the
         // entry is only valid for the same live context it was created on.
-        if (!_channels.TryGetValue(confirm.ChannelNumber, out ChannelContext? current)
+        if (!_channels.TryGetValue(confirm.ChannelNumber, out var current)
             || !ReferenceEquals(current, confirm.Channel)
             || !current.IsOpen)
         {
             return ConfirmOutcome.Dropped;
         }
 
-        ConfirmOutcome outcome = timedOut
+        var outcome = timedOut
             ? ConfirmOutcome.Timeout
             : ack ? ConfirmOutcome.Ack : ConfirmOutcome.Nack;
-        string outcomeName = outcome switch
+        var outcomeName = outcome switch
         {
             ConfirmOutcome.Ack => "ack",
             ConfirmOutcome.Timeout => "timeout",
@@ -1069,8 +1069,8 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
 
     private async Task<bool> OnStartOkAsync(AmqpMethod method, CancellationToken ct)
     {
-        string mechanism = (string)(method.Get("mechanism") ?? string.Empty);
-        byte[] response = Cast<byte[]>(method.Get("response"), "response", "connection.start-ok");
+        var mechanism = (string)(method.Get("mechanism") ?? string.Empty);
+        var response = Cast<byte[]>(method.Get("response"), "response", "connection.start-ok");
 
         // PLAIN only. A non-PLAIN mechanism or a non-three-part PLAIN response is
         // "malformed"; a name no configured user has is "unknown_user"; a known name
@@ -1084,7 +1084,7 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
         BrokerUser? user = null;
         if (credentials is { } presented)
         {
-            BrokerUser? named = FindUserNamed(presented.username);
+            var named = FindUserNamed(presented.username);
             if (named is null)
             {
                 failure = "unknown_user";
@@ -1142,7 +1142,7 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
     {
         // PLAIN: authzid NUL authcid NUL password; the authzid is unused but must be
         // present for a well-formed response (three NUL-separated parts).
-        string[] parts = Encoding.UTF8.GetString(response).Split('\0');
+        var parts = Encoding.UTF8.GetString(response).Split('\0');
         return parts.Length != 3 ? null : (parts[1], parts[2]);
     }
 
@@ -1150,9 +1150,9 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
 
     private async Task<bool> OnTuneOkAsync(AmqpMethod method, MethodSchema schema, CancellationToken ct)
     {
-        short channelMax = Unbox<short>(method, schema, "channel-max");
-        int frameMax = Unbox<int>(method, schema, "frame-max");
-        short heartbeat = Unbox<short>(method, schema, "heartbeat");
+        var channelMax = Unbox<short>(method, schema, "channel-max");
+        var frameMax = Unbox<int>(method, schema, "frame-max");
+        var heartbeat = Unbox<short>(method, schema, "heartbeat");
         if (channelMax < 0 || frameMax < 0 || heartbeat < 0)
         {
             return await CloseConnectionAsync(
@@ -1177,12 +1177,12 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
 
         _frameMax = frameMax == 0
             ? _options.FrameMax
-            : Math.Min((uint)_options.FrameMax, (uint)frameMax);
+            : Math.Min(_options.FrameMax, (uint)frameMax);
 
         // Heartbeat: the TuneOk value is the negotiated one, verbatim (the RabbitMQ
         // server adopts the client's TuneOk heartbeat without re-sending Tune). 0
         // disables heartbeats, and no watchdog is started at all.
-        ushort heartbeatSeconds = (ushort)heartbeat;
+        var heartbeatSeconds = (ushort)heartbeat;
         if (heartbeatSeconds > 0)
         {
             StartWatchdog(heartbeatSeconds);
@@ -1192,11 +1192,11 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
         // server offer refuses both a client 0 ("no limit") and any client value above
         // the offer. A client value at or below the offer is adopted verbatim, so the
         // connection enforces exactly the limit the client asked for.
-        ushort negotiatedChannelMax = (ushort)channelMax;
+        var negotiatedChannelMax = (ushort)channelMax;
         if (_options.ChannelMax != 0 &&
             (negotiatedChannelMax == 0 || negotiatedChannelMax > _options.ChannelMax))
         {
-            string clientDetail = negotiatedChannelMax == 0 ? " (no limit)" : string.Empty;
+            var clientDetail = negotiatedChannelMax == 0 ? " (no limit)" : string.Empty;
             return await CloseConnectionAsync(
                 AmqpConstants.NotAllowed,
                 $"NOT_ALLOWED - negotiated channel-max = {negotiatedChannelMax}{clientDetail} is higher than the maximum allowed value ({_options.ChannelMax})",
@@ -1211,7 +1211,7 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
 
     private async Task<bool> OnOpenAsync(AmqpMethod method, CancellationToken ct)
     {
-        string vhost = (string)(method.Get("virtual-host") ?? string.Empty);
+        var vhost = (string)(method.Get("virtual-host") ?? string.Empty);
         if (!_accounts.HasVhost(vhost))
         {
             _diagnostics.Count(
@@ -1316,10 +1316,8 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
                 close.Set("class-id", (short)0);
                 close.Set("method-id", (short)0);
             }, "connection.close"), ct);
-            if (_state != ConnectionState.ClosingByServer)
-            {
-                _state = ConnectionState.ClosingByServer;
-            }
+
+            _state = ConnectionState.ClosingByServer;
 
             await WaitForCloseOkAsync(ct);
         }
@@ -1339,7 +1337,7 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
     {
         while (true)
         {
-            ReadResult read = await _transport.Reader.ReadAsync(ct);
+            var read = await _transport.Reader.ReadAsync(ct);
             var buffer = read.Buffer;
             if (buffer.IsEmpty && read.IsCompleted)
             {
@@ -1371,8 +1369,8 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
                 }
 
                 var payload = new ByteReader(frame.Payload.Span);
-                ushort classId = payload.ReadUShort();
-                ushort methodId = payload.ReadUShort();
+                var classId = payload.ReadUShort();
+                var methodId = payload.ReadUShort();
                 // close-ok acknowledges; anything else is already a lost cause here.
                 return;
             }
@@ -1441,8 +1439,8 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
 
         try
         {
-            bool woke = false;
-            foreach (KeyValuePair<ushort, ChannelContext> entry in _channels)
+            var woke = false;
+            foreach (var entry in _channels)
             {
                 if (entry.Value.HasExpiredUnacked(_options.ConsumerTimeout))
                 {
@@ -1469,14 +1467,14 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
     /// the offending channel dies, and the client's close-ok retires it as usual.</summary>
     private async Task ProcessTimedOutChannelsAsync(CancellationToken ct)
     {
-        while (_timedOutChannels.TryDequeue(out ChannelContext? channel))
+        while (_timedOutChannels.TryDequeue(out var channel))
         {
-            if (!channel.TryClaimConsumerTimeout(_options.ConsumerTimeout, out TimeSpan age))
+            if (!channel.TryClaimConsumerTimeout(_options.ConsumerTimeout, out var age))
             {
                 continue; // acked, already closing, or retired before the pump got here
             }
 
-            if (!_channels.TryGetValue(channel.ChannelNumber, out ChannelContext? current)
+            if (!_channels.TryGetValue(channel.ChannelNumber, out var current)
                 || !ReferenceEquals(current, channel))
             {
                 continue;
@@ -1542,7 +1540,7 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
         // frame from those parts, so the id prefix is sliced off once here.
         var payloadWriter = new ByteWriter();
         MethodCodec.WriteMethod(ref payloadWriter, method);
-        byte[] payload = payloadWriter.ToArray();
+        var payload = payloadWriter.ToArray();
 
         var frameWriter = new ByteWriter();
         FrameWriter.WriteMethod(ref frameWriter, channel, method.ClassId, method.MethodId, payload.AsSpan(4));
@@ -1603,7 +1601,7 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
     {
         var payloadWriter = new ByteWriter();
         MethodCodec.WriteMethod(ref payloadWriter, returned.ReturnMethod);
-        byte[] payload = payloadWriter.ToArray();
+        var payload = payloadWriter.ToArray();
 
         var frame = new ByteWriter();
         FrameWriter.WriteMethod(ref frame, channel, returned.ReturnMethod.ClassId, returned.ReturnMethod.MethodId, payload.AsSpan(4));
@@ -1623,7 +1621,7 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
     {
         var payloadWriter = new ByteWriter();
         MethodCodec.WriteMethod(ref payloadWriter, deliver);
-        byte[] payload = payloadWriter.ToArray();
+        var payload = payloadWriter.ToArray();
 
         var frame = new ByteWriter();
         FrameWriter.WriteMethod(ref frame, channel, deliver.ClassId, deliver.MethodId, payload.AsSpan(4));

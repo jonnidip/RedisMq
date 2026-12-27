@@ -1,11 +1,7 @@
-using System;
 using System.Buffers;
-using System.Collections.Generic;
 using System.IO.Pipelines;
-using System.Linq;
 using System.Text;
 using RedisMQ.Broker.Codec;
-using RedisMQ.Broker.Memory;
 using RedisMQ.Broker.Protocol;
 using RedisMQ.Broker.Server;
 using RedisMQ.Broker.Transport;
@@ -21,7 +17,7 @@ public sealed class SettleMirroringTests
     [Fact]
     public async Task Ack_calls_Acknowledge()
     {
-        (AmqpBrokerServer server, WireClient client, RecordingEngine engine) = SpawnServer();
+        var (server, client, engine) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -48,7 +44,7 @@ public sealed class SettleMirroringTests
     [Fact]
     public async Task Reject_without_requeue_calls_Reject()
     {
-        (AmqpBrokerServer server, WireClient client, RecordingEngine engine) = SpawnServer();
+        var (server, client, engine) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -75,7 +71,7 @@ public sealed class SettleMirroringTests
     [Fact]
     public async Task Nack_with_requeue_calls_Requeue()
     {
-        (AmqpBrokerServer server, WireClient client, RecordingEngine engine) = SpawnServer();
+        var (server, client, engine) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -102,7 +98,7 @@ public sealed class SettleMirroringTests
     [Fact]
     public async Task No_ack_consumer_calls_Acknowledge_on_delivery()
     {
-        (AmqpBrokerServer server, WireClient client, RecordingEngine engine) = SpawnServer();
+        var (server, client, engine) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -126,7 +122,7 @@ public sealed class SettleMirroringTests
     [Fact]
     public async Task Get_with_no_ack_calls_Acknowledge()
     {
-        (AmqpBrokerServer server, WireClient client, RecordingEngine engine) = SpawnServer();
+        var (server, client, engine) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -150,7 +146,7 @@ public sealed class SettleMirroringTests
     [Fact]
     public async Task Recover_calls_Requeue_for_every_unacked_entry()
     {
-        (AmqpBrokerServer server, WireClient client, RecordingEngine engine) = SpawnServer();
+        var (server, client, engine) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -179,7 +175,7 @@ public sealed class SettleMirroringTests
     [Fact]
     public async Task Channel_close_requeues_unacked_entries()
     {
-        (AmqpBrokerServer server, WireClient client, RecordingEngine engine) = SpawnServer();
+        var (server, client, engine) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -212,7 +208,7 @@ public sealed class SettleMirroringTests
     [Fact]
     public async Task Reject_without_requeue_delivers_x_death_on_the_dlx_target()
     {
-        (AmqpBrokerServer server, WireClient client, RecordingEngine engine) = SpawnServer();
+        var (server, client, engine) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -243,7 +239,7 @@ public sealed class SettleMirroringTests
             // The dead-letter copy is a normal ready message in the target queue.
             await client.SendAsync(MethodFrameOn(1, ConsumeFrame(1, "target", consumerTag: "ct-target")));
             _ = await client.ReadMethodOnChannelAsync(1, 60, 21);
-            (AmqpMethod _, ContentHeader header, byte[] body) = await ReadDeliverAsync(client, 1);
+            var (_, header, body) = await ReadDeliverAsync(client, 1);
             Assert.Equal(new byte[] { 42 }, body);
 
             var deaths = (FieldValue[])header.Properties.Headers!["x-death"].Raw!;
@@ -290,7 +286,7 @@ public sealed class SettleMirroringTests
 
     private static (AmqpBrokerServer Server, WireClient Client, RecordingEngine Engine) SpawnServer()
     {
-        BrokerServerOptions options = NewOptions();
+        var options = NewOptions();
         var engine = new RecordingEngine(options.Vhosts);
         var pair = TransportPair.Create();
         var server = new AmqpBrokerServer(options, engine, new TransportPairConnectionListener(pair));
@@ -302,7 +298,7 @@ public sealed class SettleMirroringTests
     {
         await DeclareAsync(client, channel, QueueDeclareFrame(channel, queue), (50, 11));
 
-        foreach (string body in bodies)
+        foreach (var body in bodies)
         {
             await client.SendAsync(MethodFrameOn(channel, PublishFrame(channel, "", queue)));
             await client.SendAsync(ContentHeaderFrameOn(channel, body: Encoding.UTF8.GetByteCount(body), properties: new ContentProperties(ContentType: "text/plain")));
@@ -324,13 +320,13 @@ public sealed class SettleMirroringTests
     private static async Task<(AmqpMethod Method, ContentHeader Header, byte[] Body)> ReadDeliverAsync(
         WireClient client, ushort channel)
     {
-        if (client.TakeParkedDeliver(channel) is (AmqpMethod parked, ContentHeader parkedHeader, byte[] parkedBody))
+        if (client.TakeParkedDeliver(channel) is ({ } parked, { } parkedHeader, { } parkedBody))
         {
             return (parked, parkedHeader, parkedBody);
         }
 
-        AmqpMethod method = await client.ReadMethodOnChannelAsync(channel, 60, 60);
-        (ContentHeader header, byte[] body) = await client.ReadContentOnChannelAsync(channel);
+        var method = await client.ReadMethodOnChannelAsync(channel, 60, 60);
+        var (header, body) = await client.ReadContentOnChannelAsync(channel);
         return (method, header, body);
     }
 
@@ -351,7 +347,7 @@ public sealed class SettleMirroringTests
 
     private static byte[] StartOkFrame(byte[] plainResponse)
     {
-        AmqpMethod method = NewMethod("connection.start-ok");
+        var method = NewMethod("connection.start-ok");
         method.Set("client-properties", new FieldTable([new("product", FieldValue.From("evil-client"))]));
         method.Set("mechanism", "PLAIN");
         method.Set("response", plainResponse);
@@ -361,7 +357,7 @@ public sealed class SettleMirroringTests
 
     private static byte[] TuneOkFrame(ushort channelMax, uint frameMax, ushort heartbeat)
     {
-        AmqpMethod method = NewMethod("connection.tune-ok");
+        var method = NewMethod("connection.tune-ok");
         method.Set("channel-max", (short)channelMax);
         method.Set("frame-max", (int)frameMax);
         method.Set("heartbeat", (short)heartbeat);
@@ -370,7 +366,7 @@ public sealed class SettleMirroringTests
 
     private static byte[] OpenFrame(string vhost)
     {
-        AmqpMethod method = NewMethod("connection.open");
+        var method = NewMethod("connection.open");
         method.Set("virtual-host", vhost);
         method.Set("capabilities", "");
         method.Set("insist", false);
@@ -379,7 +375,7 @@ public sealed class SettleMirroringTests
 
     private static AmqpMethod ChannelOpenFrame()
     {
-        AmqpMethod method = NewMethod("channel.open");
+        var method = NewMethod("channel.open");
         method.Set("out-of-band", "");
         return method;
     }
@@ -393,7 +389,7 @@ public sealed class SettleMirroringTests
         bool exclusive = false,
         bool nowait = false)
     {
-        AmqpMethod method = NewMethod("basic.consume");
+        var method = NewMethod("basic.consume");
         method.Set("ticket", (short)0);
         method.Set("queue", queue);
         method.Set("consumer-tag", consumerTag);
@@ -407,7 +403,7 @@ public sealed class SettleMirroringTests
 
     private static AmqpMethod AckFrame(long deliveryTag, bool multiple = false)
     {
-        AmqpMethod method = NewMethod("basic.ack");
+        var method = NewMethod("basic.ack");
         method.Set("delivery-tag", deliveryTag);
         method.Set("multiple", multiple);
         return method;
@@ -415,7 +411,7 @@ public sealed class SettleMirroringTests
 
     private static AmqpMethod NackFrame(long deliveryTag, bool multiple = false, bool requeue = true)
     {
-        AmqpMethod method = NewMethod("basic.nack");
+        var method = NewMethod("basic.nack");
         method.Set("delivery-tag", deliveryTag);
         method.Set("multiple", multiple);
         method.Set("requeue", requeue);
@@ -424,7 +420,7 @@ public sealed class SettleMirroringTests
 
     private static AmqpMethod RejectFrame(long deliveryTag, bool requeue)
     {
-        AmqpMethod method = NewMethod("basic.reject");
+        var method = NewMethod("basic.reject");
         method.Set("delivery-tag", deliveryTag);
         method.Set("requeue", requeue);
         return method;
@@ -432,14 +428,14 @@ public sealed class SettleMirroringTests
 
     private static AmqpMethod RecoverFrame(bool requeue)
     {
-        AmqpMethod method = NewMethod("basic.recover");
+        var method = NewMethod("basic.recover");
         method.Set("requeue", requeue);
         return method;
     }
 
     private static AmqpMethod GetFrame(ushort channel, string queue, bool noAck = false)
     {
-        AmqpMethod method = NewMethod("basic.get");
+        var method = NewMethod("basic.get");
         method.Set("ticket", (short)0);
         method.Set("queue", queue);
         method.Set("no-ack", noAck);
@@ -456,7 +452,7 @@ public sealed class SettleMirroringTests
         bool nowait = false,
         FieldTable? arguments = null)
     {
-        AmqpMethod method = NewMethod("queue.declare");
+        var method = NewMethod("queue.declare");
         method.Set("ticket", (short)0);
         method.Set("queue", queue);
         method.Set("passive", passive);
@@ -475,7 +471,7 @@ public sealed class SettleMirroringTests
         bool mandatory = false,
         bool immediate = false)
     {
-        AmqpMethod method = NewMethod("basic.publish");
+        var method = NewMethod("basic.publish");
         method.Set("ticket", (short)0);
         method.Set("exchange", exchange);
         method.Set("routing-key", routingKey);
@@ -486,7 +482,7 @@ public sealed class SettleMirroringTests
 
     private static AmqpMethod ClientChannelCloseFrame()
     {
-        AmqpMethod method = NewMethod("channel.close");
+        var method = NewMethod("channel.close");
         method.Set("reply-code", (short)200);
         method.Set("reply-text", "client-does-not-care");
         method.Set("class-id", (short)0);
@@ -502,7 +498,7 @@ public sealed class SettleMirroringTests
     {
         var payloadWriter = new ByteWriter();
         MethodCodec.WriteMethod(ref payloadWriter, method);
-        byte[] payload = payloadWriter.ToArray();
+        var payload = payloadWriter.ToArray();
         var frame = new ByteWriter();
         FrameWriter.WriteMethod(ref frame, channel, method.ClassId, method.MethodId, payload.AsSpan(4));
         return frame.ToArray();
@@ -566,15 +562,15 @@ public sealed class SettleMirroringTests
                     continue;
                 }
 
-                AmqpFrame frame = _inbox.Dequeue();
+                var frame = _inbox.Dequeue();
                 if (frame.Type != AmqpFrame.FrameMethod)
                 {
                     continue;
                 }
 
                 var reader = new ByteReader(frame.Payload.Span);
-                ushort actualClass = reader.ReadUShort();
-                ushort actualMethod = reader.ReadUShort();
+                var actualClass = reader.ReadUShort();
+                var actualMethod = reader.ReadUShort();
                 if ((classId != 0 && actualClass != classId)
                     || (methodId != 0 && actualMethod != methodId))
                 {
@@ -598,15 +594,15 @@ public sealed class SettleMirroringTests
                     continue;
                 }
 
-                AmqpFrame frame = _inbox.Dequeue();
+                var frame = _inbox.Dequeue();
                 if (frame.Type != AmqpFrame.FrameMethod)
                 {
                     continue;
                 }
 
                 var reader = new ByteReader(frame.Payload.Span);
-                ushort actualClass = reader.ReadUShort();
-                ushort actualMethod = reader.ReadUShort();
+                var actualClass = reader.ReadUShort();
+                var actualMethod = reader.ReadUShort();
                 if (frame.Channel != channel)
                 {
                     throw new InvalidOperationException(
@@ -621,8 +617,8 @@ public sealed class SettleMirroringTests
                     // consumer's pump can precede the reply this read is waiting for.
                     if (actualClass == 60 && actualMethod == 60 && frame.Channel == channel)
                     {
-                        AmqpMethod deliver = Decode(60, 60, ref reader);
-                        (ContentHeader parkedHeader, byte[] parkedBody) =
+                        var deliver = Decode(60, 60, ref reader);
+                        var (parkedHeader, parkedBody) =
                             await ReadContentOnChannelAsync(channel, timeoutMs);
                         _parked.Add((channel, deliver, parkedHeader, parkedBody));
                         continue;
@@ -639,13 +635,13 @@ public sealed class SettleMirroringTests
 
         public (AmqpMethod, ContentHeader, byte[])? TakeParkedDeliver(ushort channel)
         {
-            int index = _parked.FindIndex(parked => parked.Channel == channel);
+            var index = _parked.FindIndex(parked => parked.Channel == channel);
             if (index < 0)
             {
                 return null;
             }
 
-            (ushort _, AmqpMethod deliver, ContentHeader header, byte[] body) = _parked[index];
+            var (_, deliver, header, body) = _parked[index];
             _parked.RemoveAt(index);
             return (deliver, header, body);
         }
@@ -664,7 +660,7 @@ public sealed class SettleMirroringTests
                     continue;
                 }
 
-                AmqpFrame frame = _inbox.Dequeue();
+                var frame = _inbox.Dequeue();
                 if (frame.Type == AmqpFrame.FrameMethod)
                 {
                     throw new InvalidOperationException(
@@ -734,10 +730,10 @@ public sealed class SettleMirroringTests
                 return;
             }
 
-            long needed = _length + bytes.Length;
+            var needed = _length + bytes.Length;
             if (needed > _buffer.Length)
             {
-                int grown = (int)Math.Max(needed, _buffer.Length * 2L);
+                var grown = (int)Math.Max(needed, _buffer.Length * 2L);
                 Array.Resize(ref _buffer, grown);
             }
 
@@ -755,7 +751,7 @@ public sealed class SettleMirroringTests
             var buffer = new ReadOnlySequence<byte>(_buffer, 0, _length);
             var frames = new List<AmqpFrame>();
             _ = FrameDecoder.ReadFrames(ref buffer, frames, uint.MaxValue);
-            int remaining = (int)buffer.Length;
+            var remaining = (int)buffer.Length;
             if (remaining > 0)
             {
                 _buffer.AsSpan(_length - remaining, remaining).CopyTo(_buffer.AsSpan(0, remaining));
@@ -771,8 +767,8 @@ public sealed class SettleMirroringTests
 
         private static AmqpMethod Decode(ushort classId, ushort methodId, ref ByteReader reader)
         {
-            MethodSchema? schema = MethodRegistry.Schema(classId, methodId)
-                ?? throw new InvalidOperationException($"Method ({classId},{methodId}) is not in the registry");
+            var schema = MethodRegistry.Schema(classId, methodId)
+                         ?? throw new InvalidOperationException($"Method ({classId},{methodId}) is not in the registry");
             return MethodCodec.ReadMethod(ref reader, schema);
         }
     }

@@ -1,12 +1,6 @@
-using System;
 using System.Buffers;
-using System.Collections.Generic;
-using System.Diagnostics;
-using System.IO;
 using System.IO.Pipelines;
-using System.Linq;
 using System.Text;
-using System.Threading.Tasks;
 using RedisMQ.Broker.Codec;
 using RedisMQ.Broker.Diagnostics;
 using RedisMQ.Broker.Memory;
@@ -40,7 +34,7 @@ public sealed class TransactionTests
     [Fact]
     public async Task Select_replies_and_is_idempotent()
     {
-        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer();
+        var (server, client, engine) = SpawnServer();
         try
         {
             await OpenChannelAsync(client);
@@ -69,7 +63,7 @@ public sealed class TransactionTests
     [Fact]
     public async Task Select_after_confirm_select_is_refused()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await OpenChannelAsync(client);
@@ -78,7 +72,7 @@ public sealed class TransactionTests
 
             await client.SendAsync(MethodFrameOn(1, TxSelectFrame()));
 
-            (ushort code, string text, ushort classId, ushort methodId) =
+            var (code, text, classId, methodId) =
                 await ReadChannelCloseAsync(client, 1);
             Assert.Equal(AmqpConstants.PreconditionFailed, code);
             Assert.Equal("PRECONDITION_FAILED - cannot switch from confirm to tx mode", text);
@@ -94,7 +88,7 @@ public sealed class TransactionTests
     [Fact]
     public async Task Confirm_select_after_tx_select_is_refused()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await OpenChannelAsync(client);
@@ -103,7 +97,7 @@ public sealed class TransactionTests
 
             await client.SendAsync(MethodFrameOn(1, ConfirmSelectFrame()));
 
-            (ushort code, string text, ushort classId, ushort methodId) =
+            var (code, text, classId, methodId) =
                 await ReadChannelCloseAsync(client, 1);
             Assert.Equal(AmqpConstants.PreconditionFailed, code);
             Assert.Equal("PRECONDITION_FAILED - cannot switch from tx to confirm mode", text);
@@ -119,13 +113,13 @@ public sealed class TransactionTests
     [Fact]
     public async Task Commit_and_rollback_on_a_plain_channel_are_refused()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await OpenChannelAsync(client);
 
             await client.SendAsync(MethodFrameOn(1, CommitFrame()));
-            (ushort code, string text, ushort classId, ushort methodId) =
+            var (code, text, classId, methodId) =
                 await ReadChannelCloseAsync(client, 1);
             Assert.Equal(AmqpConstants.PreconditionFailed, code);
             Assert.Equal("PRECONDITION_FAILED - channel is not transactional", text);
@@ -154,7 +148,7 @@ public sealed class TransactionTests
     [Fact]
     public async Task Commit_lands_publishes_in_order_and_rollback_discards_them()
     {
-        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer();
+        var (server, client, engine) = SpawnServer();
         try
         {
             await OpenChannelAsync(client);
@@ -187,7 +181,7 @@ public sealed class TransactionTests
     [Fact]
     public async Task Mandatory_unroutable_return_precedes_commit_ok()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await OpenChannelAsync(client);
@@ -201,11 +195,11 @@ public sealed class TransactionTests
             await DeclareQueueAsync(client, 1, "sentinel");
 
             await client.SendAsync(MethodFrameOn(1, CommitFrame()));
-            AmqpMethod returned = await client.ReadMethodOnChannelAsync(1, 60, 50);
+            var returned = await client.ReadMethodOnChannelAsync(1, 60, 50);
             Assert.Equal((short)AmqpConstants.NoRoute, (short)returned.Get("reply-code")!);
             Assert.Equal("missing", returned.Get("routing-key"));
 
-            (ContentHeader header, byte[] body) = await client.ReadContentOnChannelAsync(1);
+            var (header, body) = await client.ReadContentOnChannelAsync(1);
             Assert.Equal(4, header.BodySize);
             Assert.Equal("lost", Encoding.UTF8.GetString(body));
 
@@ -220,7 +214,7 @@ public sealed class TransactionTests
     [Fact]
     public async Task Multiple_mandatory_returns_keep_publish_order()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await OpenChannelAsync(client);
@@ -232,14 +226,14 @@ public sealed class TransactionTests
 
             await client.SendAsync(MethodFrameOn(1, CommitFrame()));
 
-            AmqpMethod first = await client.ReadMethodOnChannelAsync(1, 60, 50);
+            var first = await client.ReadMethodOnChannelAsync(1, 60, 50);
             Assert.Equal("missing-a", first.Get("routing-key"));
-            (_, byte[] firstBody) = await client.ReadContentOnChannelAsync(1);
+            var (_, firstBody) = await client.ReadContentOnChannelAsync(1);
             Assert.Equal("a", Encoding.UTF8.GetString(firstBody));
 
-            AmqpMethod second = await client.ReadMethodOnChannelAsync(1, 60, 50);
+            var second = await client.ReadMethodOnChannelAsync(1, 60, 50);
             Assert.Equal("missing-b", second.Get("routing-key"));
-            (_, byte[] secondBody) = await client.ReadContentOnChannelAsync(1);
+            var (_, secondBody) = await client.ReadContentOnChannelAsync(1);
             Assert.Equal("b", Encoding.UTF8.GetString(secondBody));
 
             _ = await client.ReadMethodOnChannelAsync(1, 90, 21);
@@ -253,7 +247,7 @@ public sealed class TransactionTests
     [Fact]
     public async Task Publish_cap_is_10000_uncommitted_messages()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await OpenChannelAsync(client);
@@ -264,7 +258,7 @@ public sealed class TransactionTests
             // One concatenated buffer: 10,000 complete publish triples, then the
             // method frame that would be the 10,001st buffered publish.
             using var batch = new MemoryStream();
-            for (int i = 0; i < 10_000; i++)
+            for (var i = 0; i < 10_000; i++)
             {
                 AppendPublish(batch, 1, "", "q", "m");
             }
@@ -272,7 +266,7 @@ public sealed class TransactionTests
             AppendFrame(batch, MethodFrameOn(1, PublishFrame(1, "", "q")));
             await client.SendAsync(batch.ToArray());
 
-            (ushort code, string text, ushort classId, ushort methodId) =
+            var (code, text, classId, methodId) =
                 await ReadChannelCloseAsync(client, 1);
             Assert.Equal(AmqpConstants.PreconditionFailed, code);
             Assert.Equal(
@@ -290,7 +284,7 @@ public sealed class TransactionTests
     [Fact]
     public async Task Commit_with_a_rejected_copy_closes_with_partial_tx_completion()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await OpenChannelAsync(client);
@@ -306,7 +300,7 @@ public sealed class TransactionTests
             await PublishAsync(client, 1, "", "q", body: "extra");
             await client.SendAsync(MethodFrameOn(1, CommitFrame()));
 
-            (ushort code, string text, ushort classId, ushort methodId) =
+            var (code, text, classId, methodId) =
                 await ReadChannelCloseAsync(client, 1);
             Assert.Equal(AmqpConstants.PreconditionFailed, code);
             Assert.Equal("PRECONDITION_FAILED - partial tx completion", text);
@@ -322,7 +316,7 @@ public sealed class TransactionTests
     [Fact]
     public async Task Partial_commit_keeps_copies_before_and_after_the_failure()
     {
-        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer();
+        var (server, client, engine) = SpawnServer();
         try
         {
             await OpenChannelAsync(client);
@@ -344,7 +338,7 @@ public sealed class TransactionTests
 
             await PublishAsync(client, 1, "fan", "", body: "m");
             await client.SendAsync(MethodFrameOn(1, CommitFrame()));
-            (ushort code, string text, _, _) = await ReadChannelCloseAsync(client, 1);
+            var (code, text, _, _) = await ReadChannelCloseAsync(client, 1);
             Assert.Equal(AmqpConstants.PreconditionFailed, code);
             Assert.Equal("PRECONDITION_FAILED - partial tx completion", text);
 
@@ -371,7 +365,7 @@ public sealed class TransactionTests
     {
         using var diag = new BrokerDiagnostics("tx-diag");
         using var meter = new MeterCollector();
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(diag);
+        var (server, client, _) = SpawnServer(diag);
         try
         {
             await OpenChannelAsync(client);
@@ -387,7 +381,7 @@ public sealed class TransactionTests
             await client.SendAsync(MethodFrameOn(1, CommitFrame()));
             _ = await client.ReadMethodOnChannelAsync(1, 90, 21);
 
-            MeasurementRecord published = Assert.Single(
+            var published = Assert.Single(
                 meter.For("redismq.publishes"),
                 record => record.Tags["broker.instance"] is "tx-diag");
             Assert.Equal("routed", published.Tags["outcome"]);
@@ -408,14 +402,14 @@ public sealed class TransactionTests
     {
         using var diag = new BrokerDiagnostics("tx-settle");
         using var meter = new MeterCollector();
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(diag);
+        var (server, client, _) = SpawnServer(diag);
         try
         {
             await OpenChannelAsync(client);
             await DeclareQueueAsync(client, 1, "q");
             await PublishAsync(client, 1, "", "q", body: "m");
 
-            (AmqpMethod getOk, _, byte[] body) = await BasicGetAsync(client, 1, "q");
+            var (getOk, _, body) = await BasicGetAsync(client, 1, "q");
             Assert.Equal(1L, getOk.Get("delivery-tag"));
             Assert.Equal("m", Encoding.UTF8.GetString(body));
 
@@ -458,7 +452,7 @@ public sealed class TransactionTests
     {
         using var diag = new BrokerDiagnostics("tx-multi-ack");
         using var meter = new MeterCollector();
-        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer(diag);
+        var (server, client, engine) = SpawnServer(diag);
         try
         {
             await OpenChannelAsync(client);
@@ -507,7 +501,7 @@ public sealed class TransactionTests
     {
         using var diag = new BrokerDiagnostics("tx-multi-nack");
         using var meter = new MeterCollector();
-        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer(diag);
+        var (server, client, engine) = SpawnServer(diag);
         try
         {
             await OpenChannelAsync(client);
@@ -538,9 +532,9 @@ public sealed class TransactionTests
                         && record.Tags["method"] is "nack"
                         && record.Tags["kind"] is "requeue"));
 
-            foreach (string expected in new[] { "one", "two", "three" })
+            foreach (var expected in new[] { "one", "two", "three" })
             {
-                (AmqpMethod getOk, _, byte[] body) = await BasicGetAsync(client, 1, "q");
+                var (getOk, _, body) = await BasicGetAsync(client, 1, "q");
                 Assert.Equal(true, getOk.Get("redelivered"));
                 Assert.Equal(expected, Encoding.UTF8.GetString(body));
             }
@@ -558,7 +552,7 @@ public sealed class TransactionTests
     {
         using var diag = new BrokerDiagnostics("tx-reject");
         using var meter = new MeterCollector();
-        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer(diag);
+        var (server, client, engine) = SpawnServer(diag);
         try
         {
             await OpenChannelAsync(client);
@@ -596,7 +590,7 @@ public sealed class TransactionTests
     {
         using var diag = new BrokerDiagnostics("tx-rollback");
         using var meter = new MeterCollector();
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(diag);
+        var (server, client, _) = SpawnServer(diag);
         try
         {
             await OpenChannelAsync(client);
@@ -636,7 +630,7 @@ public sealed class TransactionTests
     [Fact]
     public async Task Ack_of_the_same_tag_twice_in_one_transaction_is_refused()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await OpenChannelAsync(client);
@@ -649,7 +643,7 @@ public sealed class TransactionTests
             await client.SendAsync(MethodFrameOn(1, AckFrame(1)));
             await client.SendAsync(MethodFrameOn(1, AckFrame(1)));
 
-            (ushort code, string text, ushort classId, ushort methodId) =
+            var (code, text, classId, methodId) =
                 await ReadChannelCloseAsync(client, 1);
             Assert.Equal(AmqpConstants.PreconditionFailed, code);
             Assert.Equal("PRECONDITION_FAILED - unknown delivery tag 1", text);
@@ -665,7 +659,7 @@ public sealed class TransactionTests
     [Fact]
     public async Task Nack_requeues_only_at_commit()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await OpenChannelAsync(client);
@@ -683,7 +677,7 @@ public sealed class TransactionTests
             await client.SendAsync(MethodFrameOn(1, CommitFrame()));
             _ = await client.ReadMethodOnChannelAsync(1, 90, 21);
 
-            (AmqpMethod getOk, _, byte[] body) = await BasicGetAsync(client, 1, "q");
+            var (getOk, _, body) = await BasicGetAsync(client, 1, "q");
             Assert.Equal(true, getOk.Get("redelivered"));
             Assert.Equal("m", Encoding.UTF8.GetString(body));
         }
@@ -696,7 +690,7 @@ public sealed class TransactionTests
     [Fact]
     public async Task Channel_close_requeues_an_uncommitted_ack()
     {
-        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer();
+        var (server, client, engine) = SpawnServer();
         try
         {
             await OpenChannelAsync(client);
@@ -717,7 +711,7 @@ public sealed class TransactionTests
             await client.SendAsync(MethodFrameOn(2, ChannelOpenFrame()));
             _ = await client.ReadMethodOnChannelAsync(2, 20, 11);
 
-            (AmqpMethod getOk, _, byte[] body) = await BasicGetAsync(client, 2, "q");
+            var (getOk, _, body) = await BasicGetAsync(client, 2, "q");
             Assert.Equal(true, getOk.Get("redelivered"));
             Assert.Equal("m", Encoding.UTF8.GetString(body));
             Assert.Empty(engine.PeekQueue("q"));
@@ -733,7 +727,7 @@ public sealed class TransactionTests
     {
         using var diag = new BrokerDiagnostics("tx-recover");
         using var meter = new MeterCollector();
-        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer(diag);
+        var (server, client, engine) = SpawnServer(diag);
         try
         {
             await OpenChannelAsync(client);
@@ -760,7 +754,7 @@ public sealed class TransactionTests
                 meter.For("redismq.settlements"),
                 record => record.Tags["broker.instance"] is "tx-recover");
 
-            (AmqpMethod getOk, _, byte[] body) = await BasicGetAsync(client, 1, "q");
+            var (getOk, _, body) = await BasicGetAsync(client, 1, "q");
             Assert.Equal(true, getOk.Get("redelivered"));
             Assert.Equal("m", Encoding.UTF8.GetString(body));
             Assert.Empty(engine.PeekQueue("q"));
@@ -814,7 +808,7 @@ public sealed class TransactionTests
 
     private static byte[] StartOkFrame(byte[] plainResponse)
     {
-        AmqpMethod method = NewMethod("connection.start-ok");
+        var method = NewMethod("connection.start-ok");
         method.Set("client-properties", new FieldTable([new("product", FieldValue.From("evil-client"))]));
         method.Set("mechanism", "PLAIN");
         method.Set("response", plainResponse);
@@ -824,7 +818,7 @@ public sealed class TransactionTests
 
     private static byte[] TuneOkFrame(ushort channelMax, uint frameMax, ushort heartbeat)
     {
-        AmqpMethod method = NewMethod("connection.tune-ok");
+        var method = NewMethod("connection.tune-ok");
         method.Set("channel-max", (short)channelMax);
         method.Set("frame-max", (int)frameMax);
         method.Set("heartbeat", (short)heartbeat);
@@ -833,7 +827,7 @@ public sealed class TransactionTests
 
     private static byte[] OpenFrame(string vhost)
     {
-        AmqpMethod method = NewMethod("connection.open");
+        var method = NewMethod("connection.open");
         method.Set("virtual-host", vhost);
         method.Set("capabilities", "");
         method.Set("insist", false);
@@ -842,7 +836,7 @@ public sealed class TransactionTests
 
     private static AmqpMethod ChannelOpenFrame()
     {
-        AmqpMethod method = NewMethod("channel.open");
+        var method = NewMethod("channel.open");
         method.Set("out-of-band", "");
         return method;
     }
@@ -855,7 +849,7 @@ public sealed class TransactionTests
 
     private static AmqpMethod ConfirmSelectFrame()
     {
-        AmqpMethod method = NewMethod("confirm.select");
+        var method = NewMethod("confirm.select");
         method.Set("nowait", false);
         return method;
     }
@@ -867,7 +861,7 @@ public sealed class TransactionTests
         bool passive = false,
         FieldTable? arguments = null)
     {
-        AmqpMethod method = NewMethod("queue.declare");
+        var method = NewMethod("queue.declare");
         method.Set("ticket", (short)0);
         method.Set("queue", queue);
         method.Set("passive", passive);
@@ -881,7 +875,7 @@ public sealed class TransactionTests
 
     private static AmqpMethod ExchangeDeclareFrame(string exchange, string type)
     {
-        AmqpMethod method = NewMethod("exchange.declare");
+        var method = NewMethod("exchange.declare");
         method.Set("ticket", (short)0);
         method.Set("exchange", exchange);
         method.Set("type", type);
@@ -896,7 +890,7 @@ public sealed class TransactionTests
 
     private static AmqpMethod QueueBindFrame(string queue, string exchange, string routingKey)
     {
-        AmqpMethod method = NewMethod("queue.bind");
+        var method = NewMethod("queue.bind");
         method.Set("ticket", (short)0);
         method.Set("queue", queue);
         method.Set("exchange", exchange);
@@ -913,7 +907,7 @@ public sealed class TransactionTests
         bool mandatory = false,
         bool immediate = false)
     {
-        AmqpMethod method = NewMethod("basic.publish");
+        var method = NewMethod("basic.publish");
         method.Set("ticket", (short)0);
         method.Set("exchange", exchange);
         method.Set("routing-key", routingKey);
@@ -924,7 +918,7 @@ public sealed class TransactionTests
 
     private static AmqpMethod GetFrame(ushort channel, string queue, bool noAck = false)
     {
-        AmqpMethod method = NewMethod("basic.get");
+        var method = NewMethod("basic.get");
         method.Set("ticket", (short)0);
         method.Set("queue", queue);
         method.Set("no-ack", noAck);
@@ -933,7 +927,7 @@ public sealed class TransactionTests
 
     private static AmqpMethod AckFrame(long deliveryTag, bool multiple = false)
     {
-        AmqpMethod method = NewMethod("basic.ack");
+        var method = NewMethod("basic.ack");
         method.Set("delivery-tag", deliveryTag);
         method.Set("multiple", multiple);
         return method;
@@ -941,7 +935,7 @@ public sealed class TransactionTests
 
     private static AmqpMethod NackFrame(long deliveryTag, bool multiple = false, bool requeue = true)
     {
-        AmqpMethod method = NewMethod("basic.nack");
+        var method = NewMethod("basic.nack");
         method.Set("delivery-tag", deliveryTag);
         method.Set("multiple", multiple);
         method.Set("requeue", requeue);
@@ -950,7 +944,7 @@ public sealed class TransactionTests
 
     private static AmqpMethod RejectFrame(long deliveryTag, bool requeue)
     {
-        AmqpMethod method = NewMethod("basic.reject");
+        var method = NewMethod("basic.reject");
         method.Set("delivery-tag", deliveryTag);
         method.Set("requeue", requeue);
         return method;
@@ -958,14 +952,14 @@ public sealed class TransactionTests
 
     private static AmqpMethod RecoverFrame()
     {
-        AmqpMethod method = NewMethod("basic.recover");
+        var method = NewMethod("basic.recover");
         method.Set("requeue", true);
         return method;
     }
 
     private static AmqpMethod ChannelCloseFrame()
     {
-        AmqpMethod method = NewMethod("channel.close");
+        var method = NewMethod("channel.close");
         method.Set("reply-code", (short)200);
         method.Set("reply-text", "");
         method.Set("class-id", (short)0);
@@ -983,7 +977,7 @@ public sealed class TransactionTests
     {
         var payloadWriter = new ByteWriter();
         MethodCodec.WriteMethod(ref payloadWriter, method);
-        byte[] payload = payloadWriter.ToArray();
+        var payload = payloadWriter.ToArray();
         var frame = new ByteWriter();
         FrameWriter.WriteMethod(ref frame, channel, method.ClassId, method.MethodId, payload.AsSpan(4));
         return frame.ToArray();
@@ -1056,15 +1050,15 @@ public sealed class TransactionTests
         WireClient client, ushort channel, string queue)
     {
         await client.SendAsync(MethodFrameOn(channel, GetFrame(channel, queue)));
-        AmqpMethod getOk = await client.ReadMethodOnChannelAsync(channel, 60, 71);
-        (ContentHeader header, byte[] body) = await client.ReadContentOnChannelAsync(channel);
+        var getOk = await client.ReadMethodOnChannelAsync(channel, 60, 71);
+        var (header, body) = await client.ReadContentOnChannelAsync(channel);
         return (getOk, header, body);
     }
 
     private static async Task AssertGetEmptyAsync(WireClient client, ushort channel, string queue)
     {
         await client.SendAsync(MethodFrameOn(channel, GetFrame(channel, queue)));
-        AmqpMethod empty = await client.ReadMethodOnChannelAsync(channel, 60, 72);
+        var empty = await client.ReadMethodOnChannelAsync(channel, 60, 72);
         Assert.Equal(string.Empty, empty.Get("cluster-id"));
     }
 
@@ -1072,7 +1066,7 @@ public sealed class TransactionTests
     /// the frame the test already read (teardown requeue, recover requeue).</summary>
     private static async Task WaitUntilAsync(Func<bool> condition, string message)
     {
-        for (int attempt = 0; attempt < 200; attempt++)
+        for (var attempt = 0; attempt < 200; attempt++)
         {
             if (condition())
             {
@@ -1090,7 +1084,7 @@ public sealed class TransactionTests
     private static async Task<(ushort Code, string Text, ushort ClassId, ushort MethodId)> ReadChannelCloseAsync(
         WireClient client, ushort channel)
     {
-        AmqpMethod close = await client.ReadMethodOnChannelAsync(channel, 20, 40);
+        var close = await client.ReadMethodOnChannelAsync(channel, 20, 40);
         return (
             (ushort)(short)close.Get("reply-code")!, // wire type is short-int, always positive here
             (string)close.Get("reply-text")!,
@@ -1124,7 +1118,7 @@ public sealed class TransactionTests
     private static (AmqpBrokerServer Server, WireClient Client, InMemoryEngine Engine) SpawnServer(
         BrokerDiagnostics? diagnostics = null)
     {
-        BrokerServerOptions options = NewOptions();
+        var options = NewOptions();
         var engine = new InMemoryEngine(options.Vhosts);
         var pair = TransportPair.Create();
         var server = new AmqpBrokerServer(
@@ -1169,15 +1163,15 @@ public sealed class TransactionTests
                     continue;
                 }
 
-                AmqpFrame frame = _inbox.Dequeue();
+                var frame = _inbox.Dequeue();
                 if (frame.Type != AmqpFrame.FrameMethod)
                 {
                     continue;
                 }
 
                 var reader = new ByteReader(frame.Payload.Span);
-                ushort actualClass = reader.ReadUShort();
-                ushort actualMethod = reader.ReadUShort();
+                var actualClass = reader.ReadUShort();
+                var actualMethod = reader.ReadUShort();
                 if ((classId != 0 && actualClass != classId)
                     || (methodId != 0 && actualMethod != methodId))
                 {
@@ -1204,15 +1198,15 @@ public sealed class TransactionTests
                     continue;
                 }
 
-                AmqpFrame frame = _inbox.Dequeue();
+                var frame = _inbox.Dequeue();
                 if (frame.Type != AmqpFrame.FrameMethod)
                 {
                     continue;
                 }
 
                 var reader = new ByteReader(frame.Payload.Span);
-                ushort actualClass = reader.ReadUShort();
-                ushort actualMethod = reader.ReadUShort();
+                var actualClass = reader.ReadUShort();
+                var actualMethod = reader.ReadUShort();
                 if (frame.Channel != channel)
                 {
                     throw new InvalidOperationException(
@@ -1249,7 +1243,7 @@ public sealed class TransactionTests
                     continue;
                 }
 
-                AmqpFrame frame = _inbox.Dequeue();
+                var frame = _inbox.Dequeue();
                 if (frame.Type == AmqpFrame.FrameMethod)
                 {
                     throw new InvalidOperationException(
@@ -1321,10 +1315,10 @@ public sealed class TransactionTests
                 return;
             }
 
-            long needed = _length + bytes.Length;
+            var needed = _length + bytes.Length;
             if (needed > _buffer.Length)
             {
-                int grown = (int)Math.Max(needed, _buffer.Length * 2L);
+                var grown = (int)Math.Max(needed, _buffer.Length * 2L);
                 Array.Resize(ref _buffer, grown);
             }
 
@@ -1342,7 +1336,7 @@ public sealed class TransactionTests
             var buffer = new ReadOnlySequence<byte>(_buffer, 0, _length);
             var frames = new List<AmqpFrame>();
             _ = FrameDecoder.ReadFrames(ref buffer, frames, uint.MaxValue); // throws on hard wire errors
-            int remaining = (int)buffer.Length;
+            var remaining = (int)buffer.Length;
             if (remaining > 0)
             {
                 _buffer.AsSpan(_length - remaining, remaining).CopyTo(_buffer.AsSpan(0, remaining));
@@ -1358,8 +1352,8 @@ public sealed class TransactionTests
 
         private static AmqpMethod Decode(ushort classId, ushort methodId, ref ByteReader reader)
         {
-            MethodSchema? schema = MethodRegistry.Schema(classId, methodId)
-                ?? throw new InvalidOperationException($"Method ({classId},{methodId}) is not in the registry");
+            var schema = MethodRegistry.Schema(classId, methodId)
+                         ?? throw new InvalidOperationException($"Method ({classId},{methodId}) is not in the registry");
             return MethodCodec.ReadMethod(ref reader, schema);
         }
     }

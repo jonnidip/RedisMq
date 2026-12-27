@@ -36,29 +36,29 @@ public sealed class ConnectionFsmTests
     [Fact]
     public async Task Happy_path_completes_the_full_handshake()
     {
-        (AmqpBrokerServer server, WireClient client) = SpawnServer(NewOptions());
+        var (server, client) = SpawnServer(NewOptions());
         try
         {
             await client.SendAsync(ProtocolHeaderBytes);
-            AmqpMethod start = await client.ReadMethodAsync(10, 10);
+            var start = await client.ReadMethodAsync(10, 10);
             Assert.Equal((byte)0, start.Get("version-major")); // AMQP 0-9-1
             Assert.Equal((byte)9, start.Get("version-minor"));
-            byte[] mechanisms = Assert.IsType<byte[]>(start.Get("mechanisms"));
+            var mechanisms = Assert.IsType<byte[]>(start.Get("mechanisms"));
             Assert.Equal("PLAIN", Encoding.UTF8.GetString(mechanisms));
-            byte[] locales = Assert.IsType<byte[]>(start.Get("locales"));
+            var locales = Assert.IsType<byte[]>(start.Get("locales"));
             Assert.Equal("en_US", Encoding.UTF8.GetString(locales));
             var serverProperties = Assert.IsType<FieldTable>(start.Get("server-properties"));
             Assert.Equal("RedisMQ", (string)serverProperties["product"].Raw!);
 
             await client.SendAsync(StartOkFrame(PlainResponse("guest", "guest")));
-            AmqpMethod tune = await client.ReadMethodAsync(10, 30);
+            var tune = await client.ReadMethodAsync(10, 30);
             Assert.Equal((short)WireConnection.DefaultChannelMax, tune.Get("channel-max"));
             Assert.Equal(131072, tune.Get("frame-max"));
             Assert.Equal((short)60, tune.Get("heartbeat"));
 
             await client.SendAsync(TuneOkFrame(2047, 131072, 60));
             await client.SendAsync(OpenFrame("/"));
-            AmqpMethod openOk = await client.ReadMethodAsync(10, 41);
+            var openOk = await client.ReadMethodAsync(10, 41);
             Assert.Equal("", openOk.Get("known-hosts"));
         }
         finally
@@ -72,7 +72,7 @@ public sealed class ConnectionFsmTests
     [Fact]
     public async Task Bad_password_closes_with_access_refused()
     {
-        (AmqpBrokerServer server, WireClient client) = SpawnServer(NewOptions());
+        var (server, client) = SpawnServer(NewOptions());
         try
         {
             await client.SendAsync(ProtocolHeaderBytes);
@@ -94,7 +94,7 @@ public sealed class ConnectionFsmTests
     [Fact]
     public async Task Unknown_vhost_closes_with_invalid_path()
     {
-        (AmqpBrokerServer server, WireClient client) = SpawnServer(NewOptions());
+        var (server, client) = SpawnServer(NewOptions());
         try
         {
             await SendHeaderAsync(client);
@@ -119,14 +119,14 @@ public sealed class ConnectionFsmTests
     [Fact]
     public async Task Malformed_frame_end_closes_with_frame_error()
     {
-        (AmqpBrokerServer server, WireClient client) = SpawnServer(NewOptions());
+        var (server, client) = SpawnServer(NewOptions());
         try
         {
             await SendHeaderAsync(client);
             _ = await client.ReadMethodAsync(10, 10);
             await client.SendAsync(StartOkFrame(PlainResponse("guest", "guest")));
 
-            byte[] evil = TuneOkFrame(2047, 131072, 60);
+            var evil = TuneOkFrame(2047, 131072, 60);
             evil[^1] = 0x2E; // corrupt the frame-end octet (must be 0xCE)
             await client.SendAsync(evil);
 
@@ -149,7 +149,7 @@ public sealed class ConnectionFsmTests
     [Fact]
     public async Task Oversized_frame_closes_with_frame_error()
     {
-        (AmqpBrokerServer server, WireClient client) = SpawnServer(NewOptions());
+        var (server, client) = SpawnServer(NewOptions());
         try
         {
             await SendHeaderAsync(client);
@@ -184,7 +184,7 @@ public sealed class ConnectionFsmTests
     [Fact]
     public async Task Unknown_method_closes_with_syntax_error()
     {
-        (AmqpBrokerServer server, WireClient client) = SpawnServer(NewOptions());
+        var (server, client) = SpawnServer(NewOptions());
         try
         {
             await SendHeaderAsync(client);
@@ -207,7 +207,7 @@ public sealed class ConnectionFsmTests
     [Fact]
     public async Task Registered_method_outside_the_connection_set_closes_with_not_implemented()
     {
-        (AmqpBrokerServer server, WireClient client) = SpawnServer(NewOptions());
+        var (server, client) = SpawnServer(NewOptions());
         try
         {
             await SendHeaderAsync(client);
@@ -232,7 +232,7 @@ public sealed class ConnectionFsmTests
     [Fact]
     public async Task TuneOk_frame_max_below_the_minimum_closes_with_not_allowed()
     {
-        (AmqpBrokerServer server, WireClient client) = SpawnServer(NewOptions());
+        var (server, client) = SpawnServer(NewOptions());
         try
         {
             await SendHeaderAsync(client);
@@ -254,7 +254,7 @@ public sealed class ConnectionFsmTests
     [Fact]
     public async Task TuneOk_frame_max_exactly_the_minimum_is_accepted()
     {
-        (AmqpBrokerServer server, WireClient client) = SpawnServer(NewOptions());
+        var (server, client) = SpawnServer(NewOptions());
         try
         {
             await SendHeaderAsync(client);
@@ -265,7 +265,7 @@ public sealed class ConnectionFsmTests
             // The boundary value itself is legal: min(131072 offer, 4096 client) is
             // adopted (nothing clamped, nothing refused); heartbeat 0 keeps the test
             // free of watchdog timing entirely.
-            await client.SendAsync(TuneOkFrame(2047, (uint)AmqpFrame.FrameMinSize, 0));
+            await client.SendAsync(TuneOkFrame(2047, AmqpFrame.FrameMinSize, 0));
             await client.SendAsync(OpenFrame("/"));
             _ = await client.ReadMethodAsync(10, 41); // connection.open-ok
         }
@@ -284,7 +284,7 @@ public sealed class ConnectionFsmTests
         int frameMax,
         short heartbeat)
     {
-        (AmqpBrokerServer server, WireClient client) = SpawnServer(NewOptions());
+        var (server, client) = SpawnServer(NewOptions());
         try
         {
             await SendHeaderAsync(client);
@@ -293,7 +293,7 @@ public sealed class ConnectionFsmTests
             _ = await client.ReadMethodAsync(10, 30);
             await client.SendAsync(TuneOkFrameRaw(channelMax, frameMax, heartbeat));
 
-            (ushort code, string text) = await ReadConnectionCloseAsync(client);
+            var (code, text) = await ReadConnectionCloseAsync(client);
             Assert.Equal(AmqpConstants.SyntaxError, code);
             Assert.Equal(
                 "SYNTAX_ERROR - connection.tune-ok values must be non-negative",
@@ -312,15 +312,15 @@ public sealed class ConnectionFsmTests
     [Fact]
     public async Task Tune_offers_the_configured_channel_max()
     {
-        BrokerServerOptions options = NewOptions();
+        var options = NewOptions();
         options.ChannelMax = 7;
-        (AmqpBrokerServer server, WireClient client) = SpawnServer(options);
+        var (server, client) = SpawnServer(options);
         try
         {
             await SendHeaderAsync(client);
             _ = await client.ReadMethodAsync(10, 10);
             await client.SendAsync(StartOkFrame(PlainResponse("guest", "guest")));
-            AmqpMethod tune = await client.ReadMethodAsync(10, 30);
+            var tune = await client.ReadMethodAsync(10, 30);
             Assert.Equal((short)7, tune.Get("channel-max"));
         }
         finally
@@ -332,7 +332,7 @@ public sealed class ConnectionFsmTests
     [Fact]
     public async Task TuneOk_channel_max_above_the_offer_closes_with_not_allowed()
     {
-        (AmqpBrokerServer server, WireClient client) = SpawnServer(NewOptions());
+        var (server, client) = SpawnServer(NewOptions());
         try
         {
             await SendHeaderAsync(client);
@@ -358,7 +358,7 @@ public sealed class ConnectionFsmTests
     {
         // RabbitMQ's rule: a server-side nonzero channel_max treats a client 0
         // ("no limit") as a negotiation failure, not as "adopt the offer".
-        (AmqpBrokerServer server, WireClient client) = SpawnServer(NewOptions());
+        var (server, client) = SpawnServer(NewOptions());
         try
         {
             await SendHeaderAsync(client);
@@ -382,7 +382,7 @@ public sealed class ConnectionFsmTests
     [Fact]
     public async Task TuneOk_channel_max_below_the_offer_is_adopted()
     {
-        (AmqpBrokerServer server, WireClient client) = SpawnServer(NewOptions());
+        var (server, client) = SpawnServer(NewOptions());
         try
         {
             await SendHeaderAsync(client);
@@ -402,9 +402,9 @@ public sealed class ConnectionFsmTests
     [Fact]
     public async Task TuneOk_zero_channel_max_is_accepted_when_the_offer_has_no_limit()
     {
-        BrokerServerOptions options = NewOptions();
+        var options = NewOptions();
         options.ChannelMax = 0; // broker imposes no limit
-        (AmqpBrokerServer server, WireClient client) = SpawnServer(options);
+        var (server, client) = SpawnServer(options);
         try
         {
             await SendHeaderAsync(client);
@@ -424,7 +424,7 @@ public sealed class ConnectionFsmTests
     [Fact]
     public async Task Client_close_yields_close_ok_and_drain()
     {
-        (AmqpBrokerServer server, WireClient client) = SpawnServer(NewOptions());
+        var (server, client) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client, heartbeatTuneOk: 60);
@@ -450,9 +450,9 @@ public sealed class ConnectionFsmTests
     [Fact]
     public async Task TuneOk_heartbeat_zero_disables_the_watchdog()
     {
-        BrokerServerOptions options = NewOptions();
+        var options = NewOptions();
         options.Heartbeat = 1; // advertised; any (buggy) watchdog would kill after ~2 s of silence
-        (AmqpBrokerServer server, WireClient client) = SpawnServer(options);
+        var (server, client) = SpawnServer(options);
         try
         {
             await HandshakeAsync(client, heartbeatTuneOk: 0);
@@ -476,7 +476,7 @@ public sealed class ConnectionFsmTests
     [Fact]
     public async Task StopAsync_completes_promptly_and_the_client_sees_Eof()
     {
-        (AmqpBrokerServer server, WireClient client) = SpawnServer(NewOptions());
+        var (server, client) = SpawnServer(NewOptions());
         try
         {
             await SendHeaderAsync(client);
@@ -503,14 +503,14 @@ public sealed class ConnectionFsmTests
     [Fact]
     public async Task Public_constructor_drives_a_plaintext_connection_through_handshake_and_close()
     {
-        BrokerServerOptions options = NewOptions();
+        var options = NewOptions();
         var engine = new InMemoryEngine(options.Vhosts);
-        TransportPair pair = TransportPair.Create();
+        var pair = TransportPair.Create();
         var connection = new WireConnection(options, engine, pair.TransportServer, connectionId: "public-conn");
         var client = new WireClient(pair.TransportClient);
         try
         {
-            Task run = connection.RunAsync(TestContext.Current.CancellationToken);
+            var run = connection.RunAsync(TestContext.Current.CancellationToken);
             await HandshakeAsync(client, heartbeatTuneOk: 60);
             _ = await client.ReadMethodAsync(10, 41); // connection.open-ok
 
@@ -530,12 +530,12 @@ public sealed class ConnectionFsmTests
     [Fact]
     public async Task Mismatched_protocol_header_receives_the_server_header_and_closes()
     {
-        (AmqpBrokerServer server, WireClient client) = SpawnServer(NewOptions());
+        var (server, client) = SpawnServer(NewOptions());
         try
         {
             await client.SendAsync("AMQP\x00\x00\x00\x00"u8.ToArray());
 
-            byte[] reply = await client.ReadRawAsync(ProtocolHeaderBytes.Length);
+            var reply = await client.ReadRawAsync(ProtocolHeaderBytes.Length);
             Assert.Equal(ProtocolHeaderBytes, reply);
             Assert.True(
                 await client.WaitForEofAsync(TimeSpan.FromSeconds(3)),
@@ -550,7 +550,7 @@ public sealed class ConnectionFsmTests
     [Fact]
     public async Task Peer_vanishing_mid_protocol_header_ends_the_connection_without_a_reply()
     {
-        (AmqpBrokerServer server, WireClient client) = SpawnServer(NewOptions());
+        var (server, client) = SpawnServer(NewOptions());
         try
         {
             await client.SendAsync("AMQP"u8.ToArray());
@@ -571,13 +571,13 @@ public sealed class ConnectionFsmTests
     [InlineData("PLAIN")]
     public async Task Non_plain_or_malformed_start_ok_closes_with_access_refused(string mechanism)
     {
-        (AmqpBrokerServer server, WireClient client) = SpawnServer(NewOptions());
+        var (server, client) = SpawnServer(NewOptions());
         try
         {
             await SendHeaderAsync(client);
             _ = await client.ReadMethodAsync(10, 10);
 
-            byte[] response = mechanism == "PLAIN"
+            var response = mechanism == "PLAIN"
                 ? "not-a-three-part-plain-response"u8.ToArray()
                 : PlainResponse("guest", "guest");
             await client.SendAsync(StartOkFrame(response, mechanism));
@@ -601,7 +601,7 @@ public sealed class ConnectionFsmTests
     [InlineData("Serving")]
     public async Task Connection_method_out_of_state_closes_with_unexpected_frame(string state)
     {
-        (AmqpBrokerServer server, WireClient client) = SpawnServer(NewOptions());
+        var (server, client) = SpawnServer(NewOptions());
         try
         {
             await SendHeaderAsync(client);
@@ -658,7 +658,7 @@ public sealed class ConnectionFsmTests
     [InlineData("AwaitOpen")]
     public async Task Client_close_during_the_handshake_yields_close_ok(string state)
     {
-        (AmqpBrokerServer server, WireClient client) = SpawnServer(NewOptions());
+        var (server, client) = SpawnServer(NewOptions());
         try
         {
             await SendHeaderAsync(client);
@@ -693,7 +693,7 @@ public sealed class ConnectionFsmTests
         ushort methodId,
         string methodName)
     {
-        (AmqpBrokerServer server, WireClient client) = SpawnServer(NewOptions());
+        var (server, client) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client, heartbeatTuneOk: 60);
@@ -701,7 +701,7 @@ public sealed class ConnectionFsmTests
 
             await client.SendAsync(MethodFrame(channel, classId, methodId, []));
 
-            (ushort code, string text) = await ReadConnectionCloseAsync(client);
+            var (code, text) = await ReadConnectionCloseAsync(client);
             Assert.Equal(AmqpConstants.SyntaxError, code);
             Assert.StartsWith(
                 $"SYNTAX_ERROR - malformed method payload for {methodName}: ",
@@ -716,13 +716,13 @@ public sealed class ConnectionFsmTests
     [Fact]
     public async Task Blocked_unblocked_and_channel_zero_content_frames_are_ignored_while_serving()
     {
-        (AmqpBrokerServer server, WireClient client) = SpawnServer(NewOptions());
+        var (server, client) = SpawnServer(NewOptions());
         try
         {
             await HandshakeAsync(client, heartbeatTuneOk: 60);
             _ = await client.ReadMethodAsync(10, 41);
 
-            AmqpMethod blocked = NewMethod("connection.blocked");
+            var blocked = NewMethod("connection.blocked");
             blocked.Set("reason", "busy");
             await client.SendAsync(MethodFrame(blocked));
             await client.SendAsync(MethodFrame(0, 10, 61, [])); // connection.unblocked
@@ -743,7 +743,7 @@ public sealed class ConnectionFsmTests
     [Fact]
     public async Task Server_close_wait_skips_heartbeats_and_completes_on_close_ok()
     {
-        (AmqpBrokerServer server, WireClient client) = SpawnServer(NewOptions());
+        var (server, client) = SpawnServer(NewOptions());
         try
         {
             await SendHeaderAsync(client);
@@ -769,15 +769,15 @@ public sealed class ConnectionFsmTests
     [Fact]
     public async Task Silent_client_is_dropped_after_the_negotiated_heartbeat_silence_window()
     {
-        BrokerServerOptions options = NewOptions();
+        var options = NewOptions();
         options.Heartbeat = 1;
-        (AmqpBrokerServer server, WireClient client) = SpawnServer(options);
+        var (server, client) = SpawnServer(options);
         try
         {
             await SendHeaderAsync(client);
             _ = await client.ReadMethodAsync(10, 10);
             await client.SendAsync(StartOkFrame(PlainResponse("guest", "guest")));
-            AmqpMethod tune = await client.ReadMethodAsync(10, 30);
+            var tune = await client.ReadMethodAsync(10, 30);
             Assert.Equal((short)1, tune.Get("heartbeat"));
             await client.SendAsync(TuneOkFrame(2047, 131072, 1));
             await client.SendAsync(OpenFrame("/"));
@@ -810,7 +810,7 @@ public sealed class ConnectionFsmTests
         await SendHeaderAsync(client);
         _ = await client.ReadMethodAsync(10, 10); // connection.start
         await client.SendAsync(StartOkFrame(PlainResponse("guest", "guest")));
-        AmqpMethod tune = await client.ReadMethodAsync(10, 30);
+        var tune = await client.ReadMethodAsync(10, 30);
         Assert.Equal((short)WireConnection.DefaultChannelMax, tune.Get("channel-max"));
         Assert.Equal(131072, tune.Get("frame-max"));
         if (heartbeatTuneOk == 0)
@@ -847,7 +847,7 @@ public sealed class ConnectionFsmTests
         [
             new("product", FieldValue.From("evil-client")),
         ]);
-        AmqpMethod method = NewMethod("connection.start-ok");
+        var method = NewMethod("connection.start-ok");
         method.Set("client-properties", clientProperties);
         method.Set("mechanism", mechanism);
         method.Set("response", plainResponse);
@@ -860,7 +860,7 @@ public sealed class ConnectionFsmTests
 
     private static byte[] TuneOkFrameRaw(short channelMax, int frameMax, short heartbeat)
     {
-        AmqpMethod method = NewMethod("connection.tune-ok");
+        var method = NewMethod("connection.tune-ok");
         method.Set("channel-max", channelMax);
         method.Set("frame-max", frameMax);
         method.Set("heartbeat", heartbeat);
@@ -869,7 +869,7 @@ public sealed class ConnectionFsmTests
 
     private static byte[] OpenFrame(string vhost)
     {
-        AmqpMethod method = NewMethod("connection.open");
+        var method = NewMethod("connection.open");
         method.Set("virtual-host", vhost);
         method.Set("capabilities", "");
         method.Set("insist", false);
@@ -883,7 +883,7 @@ public sealed class ConnectionFsmTests
         // the id prefix sliced off under the caller's knobs.
         var payloadWriter = new ByteWriter();
         MethodCodec.WriteMethod(ref payloadWriter, method);
-        byte[] payload = payloadWriter.ToArray();
+        var payload = payloadWriter.ToArray();
         var frame = new ByteWriter();
         FrameWriter.WriteMethod(ref frame, 0, method.ClassId, method.MethodId, payload.AsSpan(4));
         return frame.ToArray();
@@ -933,7 +933,7 @@ public sealed class ConnectionFsmTests
     /// connection.close hard-error/close reply (channel 0, class 10 method 50).</summary>
     private static async Task<(ushort Code, string Text)> ReadConnectionCloseAsync(WireClient client)
     {
-        AmqpMethod close = await client.ReadMethodAsync(10, 50);
+        var close = await client.ReadMethodAsync(10, 50);
         return (
             (ushort)(short)close.Get("reply-code")!, // wire type is short-int, always positive here
             (string)close.Get("reply-text")!);
@@ -948,7 +948,7 @@ public sealed class ConnectionFsmTests
     /// direct reply keep the strict <see cref="ReadConnectionCloseAsync"/>.</summary>
     private static async Task<(ushort Code, string Text)> ReadCloseAllowingPriorTuneAsync(WireClient client)
     {
-        AmqpMethod close = await client.ReadMethodAsync();
+        var close = await client.ReadMethodAsync();
         if (close.ClassId == 10 && close.MethodId == 30)
         {
             close = await client.ReadMethodAsync(); // the schedule-coupled Tune; now expect the close
@@ -974,9 +974,9 @@ public sealed class ConnectionFsmTests
     [Fact]
     public async Task A_client_that_never_sends_the_header_is_closed_by_the_handshake_timeout()
     {
-        BrokerServerOptions options = NewOptions();
+        var options = NewOptions();
         options.HandshakeTimeout = TimeSpan.FromMilliseconds(100);
-        (AmqpBrokerServer server, WireClient client) = SpawnServer(options);
+        var (server, client) = SpawnServer(options);
         try
         {
             Assert.True(
@@ -992,9 +992,9 @@ public sealed class ConnectionFsmTests
     [Fact]
     public async Task A_client_that_stalls_after_the_protocol_header_is_closed_by_the_handshake_timeout()
     {
-        BrokerServerOptions options = NewOptions();
+        var options = NewOptions();
         options.HandshakeTimeout = TimeSpan.FromMilliseconds(100);
-        (AmqpBrokerServer server, WireClient client) = SpawnServer(options);
+        var (server, client) = SpawnServer(options);
         try
         {
             await SendHeaderAsync(client);
@@ -1011,9 +1011,9 @@ public sealed class ConnectionFsmTests
     [Fact]
     public async Task The_handshake_timeout_is_disarmed_once_the_connection_serves()
     {
-        BrokerServerOptions options = NewOptions();
+        var options = NewOptions();
         options.HandshakeTimeout = TimeSpan.FromMilliseconds(200);
-        (AmqpBrokerServer server, WireClient client) = SpawnServer(options);
+        var (server, client) = SpawnServer(options);
         try
         {
             await HandshakeAsync(client, heartbeatTuneOk: 60);
@@ -1031,9 +1031,9 @@ public sealed class ConnectionFsmTests
     [Fact]
     public async Task A_client_that_completes_the_handshake_before_the_timeout_is_not_closed()
     {
-        BrokerServerOptions options = NewOptions();
+        var options = NewOptions();
         options.HandshakeTimeout = TimeSpan.FromSeconds(5);
-        (AmqpBrokerServer server, WireClient client) = SpawnServer(options);
+        var (server, client) = SpawnServer(options);
         try
         {
             await HandshakeAsync(client, heartbeatTuneOk: 60);
@@ -1050,16 +1050,16 @@ public sealed class ConnectionFsmTests
     [Fact]
     public async Task A_connection_above_max_connections_is_refused_and_the_slot_is_released()
     {
-        BrokerServerOptions options = NewOptions();
+        var options = NewOptions();
         options.MaxConnections = 1;
         var listener = new QueueConnectionListener();
         var server = new AmqpBrokerServer(options, new InMemoryEngine(options.Vhosts), listener);
 
-        TransportPair firstPair = TransportPair.Create();
+        var firstPair = TransportPair.Create();
         var first = new WireClient(firstPair.TransportClient);
-        TransportPair refusedPair = TransportPair.Create();
+        var refusedPair = TransportPair.Create();
         var refused = new WireClient(refusedPair.TransportClient);
-        TransportPair nextPair = TransportPair.Create();
+        var nextPair = TransportPair.Create();
         var next = new WireClient(nextPair.TransportClient);
         await server.StartAsync();
         try
@@ -1091,7 +1091,7 @@ public sealed class ConnectionFsmTests
     [Fact]
     public async Task A_refused_connection_is_logged()
     {
-        BrokerServerOptions options = NewOptions();
+        var options = NewOptions();
         options.MaxConnections = 1;
         var listener = new QueueConnectionListener();
         var sink = new ListLogSink();
@@ -1101,9 +1101,9 @@ public sealed class ConnectionFsmTests
             listener,
             new BrokerDiagnostics(null, sink));
 
-        TransportPair firstPair = TransportPair.Create();
+        var firstPair = TransportPair.Create();
         var first = new WireClient(firstPair.TransportClient);
-        TransportPair refusedPair = TransportPair.Create();
+        var refusedPair = TransportPair.Create();
         var refused = new WireClient(refusedPair.TransportClient);
         await server.StartAsync();
         try
@@ -1127,7 +1127,7 @@ public sealed class ConnectionFsmTests
 
     private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan window)
     {
-        long deadline = Environment.TickCount64 + (long)window.TotalMilliseconds;
+        var deadline = Environment.TickCount64 + (long)window.TotalMilliseconds;
         while (!condition())
         {
             if (Environment.TickCount64 >= deadline)
@@ -1153,7 +1153,7 @@ public sealed class ConnectionFsmTests
         {
             try
             {
-                TransportPair pair = await _pairs.Reader.ReadAsync(cancellationToken);
+                var pair = await _pairs.Reader.ReadAsync(cancellationToken);
                 return pair.TransportServer;
             }
             catch (OperationCanceledException)
@@ -1226,13 +1226,13 @@ public sealed class ConnectionFsmTests
         public async Task<byte[]> ReadRawAsync(int count, int timeoutMs = 5_000)
         {
             using var cts = new CancellationTokenSource(timeoutMs);
-            byte[] result = new byte[count];
-            int filled = 0;
+            var result = new byte[count];
+            var filled = 0;
             while (filled < count)
             {
-                ReadResult read = await side.Reader.ReadAsync(cts.Token);
-                ReadOnlySequence<byte> buffer = read.Buffer;
-                int take = (int)Math.Min(buffer.Length, count - filled);
+                var read = await side.Reader.ReadAsync(cts.Token);
+                var buffer = read.Buffer;
+                var take = (int)Math.Min(buffer.Length, count - filled);
                 if (take > 0)
                 {
                     buffer.Slice(0, take).CopyTo(result.AsSpan(filled, take));
@@ -1277,15 +1277,15 @@ public sealed class ConnectionFsmTests
                     continue;
                 }
 
-                AmqpFrame frame = _inbox.Dequeue();
+                var frame = _inbox.Dequeue();
                 if (frame.Type != AmqpFrame.FrameMethod)
                 {
                     continue; // heartbeat frames etc. are skipped
                 }
 
                 var reader = new ByteReader(frame.Payload.Span);
-                ushort actualClass = reader.ReadUShort();
-                ushort actualMethod = reader.ReadUShort();
+                var actualClass = reader.ReadUShort();
+                var actualMethod = reader.ReadUShort();
                 if ((classId != 0 && actualClass != classId)
                     || (methodId != 0 && actualMethod != methodId))
                 {
@@ -1334,10 +1334,10 @@ public sealed class ConnectionFsmTests
                 return false;
             }
 
-            long needed = _length + bytes.Length;
+            var needed = _length + bytes.Length;
             if (needed > _buffer.Length)
             {
-                int grown = (int)Math.Max(needed, _buffer.Length * 2L);
+                var grown = (int)Math.Max(needed, _buffer.Length * 2L);
                 Array.Resize(ref _buffer, grown);
             }
 
@@ -1358,7 +1358,7 @@ public sealed class ConnectionFsmTests
             var buffer = new ReadOnlySequence<byte>(_buffer, 0, _length);
             var frames = new List<AmqpFrame>();
             _ = FrameDecoder.ReadFrames(ref buffer, frames, uint.MaxValue); // throws on hard wire errors
-            int remaining = (int)buffer.Length;
+            var remaining = (int)buffer.Length;
             if (remaining > 0)
             {
                 _buffer.AsSpan(_length - remaining, remaining).CopyTo(_buffer.AsSpan(0, remaining));
@@ -1374,8 +1374,8 @@ public sealed class ConnectionFsmTests
 
         private static AmqpMethod Decode(ushort classId, ushort methodId, ref ByteReader reader)
         {
-            MethodSchema? schema = MethodRegistry.Schema(classId, methodId)
-                ?? throw new InvalidOperationException($"Method ({classId},{methodId}) is not in the registry");
+            var schema = MethodRegistry.Schema(classId, methodId)
+                         ?? throw new InvalidOperationException($"Method ({classId},{methodId}) is not in the registry");
             return MethodCodec.ReadMethod(ref reader, schema);
         }
 
@@ -1407,7 +1407,7 @@ public sealed class ConnectionFsmTests
             {
                 while (true)
                 {
-                    ReadResult read = await side.Reader.ReadAsync(cts.Token);
+                    var read = await side.Reader.ReadAsync(cts.Token);
                     if (read.Buffer.IsEmpty && read.IsCompleted)
                     {
                         side.Reader.AdvanceTo(read.Buffer.Start, read.Buffer.End);

@@ -1,5 +1,3 @@
-using System;
-using System.Collections.Generic;
 using RedisMQ.Broker.Memory;
 using RedisMQ.Broker.Server;
 using Xunit;
@@ -23,7 +21,7 @@ public sealed class AccountStoreTests
 
         // PUT semantics: the same name replaces the record wholesale.
         store.SetUser(BrokerUser.FullAccess("alice", "second", "/", "/other"));
-        BrokerUser replaced = Assert.IsType<BrokerUser>(store.FindUser("alice"));
+        var replaced = Assert.IsType<BrokerUser>(store.FindUser("alice"));
         Assert.Equal("second", replaced.Password);
         Assert.Equal(2, replaced.Permissions?.Count);
     }
@@ -92,7 +90,7 @@ public sealed class AccountStoreTests
         store.SetUser(new BrokerUser("bob", "pw", Permissions: permissions));
         permissions.Add(new BrokerPermission("/other", ".*", ".*", ".*"));
 
-        BrokerUser bob = Assert.IsType<BrokerUser>(store.FindUser("bob"));
+        var bob = Assert.IsType<BrokerUser>(store.FindUser("bob"));
         Assert.Single(bob.Permissions!);
     }
 
@@ -104,7 +102,7 @@ public sealed class AccountStoreTests
         Assert.Throws<BrokerConfigurationException>(
             () => { store.SetUser(new BrokerUser("alice")); });
 
-        BrokerUser alice = Assert.IsType<BrokerUser>(store.FindUser("alice"));
+        var alice = Assert.IsType<BrokerUser>(store.FindUser("alice"));
         Assert.Equal("pw", alice.Password);
     }
 

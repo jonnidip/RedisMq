@@ -1,11 +1,6 @@
-using System;
-using System.Collections.Generic;
-using System.Linq;
 using System.Net;
-using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
-using System.Threading.Tasks;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -13,7 +8,6 @@ using Microsoft.Extensions.Logging;
 using RedisMQ.Broker.Memory;
 using RedisMQ.Broker.Server;
 using RedisMQ.Broker.Transport;
-using RedisMQ.Hosting;
 using RedisMQ.Management;
 using RedisMQ.Redis;
 using Xunit;
@@ -24,11 +18,11 @@ public sealed class HostingLifecycleTests
 {
     private static IHost BuildHost(params (string Key, string Value)[] settings)
     {
-        HostApplicationBuilder builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder();
         builder.Configuration.Sources.Clear();
         // Later entries win; callers override MemoryBroker() values by appending keys.
         Dictionary<string, string?> values = [];
-        foreach ((string key, string value) in settings)
+        foreach (var (key, value) in settings)
         {
             values[key] = value;
         }
@@ -55,9 +49,9 @@ public sealed class HostingLifecycleTests
 
     private static IHost BuildHostWithManagement(int port, string apiKey = ManagementKey)
     {
-        HostApplicationBuilder builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder();
         builder.Configuration.Sources.Clear();
-        Dictionary<string, string?> values = MemoryBroker()
+        var values = MemoryBroker()
             .ToDictionary(pair => pair.Item1, pair => (string?)pair.Item2);
         values["RedisMQ:Management:Prefix"] = $"http://127.0.0.1:{port}/";
         values["RedisMQ:Management:ApiKey"] = apiKey;
@@ -70,18 +64,18 @@ public sealed class HostingLifecycleTests
     [Fact]
     public async Task AddRedisMQManagement_starts_with_the_host_and_answers_health()
     {
-        int port = FreePort();
-        using IHost host = BuildHostWithManagement(port);
+        var port = FreePort();
+        using var host = BuildHostWithManagement(port);
 
         await host.StartAsync(TestContext.Current.CancellationToken);
-        BrokerManagementServer management =
+        var management =
             host.Services.GetRequiredService<BrokerManagementServer>();
         Assert.Equal($"http://127.0.0.1:{port}/", management.Prefix);
 
         using var client = new HttpClient { BaseAddress = new Uri(management.Prefix) };
         client.DefaultRequestHeaders.Authorization =
             new AuthenticationHeaderValue("Bearer", ManagementKey);
-        using HttpResponseMessage response =
+        using var response =
             await client.GetAsync("v1/health", TestContext.Current.CancellationToken);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
 
@@ -92,7 +86,7 @@ public sealed class HostingLifecycleTests
     [Fact]
     public async Task Invalid_management_key_fails_startup()
     {
-        using IHost host = BuildHostWithManagement(FreePort(), apiKey: "short");
+        using var host = BuildHostWithManagement(FreePort(), apiKey: "short");
 
         await Assert.ThrowsAsync<BrokerConfigurationException>(
             () => host.StartAsync(TestContext.Current.CancellationToken));
@@ -101,9 +95,9 @@ public sealed class HostingLifecycleTests
     [Fact]
     public void Registering_management_twice_does_not_duplicate_services()
     {
-        HostApplicationBuilder builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder();
         builder.Configuration.Sources.Clear();
-        Dictionary<string, string?> values = MemoryBroker()
+        var values = MemoryBroker()
             .ToDictionary(pair => pair.Item1, pair => (string?)pair.Item2);
         values["RedisMQ:Management:ApiKey"] = ManagementKey;
         builder.Configuration.AddInMemoryCollection(values);
@@ -122,10 +116,10 @@ public sealed class HostingLifecycleTests
     [Fact]
     public async Task AddRedisMQBroker_registers_and_starts_a_memory_broker()
     {
-        using IHost host = BuildHost(MemoryBroker());
+        using var host = BuildHost(MemoryBroker());
         await host.StartAsync(TestContext.Current.CancellationToken);
 
-        AmqpBrokerServer server = host.Services.GetRequiredService<AmqpBrokerServer>();
+        var server = host.Services.GetRequiredService<AmqpBrokerServer>();
         Assert.True(server.GetHealth().Live);
         Assert.True(server.GetHealth().Ready);
         Assert.IsType<InMemoryEngine>(host.Services.GetRequiredService<IRouteEngine>());
@@ -136,13 +130,13 @@ public sealed class HostingLifecycleTests
     [Fact]
     public async Task Hosted_service_stops_the_broker_and_releases_its_port()
     {
-        int port = FreePort();
-        using IHost host = BuildHost(MemoryBroker(port));
+        var port = FreePort();
+        using var host = BuildHost(MemoryBroker(port));
         await host.StartAsync(TestContext.Current.CancellationToken);
         Assert.True(CanConnect(port));
 
         await host.StopAsync(TestContext.Current.CancellationToken);
-        AmqpBrokerServer server = host.Services.GetRequiredService<AmqpBrokerServer>();
+        var server = host.Services.GetRequiredService<AmqpBrokerServer>();
         Assert.False(server.GetHealth().Live);
         Assert.False(CanConnect(port));
 
@@ -153,7 +147,7 @@ public sealed class HostingLifecycleTests
     [Fact]
     public void Registering_twice_does_not_duplicate_services()
     {
-        HostApplicationBuilder builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder();
         builder.Configuration.Sources.Clear();
         builder.Configuration.AddInMemoryCollection(
             MemoryBroker().ToDictionary(pair => pair.Item1, pair => (string?)pair.Item2));
@@ -167,7 +161,7 @@ public sealed class HostingLifecycleTests
     [Fact]
     public async Task No_enabled_listener_fails_startup()
     {
-        using IHost host = BuildHost(
+        using var host = BuildHost(
             [.. MemoryBroker(), ("RedisMQ:Broker:Port", "-1")]);
         await Assert.ThrowsAsync<BrokerConfigurationException>(
             () => host.StartAsync(TestContext.Current.CancellationToken));
@@ -176,7 +170,7 @@ public sealed class HostingLifecycleTests
     [Fact]
     public async Task Invalid_broker_user_fails_startup()
     {
-        using IHost host = BuildHost(
+        using var host = BuildHost(
             [
                 .. MemoryBroker(),
                 ("RedisMQ:Broker:Users:1:Name", "guest"),
@@ -189,7 +183,7 @@ public sealed class HostingLifecycleTests
     [Fact]
     public async Task Empty_users_warns_and_still_starts()
     {
-        HostApplicationBuilder builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder();
         builder.Configuration.Sources.Clear();
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
@@ -202,7 +196,7 @@ public sealed class HostingLifecycleTests
         builder.Logging.AddProvider(logProvider);
         builder.Services.AddRedisMQBroker(builder.Configuration);
 
-        using IHost host = builder.Build();
+        using var host = builder.Build();
         await host.StartAsync(TestContext.Current.CancellationToken);
         Assert.True(host.Services.GetRequiredService<AmqpBrokerServer>().GetHealth().Live);
         Assert.Contains(logProvider.Entries, entry =>
@@ -252,7 +246,7 @@ public sealed class HostingLifecycleTests
         var service = new BrokerServerHostedService(options, server, [listener]);
 
         await service.StartAsync(TestContext.Current.CancellationToken);
-        service.Dispose();
+        await service.DisposeAsync();
 
         Assert.Equal(1, listener.DisposeCount);
         Assert.False(server.GetHealth().Live);
@@ -287,7 +281,7 @@ public sealed class HostingLifecycleTests
         var broker = new AmqpBrokerServer(
             options.Broker, new InMemoryEngine(options.Broker.Vhosts));
         await broker.StartAsync();
-        int port = FreePort();
+        var port = FreePort();
         var management = new BrokerManagementServer(
             broker,
             new BrokerManagementOptions
@@ -303,7 +297,7 @@ public sealed class HostingLifecycleTests
             {
                 client.DefaultRequestHeaders.Authorization =
                     new AuthenticationHeaderValue("Bearer", ManagementKey);
-                using HttpResponseMessage response =
+                using var response =
                     await client.GetAsync("v1/health", TestContext.Current.CancellationToken);
                 Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             }
@@ -323,7 +317,7 @@ public sealed class HostingLifecycleTests
     [Fact]
     public async Task Redis_configured_but_unreachable_reports_not_ready()
     {
-        IHost host = BuildHost(
+        var host = BuildHost(
             [
                 .. MemoryBroker(),
                 ("RedisMQ:Redis:ConnectionString",
@@ -334,7 +328,7 @@ public sealed class HostingLifecycleTests
         try
         {
             await host.StartAsync(TestContext.Current.CancellationToken);
-            AmqpBrokerServer server = host.Services.GetRequiredService<AmqpBrokerServer>();
+            var server = host.Services.GetRequiredService<AmqpBrokerServer>();
             Assert.IsType<RedisStreamRouteEngine>(host.Services.GetRequiredService<IRouteEngine>());
             Assert.False(server.GetHealth().Ready);
             await host.StopAsync(TestContext.Current.CancellationToken);
@@ -361,9 +355,9 @@ public sealed class HostingLifecycleTests
 
     private static int FreePort()
     {
-        using var listener = new TcpListener(System.Net.IPAddress.Loopback, 0);
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
-        int port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
         listener.Stop();
         return port;
     }

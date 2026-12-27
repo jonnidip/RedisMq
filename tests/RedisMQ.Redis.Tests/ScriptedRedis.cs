@@ -31,7 +31,7 @@ internal static class ScriptedRedis
         bool connected = true,
         string? host = "127.0.0.1")
     {
-        IScriptedDatabase database = DispatchProxy.Create<IScriptedDatabase, ScriptedDatabaseProxy>();
+        var database = DispatchProxy.Create<IScriptedDatabase, ScriptedDatabaseProxy>();
         database.Handler = handler;
         database.Connected = connected;
         database.Host = host;
@@ -81,23 +81,23 @@ public class ScriptedDatabaseProxy : DispatchProxy
                 return _multiplexer ??= ScriptedMultiplexerProxy.Create(_connected, _host);
             case "Execute":
             {
-                string command = args![0]?.ToString() ?? string.Empty;
-                object[] parameters = ExtractParameters(args);
+                var command = args![0]?.ToString() ?? string.Empty;
+                var parameters = ExtractParameters(args);
                 return _handler?.Invoke(command, parameters);
             }
             case "ExecuteAsync":
             {
-                string command = args![0]?.ToString() ?? string.Empty;
-                object[] parameters = ExtractParameters(args);
-                RedisResult? result = _handler?.Invoke(command, parameters);
+                var command = args![0]?.ToString() ?? string.Empty;
+                var parameters = ExtractParameters(args);
+                var result = _handler?.Invoke(command, parameters);
                 return result is null
                     ? Task.FromResult<RedisResult>(null!)
                     : Task.FromResult(result);
             }
             case "StreamAddAsync":
             {
-                long id = Interlocked.Increment(ref _nextStreamId);
-                return Task.FromResult<RedisValue>(new RedisValue($"{id}-0"));
+                var id = Interlocked.Increment(ref _nextStreamId);
+                return Task.FromResult(new RedisValue($"{id}-0"));
             }
             case "StreamDeleteAsync":
                 return Task.FromResult<long>(0);
@@ -110,7 +110,7 @@ public class ScriptedDatabaseProxy : DispatchProxy
                 return Task.FromResult(false);
         }
 
-        Type returnType = targetMethod.ReturnType;
+        var returnType = targetMethod.ReturnType;
         if (returnType == typeof(void))
         {
             return null;
@@ -133,7 +133,7 @@ public class ScriptedDatabaseProxy : DispatchProxy
 
         if (args[1] is ICollection<object> collection)
         {
-            object[] result = new object[collection.Count];
+            var result = new object[collection.Count];
             collection.CopyTo(result, 0);
             return result;
         }
@@ -149,7 +149,7 @@ public class ScriptedMultiplexerProxy : DispatchProxy
 
     public static IConnectionMultiplexer Create(bool connected, string? host)
     {
-        IScriptedMultiplexer multiplexer =
+        var multiplexer =
             DispatchProxy.Create<IScriptedMultiplexer, ScriptedMultiplexerProxy>();
         multiplexer.Connected = connected;
         multiplexer.Host = host;
@@ -181,7 +181,7 @@ public class ScriptedMultiplexerProxy : DispatchProxy
                 return Endpoints();
         }
 
-        Type returnType = targetMethod.ReturnType;
+        var returnType = targetMethod.ReturnType;
         if (returnType == typeof(void))
         {
             return null;
@@ -197,7 +197,7 @@ public class ScriptedMultiplexerProxy : DispatchProxy
             return [];
         }
 
-        return IPAddress.TryParse(_host, out IPAddress? address)
+        return IPAddress.TryParse(_host, out var address)
             ? [new IPEndPoint(address, 6379)]
             : [new DnsEndPoint(_host, 6379)];
     }

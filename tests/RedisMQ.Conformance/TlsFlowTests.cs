@@ -18,11 +18,11 @@ public sealed class TlsFlowTests
     public async Task Connect_over_tls_and_publish_consume()
     {
         using var certs = new TestCertificates();
-        await using TestBrokerHost host = StartTls(certs);
+        await using var host = StartTls(certs);
         Assert.NotNull(host.TlsPort);
 
-        await using IConnection connection = await ConnectAsync(host, clientCertificatePath: null);
-        await using IChannel channel = await connection.CreateChannelAsync(cancellationToken: TestContext.Current.CancellationToken);
+        await using var connection = await ConnectAsync(host, clientCertificatePath: null);
+        await using var channel = await connection.CreateChannelAsync(cancellationToken: TestContext.Current.CancellationToken);
         await PublishAndGetAsync(channel, "tls-q", "over tls"u8.ToArray());
     }
 
@@ -30,11 +30,11 @@ public sealed class TlsFlowTests
     public async Task Mutual_tls_accepts_a_client_certificate()
     {
         using var certs = new TestCertificates();
-        await using TestBrokerHost host = StartTls(certs, requireClientCertificate: true);
+        await using var host = StartTls(certs, requireClientCertificate: true);
 
-        await using IConnection connection = await ConnectAsync(
+        await using var connection = await ConnectAsync(
             host, clientCertificatePath: certs.ClientPfxPath);
-        await using IChannel channel = await connection.CreateChannelAsync(cancellationToken: TestContext.Current.CancellationToken);
+        await using var channel = await connection.CreateChannelAsync(cancellationToken: TestContext.Current.CancellationToken);
         await PublishAndGetAsync(channel, "mtls-q", "mutual tls"u8.ToArray());
     }
 
@@ -42,11 +42,11 @@ public sealed class TlsFlowTests
     public async Task Mutual_tls_refuses_a_client_without_a_certificate()
     {
         using var certs = new TestCertificates();
-        await using TestBrokerHost host = StartTls(certs, requireClientCertificate: true);
+        await using var host = StartTls(certs, requireClientCertificate: true);
 
         await Assert.ThrowsAnyAsync<Exception>(async () =>
         {
-            await using IConnection connection = await ConnectAsync(host, clientCertificatePath: null);
+            await using var connection = await ConnectAsync(host, clientCertificatePath: null);
         });
     }
 
@@ -54,7 +54,7 @@ public sealed class TlsFlowTests
     public async Task Tls_rotation_serves_the_new_certificate_without_restarting()
     {
         using var certs = new TestCertificates();
-        await using TestBrokerHost host = TestBrokerHost.Start(options =>
+        await using var host = TestBrokerHost.Start(options =>
         {
             options.Tls = new BrokerTlsOptions
             {
@@ -85,8 +85,8 @@ public sealed class TlsFlowTests
             }
         }, TimeSpan.FromSeconds(10));
 
-        await using IConnection connection = await ConnectAsync(host, clientCertificatePath: null);
-        await using IChannel channel = await connection.CreateChannelAsync(
+        await using var connection = await ConnectAsync(host, clientCertificatePath: null);
+        await using var channel = await connection.CreateChannelAsync(
             cancellationToken: TestContext.Current.CancellationToken);
         await PublishAndGetAsync(channel, "tls-rotation-q", "rotated"u8.ToArray());
     }
@@ -97,7 +97,7 @@ public sealed class TlsFlowTests
     {
         using var tcp = new TcpClient();
         await tcp.ConnectAsync("localhost", port, TestContext.Current.CancellationToken);
-        using var ssl = new SslStream(tcp.GetStream(), leaveInnerStreamOpen: false, (_, _, _, _) => true);
+        await using var ssl = new SslStream(tcp.GetStream(), leaveInnerStreamOpen: false, (_, _, _, _) => true);
         await ssl.AuthenticateAsClientAsync(
             new SslClientAuthenticationOptions { TargetHost = "localhost" },
             TestContext.Current.CancellationToken);
@@ -106,7 +106,7 @@ public sealed class TlsFlowTests
 
     private static async Task WaitUntilAsync(Func<Task<bool>> condition, TimeSpan timeout)
     {
-        DateTime deadline = DateTime.UtcNow + timeout;
+        var deadline = DateTime.UtcNow + timeout;
         while (DateTime.UtcNow < deadline)
         {
             if (await condition())
@@ -183,7 +183,7 @@ public sealed class TlsFlowTests
             queue, durable: false, exclusive: false, autoDelete: false, arguments: null,
             passive: true, cancellationToken: TestContext.Current.CancellationToken);
 
-        BasicGetResult? result = await channel.BasicGetAsync(
+        var result = await channel.BasicGetAsync(
             queue, autoAck: true, cancellationToken: TestContext.Current.CancellationToken);
         Assert.NotNull(result);
         Assert.Equal(body, result.Body.ToArray());

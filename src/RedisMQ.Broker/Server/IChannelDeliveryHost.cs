@@ -2,7 +2,7 @@ namespace RedisMQ.Broker.Server;
 
 using System.Threading;
 using System.Threading.Tasks;
-using RedisMQ.Broker.Codec;
+using Codec;
 
 /// <summary>
 /// The write surface the channel's consumer paths (deliveries, get replies,

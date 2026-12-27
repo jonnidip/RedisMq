@@ -1,5 +1,3 @@
-using System;
-using System.Collections.Generic;
 using RedisMQ.Broker.Server;
 using Xunit;
 
@@ -12,7 +10,7 @@ public sealed class PermissionTests
     [Fact]
     public void Pbkdf2_hash_round_trips()
     {
-        string hash = BrokerPassword.Hash("secret");
+        var hash = BrokerPassword.Hash("secret");
 
         Assert.StartsWith("pbkdf2-sha256$210000$", hash, StringComparison.Ordinal);
         Assert.Equal(4, hash.Split('$').Length);
@@ -36,7 +34,7 @@ public sealed class PermissionTests
     [Fact]
     public void Malformed_or_wrong_algorithm_hash_is_refused()
     {
-        string valid = BrokerPassword.Hash("secret");
+        var valid = BrokerPassword.Hash("secret");
         string[] malformed =
         [
             "not-a-hash",
@@ -51,7 +49,7 @@ public sealed class PermissionTests
             valid[..^4], // truncated hash
         ];
 
-        foreach (string hash in malformed)
+        foreach (var hash in malformed)
         {
             var user = new BrokerUser("u", PasswordHash: hash);
             Assert.False(BrokerPassword.Verify("secret", user), $"hash should be refused: {hash}");
@@ -61,7 +59,7 @@ public sealed class PermissionTests
     [Fact]
     public void FullAccess_grants_configure_write_read_on_named_vhosts()
     {
-        BrokerUser user = BrokerUser.FullAccess("guest", "guest", "/", "/other");
+        var user = BrokerUser.FullAccess("guest", "guest", "/", "/other");
 
         Assert.Equal("guest", user.Name);
         Assert.Equal("guest", user.Password);
@@ -188,7 +186,7 @@ public sealed class PermissionTests
             new BrokerPermission("/", "^(a+)+$", ".*", ".*"),
         ]);
 
-        string pathological = new string('a', 100_000) + "!";
+        var pathological = new string('a', 100_000) + "!";
         Assert.False(principal.CanConfigure("/", pathological));
     }
 }

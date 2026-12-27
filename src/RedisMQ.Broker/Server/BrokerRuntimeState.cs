@@ -9,7 +9,7 @@ namespace RedisMQ.Broker.Server;
 /// </summary>
 internal sealed class BrokerRuntimeState
 {
-    private readonly object _unackedLock = new();
+    private readonly Lock _unackedLock = new();
     private readonly Dictionary<(string Vhost, string Queue), long> _unacked = [];
     private int _activeConnections;
     private int _activeChannels;
@@ -31,7 +31,7 @@ internal sealed class BrokerRuntimeState
         lock (_unackedLock)
         {
             (string Vhost, string Queue) key = (vhost, queue);
-            _unacked.TryGetValue(key, out long count);
+            _unacked.TryGetValue(key, out var count);
             _unacked[key] = count + 1;
         }
     }
@@ -41,7 +41,7 @@ internal sealed class BrokerRuntimeState
         lock (_unackedLock)
         {
             (string Vhost, string Queue) key = (vhost, queue);
-            if (!_unacked.TryGetValue(key, out long count))
+            if (!_unacked.TryGetValue(key, out var count))
             {
                 return;
             }
@@ -69,7 +69,7 @@ internal sealed class BrokerRuntimeState
     {
         lock (_unackedLock)
         {
-            foreach ((string Vhost, string Queue) key in _unacked.Keys.ToArray())
+            foreach (var key in _unacked.Keys.ToArray())
             {
                 if (!liveQueues.Contains(key))
                 {

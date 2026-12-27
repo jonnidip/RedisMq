@@ -78,9 +78,9 @@ internal sealed class BenchmarkOptions
     public static BenchmarkOptions Parse(string[] args)
     {
         var options = new BenchmarkOptions();
-        for (int index = 0; index < args.Length; index++)
+        for (var index = 0; index < args.Length; index++)
         {
-            string argument = args[index];
+            var argument = args[index];
             if (argument == "--no-gate")
             {
                 options.NoGate = true;
@@ -88,11 +88,9 @@ internal sealed class BenchmarkOptions
             }
 
             if (index + 1 >= args.Length)
-            {
                 throw new BenchmarkUsageException($"Option '{argument}' requires a value.");
-            }
 
-            string value = args[++index];
+            var value = args[++index];
             switch (argument)
             {
                 case "--scenario":
@@ -151,7 +149,7 @@ internal sealed class BenchmarkOptions
 
     private static int ParseInt(string option, string value)
     {
-        if (!int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed))
+        if (!int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
         {
             throw new BenchmarkUsageException($"Option '{option}' expects an integer, got '{value}'.");
         }
@@ -185,8 +183,6 @@ internal sealed class BenchmarkOptions
     private static void Require(bool condition, string message)
     {
         if (!condition)
-        {
             throw new BenchmarkUsageException(message);
-        }
     }
 }

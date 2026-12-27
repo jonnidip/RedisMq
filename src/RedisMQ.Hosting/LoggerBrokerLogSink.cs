@@ -18,9 +18,9 @@ public sealed class LoggerBrokerLogSink : IBrokerLogSink
     public void Log(in BrokerLogEntry entry)
     {
         // Copy the in-parameter: a lambda may not capture an in parameter.
-        BrokerLogEntry value = entry;
-        IReadOnlyList<KeyValuePair<string, object?>> data =
-            value.Data ?? Array.Empty<KeyValuePair<string, object?>>();
+        var value = entry;
+        var data =
+            value.Data ?? [];
         _logger.Log(
             Map(value.Level),
             new EventId((int)value.Event, value.Event.ToString()),

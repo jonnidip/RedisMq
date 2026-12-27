@@ -23,7 +23,7 @@ public sealed class BrokerSocketOptionsTests
     [Fact]
     public void Apply_turns_on_nodelay_and_keepalive()
     {
-        (Socket accepted, Socket peer) = SocketPair();
+        var (accepted, peer) = SocketPair();
         try
         {
             BrokerSocketTuner.Apply(
@@ -47,7 +47,7 @@ public sealed class BrokerSocketOptionsTests
     [Fact]
     public void Apply_turns_nodelay_off_when_configured()
     {
-        (Socket accepted, Socket peer) = SocketPair();
+        var (accepted, peer) = SocketPair();
         try
         {
             accepted.NoDelay = true;
@@ -73,7 +73,7 @@ public sealed class BrokerSocketOptionsTests
                 IPAddress.Loopback,
                 listener.AnnouncedPort,
                 TestContext.Current.CancellationToken);
-            TransportSide? side = await listener.AcceptAsync(TestContext.Current.CancellationToken);
+            var side = await listener.AcceptAsync(TestContext.Current.CancellationToken);
             Assert.NotNull(side);
         }
         finally
@@ -87,9 +87,9 @@ public sealed class BrokerSocketOptionsTests
     {
         var options = new BrokerServerOptions { Socket = new BrokerSocketOptions { Backlog = 0 } };
 
-        BrokerConfigurationException failure = Assert.Throws<BrokerConfigurationException>(
+        var failure = Assert.Throws<BrokerConfigurationException>(
             () => options.Validate());
-        Assert.Contains("Backlog", failure.Message, System.StringComparison.Ordinal);
+        Assert.Contains("Backlog", failure.Message, StringComparison.Ordinal);
     }
 
     private static (Socket Accepted, Socket Peer) SocketPair()
@@ -100,7 +100,7 @@ public sealed class BrokerSocketOptionsTests
 
         var peer = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         peer.Connect(listener.LocalEndPoint!);
-        Socket accepted = listener.Accept();
+        var accepted = listener.Accept();
         return (accepted, peer);
     }
 }

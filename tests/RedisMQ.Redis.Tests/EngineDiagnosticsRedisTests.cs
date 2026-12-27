@@ -1,5 +1,4 @@
 using RedisMQ.Broker.Diagnostics;
-using RedisMQ.Redis;
 using Xunit;
 
 namespace RedisMQ.Redis.Tests;
@@ -15,7 +14,7 @@ public sealed class EngineDiagnosticsRedisTests
         await using var engine = new RedisStreamRouteEngine(
             null!, ["/"], replayOnStart: false, diagnostics: diag);
 
-        EngineHealth health = engine.GetEngineHealth();
+        var health = engine.GetEngineHealth();
 
         Assert.Equal("redis", health.Kind);
         Assert.False(health.Durable);

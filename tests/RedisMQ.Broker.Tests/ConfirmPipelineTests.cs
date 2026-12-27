@@ -1,6 +1,4 @@
-using System;
 using System.Buffers;
-using System.Collections.Generic;
 using System.IO.Pipelines;
 using System.Text;
 using RedisMQ.Broker.Codec;
@@ -23,7 +21,7 @@ public sealed class ConfirmPipelineTests
     [Fact]
     public async Task Ack_waits_for_the_receipt()
     {
-        (AmqpBrokerServer server, WireClient client, RecordingEngine engine) = SpawnServer();
+        var (server, client, engine) = SpawnServer();
         try
         {
             await OpenConfirmChannelAsync(client);
@@ -40,7 +38,7 @@ public sealed class ConfirmPipelineTests
 
             receipt.SetResult(true);
 
-            AmqpMethod ack = await client.ReadMethodOnChannelAsync(1, 60, 80);
+            var ack = await client.ReadMethodOnChannelAsync(1, 60, 80);
             Assert.Equal(1L, ack.Get("delivery-tag"));
             Assert.False(ack.Get("multiple") is true);
         }
@@ -53,7 +51,7 @@ public sealed class ConfirmPipelineTests
     [Fact]
     public async Task Failed_receipt_nacks()
     {
-        (AmqpBrokerServer server, WireClient client, RecordingEngine engine) = SpawnServer();
+        var (server, client, engine) = SpawnServer();
         try
         {
             await OpenConfirmChannelAsync(client);
@@ -64,7 +62,7 @@ public sealed class ConfirmPipelineTests
 
             await PublishAsync(client, 1, "", "q");
 
-            AmqpMethod nack = await client.ReadMethodOnChannelAsync(1, 60, 120);
+            var nack = await client.ReadMethodOnChannelAsync(1, 60, 120);
             Assert.Equal(1L, nack.Get("delivery-tag"));
             Assert.False(nack.Get("multiple") is true);
             Assert.False(nack.Get("requeue") is true);
@@ -78,13 +76,13 @@ public sealed class ConfirmPipelineTests
     [Fact]
     public async Task Receipts_complete_out_of_order_but_acks_stay_in_sequence()
     {
-        (AmqpBrokerServer server, WireClient client, RecordingEngine engine) = SpawnServer();
+        var (server, client, engine) = SpawnServer();
         try
         {
             await OpenConfirmChannelAsync(client);
             await DeclareQueueAsync(client, "q");
 
-            ReceiptLog receipts = QueueReceipts(engine);
+            var receipts = QueueReceipts(engine);
 
             await PublishAsync(client, 1, "", "q", body: "one");
             await PublishAsync(client, 1, "", "q", body: "two");
@@ -98,8 +96,8 @@ public sealed class ConfirmPipelineTests
 
             receipts[0].SetResult(true);
 
-            AmqpMethod first = await client.ReadMethodOnChannelAsync(1, 60, 80);
-            AmqpMethod second = await client.ReadMethodOnChannelAsync(1, 60, 80);
+            var first = await client.ReadMethodOnChannelAsync(1, 60, 80);
+            var second = await client.ReadMethodOnChannelAsync(1, 60, 80);
             Assert.Equal(1L, first.Get("delivery-tag"));
             Assert.Equal(2L, second.Get("delivery-tag"));
         }
@@ -112,13 +110,13 @@ public sealed class ConfirmPipelineTests
     [Fact]
     public async Task Unroutable_publish_occupies_its_sequence_slot()
     {
-        (AmqpBrokerServer server, WireClient client, RecordingEngine engine) = SpawnServer();
+        var (server, client, engine) = SpawnServer();
         try
         {
             await OpenConfirmChannelAsync(client);
             await DeclareQueueAsync(client, "q");
 
-            ReceiptLog receipts = QueueReceipts(engine);
+            var receipts = QueueReceipts(engine);
 
             await PublishAsync(client, 1, "", "q", body: "routed");
             await PublishAsync(client, 1, "", "missing", body: "unroutable");
@@ -131,8 +129,8 @@ public sealed class ConfirmPipelineTests
             await receipts.WaitForAsync(1);
             receipts[0].SetResult(true);
 
-            AmqpMethod first = await client.ReadMethodOnChannelAsync(1, 60, 80);
-            AmqpMethod second = await client.ReadMethodOnChannelAsync(1, 60, 80);
+            var first = await client.ReadMethodOnChannelAsync(1, 60, 80);
+            var second = await client.ReadMethodOnChannelAsync(1, 60, 80);
             Assert.Equal(1L, first.Get("delivery-tag"));
             Assert.Equal(2L, second.Get("delivery-tag"));
         }
@@ -145,23 +143,23 @@ public sealed class ConfirmPipelineTests
     [Fact]
     public async Task Mandatory_return_precedes_its_ack()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await OpenConfirmChannelAsync(client);
 
             await PublishAsync(client, 1, "", "missing", mandatory: true, body: "returned");
 
-            AmqpMethod returned = await client.ReadMethodOnChannelAsync(1, 60, 50);
+            var returned = await client.ReadMethodOnChannelAsync(1, 60, 50);
             Assert.Equal((short)AmqpConstants.NoRoute, returned.Get("reply-code"));
             Assert.Equal(string.Empty, returned.Get("exchange"));
             Assert.Equal("missing", returned.Get("routing-key"));
 
-            (ContentHeader header, byte[] body) = await client.ReadContentOnChannelAsync(1);
+            var (header, body) = await client.ReadContentOnChannelAsync(1);
             Assert.Equal("returned", Encoding.UTF8.GetString(body));
             Assert.Equal(60, header.ClassId);
 
-            AmqpMethod ack = await client.ReadMethodOnChannelAsync(1, 60, 80);
+            var ack = await client.ReadMethodOnChannelAsync(1, 60, 80);
             Assert.Equal(1L, ack.Get("delivery-tag"));
         }
         finally
@@ -173,13 +171,13 @@ public sealed class ConfirmPipelineTests
     [Fact]
     public async Task Retired_channel_discards_a_late_confirm()
     {
-        (AmqpBrokerServer server, WireClient client, RecordingEngine engine) = SpawnServer();
+        var (server, client, engine) = SpawnServer();
         try
         {
             await OpenConfirmChannelAsync(client);
             await DeclareQueueAsync(client, "q");
 
-            ReceiptLog receipts = QueueReceipts(engine);
+            var receipts = QueueReceipts(engine);
             await PublishAsync(client, 1, "", "q");
             await receipts.WaitForAsync(1);
 
@@ -210,15 +208,15 @@ public sealed class ConfirmPipelineTests
     [Fact]
     public async Task Full_confirm_queue_blocks_the_pump()
     {
-        BrokerServerOptions options = NewOptions();
+        var options = NewOptions();
         options.ConfirmQueueCapacity = 1;
-        (AmqpBrokerServer server, WireClient client, RecordingEngine engine) = SpawnServer(options);
+        var (server, client, engine) = SpawnServer(options);
         try
         {
             await OpenConfirmChannelAsync(client);
             await DeclareQueueAsync(client, "q");
 
-            ReceiptLog receipts = QueueReceipts(engine);
+            var receipts = QueueReceipts(engine);
 
             await PublishAsync(client, 1, "", "q", body: "one");
             await PublishAsync(client, 1, "", "q", body: "two");
@@ -233,15 +231,15 @@ public sealed class ConfirmPipelineTests
             receipts[1].SetResult(true);
             receipts[0].SetResult(true);
 
-            AmqpMethod ackOne = await client.ReadMethodOnChannelAsync(1, 0, 0);
+            var ackOne = await client.ReadMethodOnChannelAsync(1, 0, 0);
             Assert.Equal(60, ackOne.ClassId);
             Assert.Equal(80, ackOne.MethodId);
             Assert.Equal(1L, ackOne.Get("delivery-tag"));
 
             // The unblocked pump continues with publish 2's confirm and the queued
             // declare; their relative order is a scheduling race, their presence is not.
-            AmqpMethod second = await client.ReadMethodOnChannelAsync(1, 0, 0);
-            AmqpMethod third = await client.ReadMethodOnChannelAsync(1, 0, 0);
+            var second = await client.ReadMethodOnChannelAsync(1, 0, 0);
+            var third = await client.ReadMethodOnChannelAsync(1, 0, 0);
             AmqpMethod[] tail = [second, third];
             Assert.Contains(tail, method =>
                 method.ClassId == 60 && method.MethodId == 80 && (long)method.Get("delivery-tag")! == 2L);
@@ -305,7 +303,7 @@ public sealed class ConfirmPipelineTests
 
         public async Task WaitForAsync(int count)
         {
-            DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+            var deadline = DateTime.UtcNow.AddSeconds(5);
             while (DateTime.UtcNow < deadline)
             {
                 lock (_gate)
@@ -397,7 +395,7 @@ public sealed class ConfirmPipelineTests
 
     private static byte[] StartOkFrame(byte[] plainResponse)
     {
-        AmqpMethod method = NewMethod("connection.start-ok");
+        var method = NewMethod("connection.start-ok");
         method.Set("client-properties", new FieldTable([new("product", FieldValue.From("evil-client"))]));
         method.Set("mechanism", "PLAIN");
         method.Set("response", plainResponse);
@@ -407,7 +405,7 @@ public sealed class ConfirmPipelineTests
 
     private static byte[] TuneOkFrame(ushort channelMax, uint frameMax, ushort heartbeat)
     {
-        AmqpMethod method = NewMethod("connection.tune-ok");
+        var method = NewMethod("connection.tune-ok");
         method.Set("channel-max", (short)channelMax);
         method.Set("frame-max", (int)frameMax);
         method.Set("heartbeat", (short)heartbeat);
@@ -416,7 +414,7 @@ public sealed class ConfirmPipelineTests
 
     private static byte[] OpenFrame(string vhost)
     {
-        AmqpMethod method = NewMethod("connection.open");
+        var method = NewMethod("connection.open");
         method.Set("virtual-host", vhost);
         method.Set("capabilities", "");
         method.Set("insist", false);
@@ -425,14 +423,14 @@ public sealed class ConfirmPipelineTests
 
     private static AmqpMethod ChannelOpenFrame()
     {
-        AmqpMethod method = NewMethod("channel.open");
+        var method = NewMethod("channel.open");
         method.Set("out-of-band", "");
         return method;
     }
 
     private static AmqpMethod ConfirmSelectFrame(bool nowait = false)
     {
-        AmqpMethod method = NewMethod("confirm.select");
+        var method = NewMethod("confirm.select");
         method.Set("nowait", nowait);
         return method;
     }
@@ -442,7 +440,7 @@ public sealed class ConfirmPipelineTests
         string queue,
         bool passive = false)
     {
-        AmqpMethod method = NewMethod("queue.declare");
+        var method = NewMethod("queue.declare");
         method.Set("ticket", (short)0);
         method.Set("queue", queue);
         method.Set("passive", passive);
@@ -461,7 +459,7 @@ public sealed class ConfirmPipelineTests
         bool mandatory = false,
         bool immediate = false)
     {
-        AmqpMethod method = NewMethod("basic.publish");
+        var method = NewMethod("basic.publish");
         method.Set("ticket", (short)0);
         method.Set("exchange", exchange);
         method.Set("routing-key", routingKey);
@@ -472,7 +470,7 @@ public sealed class ConfirmPipelineTests
 
     private static AmqpMethod ClientChannelCloseFrame()
     {
-        AmqpMethod method = NewMethod("channel.close");
+        var method = NewMethod("channel.close");
         method.Set("reply-code", (short)200);
         method.Set("reply-text", "client-does-not-care");
         method.Set("class-id", (short)0);
@@ -488,7 +486,7 @@ public sealed class ConfirmPipelineTests
     {
         var payloadWriter = new ByteWriter();
         MethodCodec.WriteMethod(ref payloadWriter, method);
-        byte[] payload = payloadWriter.ToArray();
+        var payload = payloadWriter.ToArray();
         var frame = new ByteWriter();
         FrameWriter.WriteMethod(ref frame, channel, method.ClassId, method.MethodId, payload.AsSpan(4));
         return frame.ToArray();
@@ -550,15 +548,15 @@ public sealed class ConfirmPipelineTests
                     continue;
                 }
 
-                AmqpFrame frame = _inbox.Dequeue();
+                var frame = _inbox.Dequeue();
                 if (frame.Type != AmqpFrame.FrameMethod)
                 {
                     continue;
                 }
 
                 var reader = new ByteReader(frame.Payload.Span);
-                ushort actualClass = reader.ReadUShort();
-                ushort actualMethod = reader.ReadUShort();
+                var actualClass = reader.ReadUShort();
+                var actualMethod = reader.ReadUShort();
                 if ((classId != 0 && actualClass != classId)
                     || (methodId != 0 && actualMethod != methodId))
                 {
@@ -582,15 +580,15 @@ public sealed class ConfirmPipelineTests
                     continue;
                 }
 
-                AmqpFrame frame = _inbox.Dequeue();
+                var frame = _inbox.Dequeue();
                 if (frame.Type != AmqpFrame.FrameMethod)
                 {
                     continue;
                 }
 
                 var reader = new ByteReader(frame.Payload.Span);
-                ushort actualClass = reader.ReadUShort();
-                ushort actualMethod = reader.ReadUShort();
+                var actualClass = reader.ReadUShort();
+                var actualMethod = reader.ReadUShort();
                 if (frame.Channel != channel)
                 {
                     throw new InvalidOperationException(
@@ -624,7 +622,7 @@ public sealed class ConfirmPipelineTests
                     continue;
                 }
 
-                AmqpFrame frame = _inbox.Dequeue();
+                var frame = _inbox.Dequeue();
                 if (frame.Type == AmqpFrame.FrameMethod)
                 {
                     throw new InvalidOperationException(
@@ -694,10 +692,10 @@ public sealed class ConfirmPipelineTests
                 return;
             }
 
-            long needed = _length + bytes.Length;
+            var needed = _length + bytes.Length;
             if (needed > _buffer.Length)
             {
-                int grown = (int)Math.Max(needed, _buffer.Length * 2L);
+                var grown = (int)Math.Max(needed, _buffer.Length * 2L);
                 Array.Resize(ref _buffer, grown);
             }
 
@@ -715,7 +713,7 @@ public sealed class ConfirmPipelineTests
             var buffer = new ReadOnlySequence<byte>(_buffer, 0, _length);
             var frames = new List<AmqpFrame>();
             _ = FrameDecoder.ReadFrames(ref buffer, frames, uint.MaxValue);
-            int remaining = (int)buffer.Length;
+            var remaining = (int)buffer.Length;
             if (remaining > 0)
             {
                 _buffer.AsSpan(_length - remaining, remaining).CopyTo(_buffer.AsSpan(0, remaining));
@@ -731,8 +729,8 @@ public sealed class ConfirmPipelineTests
 
         private static AmqpMethod Decode(ushort classId, ushort methodId, ref ByteReader reader)
         {
-            MethodSchema? schema = MethodRegistry.Schema(classId, methodId)
-                ?? throw new InvalidOperationException($"Method ({classId},{methodId}) is not in the registry");
+            var schema = MethodRegistry.Schema(classId, methodId)
+                         ?? throw new InvalidOperationException($"Method ({classId},{methodId}) is not in the registry");
             return MethodCodec.ReadMethod(ref reader, schema);
         }
     }

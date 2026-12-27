@@ -1,5 +1,3 @@
-using System;
-using System.Collections.Generic;
 using RedisMQ.Broker.Codec;
 using RedisMQ.Broker.Memory;
 

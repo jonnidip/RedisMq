@@ -1,6 +1,6 @@
 namespace RedisMQ.Broker.Memory;
 
-using RedisMQ.Broker.Codec;
+using Codec;
 
 /// <summary>
 /// One message landed in a queue by a completed basic.publish (the M0 in-memory

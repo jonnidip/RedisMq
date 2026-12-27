@@ -1,6 +1,4 @@
-using System;
 using System.Buffers;
-using System.Collections.Generic;
 using System.IO.Pipelines;
 using System.Text;
 using RedisMQ.Broker.Codec;
@@ -20,7 +18,7 @@ public sealed class PermissionWireTests
     [Fact]
     public async Task Full_access_user_can_declare_bind_publish_consume_and_get()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(
+        var (server, client, _) = SpawnServer(
             Options(BrokerUser.FullAccess("guest", "guest", "/")));
         try
         {
@@ -35,7 +33,7 @@ public sealed class PermissionWireTests
 
             await client.SendAsync(MethodFrameOn(1, GetFrame(1, "q", noAck: true)));
             _ = await client.ReadMethodOnChannelAsync(1, 60, 71);
-            (_, byte[] body) = await client.ReadContentOnChannelAsync(1);
+            var (_, body) = await client.ReadContentOnChannelAsync(1);
             Assert.Equal(new byte[] { 1, 2, 3 }, body);
 
             await DeclareAsync(client, 1, ConsumeFrame(1, "q", "ct"), (60, 21));
@@ -50,14 +48,14 @@ public sealed class PermissionWireTests
     [Fact]
     public async Task Restricted_user_is_denied_exchange_declare_without_configure()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(
+        var (server, client, _) = SpawnServer(
             Options(Restricted(new BrokerPermission("/", "^allowed$", ".*", ".*"))));
         try
         {
             await OpenChannelAsync(client);
 
             await client.SendAsync(MethodFrameOn(1, ExchangeDeclareFrame(1, "denied", "direct")));
-            (ushort code, string text) = await ReadChannelCloseAsync(client, 1);
+            var (code, text) = await ReadChannelCloseAsync(client, 1);
             Assert.Equal(AmqpConstants.AccessRefused, code);
             Assert.Equal(
                 "ACCESS_REFUSED - access to exchange 'denied' in vhost '/' refused for user 'restricted'",
@@ -76,14 +74,14 @@ public sealed class PermissionWireTests
     [Fact]
     public async Task Restricted_user_is_denied_queue_declare_without_configure()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(
+        var (server, client, _) = SpawnServer(
             Options(Restricted(new BrokerPermission("/", "^allowed$", ".*", ".*"))));
         try
         {
             await OpenChannelAsync(client);
 
             await client.SendAsync(MethodFrameOn(1, QueueDeclareFrame(1, "denied")));
-            (ushort code, string text) = await ReadChannelCloseAsync(client, 1);
+            var (code, text) = await ReadChannelCloseAsync(client, 1);
             Assert.Equal(AmqpConstants.AccessRefused, code);
             Assert.Equal(
                 "ACCESS_REFUSED - access to queue 'denied' in vhost '/' refused for user 'restricted'",
@@ -101,7 +99,7 @@ public sealed class PermissionWireTests
     [Fact]
     public async Task Restricted_user_is_denied_passive_declares_without_configure()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(
+        var (server, client, _) = SpawnServer(
             Options(Restricted(new BrokerPermission("/", "^allowed$", ".*", ".*"))));
         try
         {
@@ -109,7 +107,7 @@ public sealed class PermissionWireTests
 
             await client.SendAsync(MethodFrameOn(
                 1, ExchangeDeclareFrame(1, "denied", "direct", passive: true)));
-            (ushort code, string text) = await ReadChannelCloseAsync(client, 1);
+            var (code, text) = await ReadChannelCloseAsync(client, 1);
             Assert.Equal(AmqpConstants.AccessRefused, code);
             Assert.Equal(
                 "ACCESS_REFUSED - access to exchange 'denied' in vhost '/' refused for user 'restricted'",
@@ -133,7 +131,7 @@ public sealed class PermissionWireTests
     public async Task Restricted_user_is_denied_bind_without_write_on_the_exchange()
     {
         // (a) configure is fine, the exchange write is not.
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(
+        var (server, client, _) = SpawnServer(
             Options(Restricted(new BrokerPermission("/", ".*", "^allowed$", ".*"))));
         try
         {
@@ -142,7 +140,7 @@ public sealed class PermissionWireTests
             await DeclareAsync(client, 1, QueueDeclareFrame(1, "q"), (50, 11));
 
             await client.SendAsync(MethodFrameOn(1, QueueBindFrame(1, "q", "ex", "rk")));
-            (ushort code, string text) = await ReadChannelCloseAsync(client, 1);
+            var (code, text) = await ReadChannelCloseAsync(client, 1);
             Assert.Equal(AmqpConstants.AccessRefused, code);
             Assert.Equal(
                 "ACCESS_REFUSED - access to exchange 'ex' in vhost '/' refused for user 'restricted'",
@@ -162,7 +160,7 @@ public sealed class PermissionWireTests
             await DeclareAsync(client, 1, ExchangeDeclareFrame(1, "ex", "direct"), (40, 11));
 
             await client.SendAsync(MethodFrameOn(1, QueueBindFrame(1, "never-declared", "ex", "rk")));
-            (ushort code, string text) = await ReadChannelCloseAsync(client, 1);
+            var (code, text) = await ReadChannelCloseAsync(client, 1);
             Assert.Equal(AmqpConstants.AccessRefused, code);
             Assert.Equal(
                 "ACCESS_REFUSED - access to queue 'never-declared' in vhost '/' refused for user 'restricted'",
@@ -177,7 +175,7 @@ public sealed class PermissionWireTests
     [Fact]
     public async Task Restricted_user_is_denied_publish_without_write_on_the_exchange()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(
+        var (server, client, _) = SpawnServer(
             Options(Restricted(new BrokerPermission("/", ".*", "^allowed$", ".*"))));
         try
         {
@@ -186,7 +184,7 @@ public sealed class PermissionWireTests
 
             await PublishAsync(client, 1, "ex", "rk", [1]);
 
-            (ushort code, string text) = await ReadChannelCloseAsync(client, 1);
+            var (code, text) = await ReadChannelCloseAsync(client, 1);
             Assert.Equal(AmqpConstants.AccessRefused, code);
             Assert.Equal(
                 "ACCESS_REFUSED - access to exchange 'ex' in vhost '/' refused for user 'restricted'",
@@ -201,7 +199,7 @@ public sealed class PermissionWireTests
     [Fact]
     public async Task Default_exchange_publish_checks_the_routing_key()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(
+        var (server, client, _) = SpawnServer(
             Options(Restricted(new BrokerPermission("/", ".*", "^allowed$", ".*"))));
         try
         {
@@ -211,7 +209,7 @@ public sealed class PermissionWireTests
             // On the default exchange the routing key names the resource the write
             // permission is checked against.
             await PublishAsync(client, 1, "", "denied-q", [1]);
-            (ushort code, string text) = await ReadChannelCloseAsync(client, 1);
+            var (code, text) = await ReadChannelCloseAsync(client, 1);
             Assert.Equal(AmqpConstants.AccessRefused, code);
             Assert.Equal(
                 "ACCESS_REFUSED - access to exchange 'denied-q' in vhost '/' refused for user 'restricted'",
@@ -224,7 +222,7 @@ public sealed class PermissionWireTests
             await DeclareAsync(client, 1, QueueDeclareFrame(1, "allowed", passive: true), (50, 11));
             await client.SendAsync(MethodFrameOn(1, GetFrame(1, "allowed", noAck: true)));
             _ = await client.ReadMethodOnChannelAsync(1, 60, 71);
-            (_, byte[] body) = await client.ReadContentOnChannelAsync(1);
+            var (_, body) = await client.ReadContentOnChannelAsync(1);
             Assert.Equal(new byte[] { 7 }, body);
         }
         finally
@@ -236,7 +234,7 @@ public sealed class PermissionWireTests
     [Fact]
     public async Task Restricted_user_is_denied_consume_and_get_without_read()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(
+        var (server, client, _) = SpawnServer(
             Options(Restricted(new BrokerPermission("/", ".*", ".*", "^allowed$"))));
         try
         {
@@ -244,7 +242,7 @@ public sealed class PermissionWireTests
             await DeclareAsync(client, 1, QueueDeclareFrame(1, "q"), (50, 11));
 
             await client.SendAsync(MethodFrameOn(1, ConsumeFrame(1, "q", "ct")));
-            (ushort code, string text) = await ReadChannelCloseAsync(client, 1);
+            var (code, text) = await ReadChannelCloseAsync(client, 1);
             Assert.Equal(AmqpConstants.AccessRefused, code);
             Assert.Equal(
                 "ACCESS_REFUSED - access to queue 'q' in vhost '/' refused for user 'restricted'",
@@ -267,14 +265,14 @@ public sealed class PermissionWireTests
     [Fact]
     public async Task Access_refused_wording_is_exact()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(
+        var (server, client, _) = SpawnServer(
             Options(Restricted(new BrokerPermission("/", "^none$", "^none$", "^none$"))));
         try
         {
             await OpenChannelAsync(client);
 
             await client.SendAsync(MethodFrameOn(1, ExchangeDeclareFrame(1, "an-exchange", "direct")));
-            (ushort code, string text) = await ReadChannelCloseAsync(client, 1);
+            var (code, text) = await ReadChannelCloseAsync(client, 1);
             Assert.Equal(AmqpConstants.AccessRefused, code);
             Assert.Equal(
                 "ACCESS_REFUSED - access to exchange 'an-exchange' in vhost '/' refused for user 'restricted'",
@@ -297,7 +295,7 @@ public sealed class PermissionWireTests
     [Fact]
     public async Task Connection_open_on_a_vhost_without_a_permission_entry_is_refused()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(
+        var (server, client, _) = SpawnServer(
             Options(new BrokerUser(
                 "vhostless", "pw", Permissions: [new BrokerPermission("/other", ".*", ".*", ".*")])));
         try
@@ -305,7 +303,7 @@ public sealed class PermissionWireTests
             // HandshakeAsync sends connection.open on "/" and waits no reply itself.
             await HandshakeAsync(client, "vhostless", "pw");
 
-            (ushort code, string text, ushort classId, ushort methodId) = await ReadConnectionCloseAsync(client);
+            var (code, text, classId, methodId) = await ReadConnectionCloseAsync(client);
             Assert.Equal(AmqpConstants.AccessRefused, code);
             Assert.Equal(
                 "ACCESS_REFUSED - access to vhost '/' refused for user 'vhostless'",
@@ -322,7 +320,7 @@ public sealed class PermissionWireTests
     [Fact]
     public async Task Deny_all_permission_entry_allows_open_but_denies_operations()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(
+        var (server, client, _) = SpawnServer(
             Options(Restricted(new BrokerPermission("/", "", "", ""))));
         try
         {
@@ -330,7 +328,7 @@ public sealed class PermissionWireTests
             await OpenChannelAsync(client);
 
             await client.SendAsync(MethodFrameOn(1, ExchangeDeclareFrame(1, "ex", "direct")));
-            (ushort code, string text) = await ReadChannelCloseAsync(client, 1);
+            var (code, text) = await ReadChannelCloseAsync(client, 1);
             Assert.Equal(AmqpConstants.AccessRefused, code);
             Assert.Equal(
                 "ACCESS_REFUSED - access to exchange 'ex' in vhost '/' refused for user 'restricted'",
@@ -347,7 +345,7 @@ public sealed class PermissionWireTests
     [Fact]
     public async Task User_added_at_runtime_can_authenticate_and_open()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(Options());
+        var (server, client, _) = SpawnServer(Options());
         try
         {
             // The store is the live directory: no restart, no options mutation.
@@ -363,7 +361,7 @@ public sealed class PermissionWireTests
     [Fact]
     public async Task User_removed_at_runtime_is_refused_on_the_next_authentication()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(
+        var (server, client, _) = SpawnServer(
             Options(BrokerUser.FullAccess("guest", "guest", "/")));
         try
         {
@@ -372,7 +370,7 @@ public sealed class PermissionWireTests
             await client.SendAsync("AMQP\x00\x00\x09\x01"u8.ToArray());
             _ = await client.ReadMethodAsync(10, 10); // connection.start
             await client.SendAsync(StartOkFrame(PlainResponse("guest", "guest")));
-            (ushort code, string text, _, _) = await ReadConnectionCloseAsync(client);
+            var (code, text, _, _) = await ReadConnectionCloseAsync(client);
             Assert.Equal(AmqpConstants.AccessRefused, code);
             Assert.StartsWith("ACCESS_REFUSED", text);
         }
@@ -386,12 +384,12 @@ public sealed class PermissionWireTests
     public async Task Permission_change_applies_to_a_new_connection()
     {
         // The account can authenticate but may not open "/other" yet.
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(
+        var (server, client, _) = SpawnServer(
             Options(Restricted(new BrokerPermission("/", ".*", ".*", ".*"))));
         try
         {
             await HandshakeOnVhostAsync(client, "restricted", "pw", "/other");
-            (ushort code, string text, _, _) = await ReadConnectionCloseAsync(client);
+            var (code, text, _, _) = await ReadConnectionCloseAsync(client);
             Assert.Equal(AmqpConstants.AccessRefused, code);
             Assert.Equal(
                 "ACCESS_REFUSED - access to vhost '/other' refused for user 'restricted'",
@@ -428,7 +426,7 @@ public sealed class PermissionWireTests
     [Fact]
     public async Task Runtime_permission_change_does_not_rewrite_a_live_connection()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(
+        var (server, client, _) = SpawnServer(
             Options(BrokerUser.FullAccess("guest", "guest", "/")));
         try
         {
@@ -453,13 +451,13 @@ public sealed class PermissionWireTests
     [Fact]
     public async Task Vhost_added_at_runtime_is_openable_after_start()
     {
-        BrokerServerOptions options = Options(BrokerUser.FullAccess("guest", "guest", "/", "/team"));
-        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer(options);
+        var options = Options(BrokerUser.FullAccess("guest", "guest", "/", "/team"));
+        var (server, client, engine) = SpawnServer(options);
         try
         {
             // Not in the startup vhost list yet: the wire sees invalid-path.
             await HandshakeOnVhostAsync(client, "guest", "guest", "/team");
-            (ushort code, string text, _, _) = await ReadConnectionCloseAsync(client);
+            var (code, text, _, _) = await ReadConnectionCloseAsync(client);
             Assert.Equal(AmqpConstants.InvalidPath, code);
             Assert.Equal("INVALID_PATH - invalid virtual host '/team'", text);
         }
@@ -578,7 +576,7 @@ public sealed class PermissionWireTests
 
     private static byte[] StartOkFrame(byte[] plainResponse)
     {
-        AmqpMethod method = NewMethod("connection.start-ok");
+        var method = NewMethod("connection.start-ok");
         method.Set("client-properties", new FieldTable([new("product", FieldValue.From("evil-client"))]));
         method.Set("mechanism", "PLAIN");
         method.Set("response", plainResponse);
@@ -588,7 +586,7 @@ public sealed class PermissionWireTests
 
     private static byte[] TuneOkFrame(ushort channelMax, uint frameMax, ushort heartbeat)
     {
-        AmqpMethod method = NewMethod("connection.tune-ok");
+        var method = NewMethod("connection.tune-ok");
         method.Set("channel-max", (short)channelMax);
         method.Set("frame-max", (int)frameMax);
         method.Set("heartbeat", (short)heartbeat);
@@ -597,7 +595,7 @@ public sealed class PermissionWireTests
 
     private static byte[] OpenFrame(string vhost)
     {
-        AmqpMethod method = NewMethod("connection.open");
+        var method = NewMethod("connection.open");
         method.Set("virtual-host", vhost);
         method.Set("capabilities", "");
         method.Set("insist", false);
@@ -606,7 +604,7 @@ public sealed class PermissionWireTests
 
     private static AmqpMethod ChannelOpenFrame()
     {
-        AmqpMethod method = NewMethod("channel.open");
+        var method = NewMethod("channel.open");
         method.Set("out-of-band", "");
         return method;
     }
@@ -624,7 +622,7 @@ public sealed class PermissionWireTests
         bool nowait = false,
         FieldTable? arguments = null)
     {
-        AmqpMethod method = NewMethod("exchange.declare");
+        var method = NewMethod("exchange.declare");
         method.Set("ticket", (short)0);
         method.Set("exchange", exchange);
         method.Set("type", type);
@@ -647,7 +645,7 @@ public sealed class PermissionWireTests
         bool nowait = false,
         FieldTable? arguments = null)
     {
-        AmqpMethod method = NewMethod("queue.declare");
+        var method = NewMethod("queue.declare");
         method.Set("ticket", (short)0);
         method.Set("queue", queue);
         method.Set("passive", passive);
@@ -667,7 +665,7 @@ public sealed class PermissionWireTests
         bool nowait = false,
         FieldTable? arguments = null)
     {
-        AmqpMethod method = NewMethod("queue.bind");
+        var method = NewMethod("queue.bind");
         method.Set("ticket", (short)0);
         method.Set("queue", queue);
         method.Set("exchange", exchange);
@@ -684,7 +682,7 @@ public sealed class PermissionWireTests
         bool mandatory = false,
         bool immediate = false)
     {
-        AmqpMethod method = NewMethod("basic.publish");
+        var method = NewMethod("basic.publish");
         method.Set("ticket", (short)0);
         method.Set("exchange", exchange);
         method.Set("routing-key", routingKey);
@@ -702,7 +700,7 @@ public sealed class PermissionWireTests
         bool exclusive = false,
         bool nowait = false)
     {
-        AmqpMethod method = NewMethod("basic.consume");
+        var method = NewMethod("basic.consume");
         method.Set("ticket", (short)0);
         method.Set("queue", queue);
         method.Set("consumer-tag", consumerTag);
@@ -716,7 +714,7 @@ public sealed class PermissionWireTests
 
     private static AmqpMethod CancelFrame(ushort channel, string consumerTag, bool nowait = false)
     {
-        AmqpMethod method = NewMethod("basic.cancel");
+        var method = NewMethod("basic.cancel");
         method.Set("consumer-tag", consumerTag);
         method.Set("nowait", nowait);
         return method;
@@ -724,7 +722,7 @@ public sealed class PermissionWireTests
 
     private static AmqpMethod GetFrame(ushort channel, string queue, bool noAck = false)
     {
-        AmqpMethod method = NewMethod("basic.get");
+        var method = NewMethod("basic.get");
         method.Set("ticket", (short)0);
         method.Set("queue", queue);
         method.Set("no-ack", noAck);
@@ -739,7 +737,7 @@ public sealed class PermissionWireTests
     {
         var payloadWriter = new ByteWriter();
         MethodCodec.WriteMethod(ref payloadWriter, method);
-        byte[] payload = payloadWriter.ToArray();
+        var payload = payloadWriter.ToArray();
         var frame = new ByteWriter();
         FrameWriter.WriteMethod(ref frame, channel, method.ClassId, method.MethodId, payload.AsSpan(4));
         return frame.ToArray();
@@ -761,14 +759,14 @@ public sealed class PermissionWireTests
 
     private static async Task<(ushort Code, string Text)> ReadChannelCloseAsync(WireClient client, ushort channel)
     {
-        AmqpMethod close = await client.ReadMethodOnChannelAsync(channel, 20, 40);
+        var close = await client.ReadMethodOnChannelAsync(channel, 20, 40);
         return ((ushort)(short)close.Get("reply-code")!, (string)close.Get("reply-text")!);
     }
 
     private static async Task<(ushort Code, string Text, ushort ClassId, ushort MethodId)>
         ReadConnectionCloseAsync(WireClient client)
     {
-        AmqpMethod close = await client.ReadMethodAsync(10, 50);
+        var close = await client.ReadMethodAsync(10, 50);
         return (
             (ushort)(short)close.Get("reply-code")!,
             (string)close.Get("reply-text")!,
@@ -816,15 +814,15 @@ public sealed class PermissionWireTests
                     continue;
                 }
 
-                AmqpFrame frame = _inbox.Dequeue();
+                var frame = _inbox.Dequeue();
                 if (frame.Type != AmqpFrame.FrameMethod)
                 {
                     continue;
                 }
 
                 var reader = new ByteReader(frame.Payload.Span);
-                ushort actualClass = reader.ReadUShort();
-                ushort actualMethod = reader.ReadUShort();
+                var actualClass = reader.ReadUShort();
+                var actualMethod = reader.ReadUShort();
                 if ((classId != 0 && actualClass != classId)
                     || (methodId != 0 && actualMethod != methodId))
                 {
@@ -848,15 +846,15 @@ public sealed class PermissionWireTests
                     continue;
                 }
 
-                AmqpFrame frame = _inbox.Dequeue();
+                var frame = _inbox.Dequeue();
                 if (frame.Type != AmqpFrame.FrameMethod)
                 {
                     continue;
                 }
 
                 var reader = new ByteReader(frame.Payload.Span);
-                ushort actualClass = reader.ReadUShort();
-                ushort actualMethod = reader.ReadUShort();
+                var actualClass = reader.ReadUShort();
+                var actualMethod = reader.ReadUShort();
                 if (frame.Channel != channel)
                 {
                     throw new InvalidOperationException(
@@ -871,8 +869,8 @@ public sealed class PermissionWireTests
                     // consumer's pump can precede the reply this read is waiting for.
                     if (actualClass == 60 && actualMethod == 60)
                     {
-                        AmqpMethod deliver = Decode(60, 60, ref reader);
-                        (ContentHeader parkedHeader, byte[] parkedBody) =
+                        var deliver = Decode(60, 60, ref reader);
+                        var (parkedHeader, parkedBody) =
                             await ReadContentOnChannelAsync(channel, timeoutMs);
                         _parked.Add((channel, deliver, parkedHeader, parkedBody));
                         continue;
@@ -901,7 +899,7 @@ public sealed class PermissionWireTests
                     continue;
                 }
 
-                AmqpFrame frame = _inbox.Dequeue();
+                var frame = _inbox.Dequeue();
                 if (frame.Type == AmqpFrame.FrameMethod)
                 {
                     throw new InvalidOperationException(
@@ -971,10 +969,10 @@ public sealed class PermissionWireTests
                 return;
             }
 
-            long needed = _length + bytes.Length;
+            var needed = _length + bytes.Length;
             if (needed > _buffer.Length)
             {
-                int grown = (int)Math.Max(needed, _buffer.Length * 2L);
+                var grown = (int)Math.Max(needed, _buffer.Length * 2L);
                 Array.Resize(ref _buffer, grown);
             }
 
@@ -992,7 +990,7 @@ public sealed class PermissionWireTests
             var buffer = new ReadOnlySequence<byte>(_buffer, 0, _length);
             var frames = new List<AmqpFrame>();
             _ = FrameDecoder.ReadFrames(ref buffer, frames, uint.MaxValue);
-            int remaining = (int)buffer.Length;
+            var remaining = (int)buffer.Length;
             if (remaining > 0)
             {
                 _buffer.AsSpan(_length - remaining, remaining).CopyTo(_buffer.AsSpan(0, remaining));
@@ -1008,8 +1006,8 @@ public sealed class PermissionWireTests
 
         private static AmqpMethod Decode(ushort classId, ushort methodId, ref ByteReader reader)
         {
-            MethodSchema? schema = MethodRegistry.Schema(classId, methodId)
-                ?? throw new InvalidOperationException($"Method ({classId},{methodId}) is not in the registry");
+            var schema = MethodRegistry.Schema(classId, methodId)
+                         ?? throw new InvalidOperationException($"Method ({classId},{methodId}) is not in the registry");
             return MethodCodec.ReadMethod(ref reader, schema);
         }
     }

@@ -27,8 +27,8 @@ public static class BrokerPassword
     public static string Hash(string password)
     {
         ArgumentNullException.ThrowIfNull(password);
-        byte[] salt = RandomNumberGenerator.GetBytes(SaltBytes);
-        byte[] hash = Rfc2898DeriveBytes.Pbkdf2(password, salt, Iterations, HashAlgorithmName.SHA256, HashBytes);
+        var salt = RandomNumberGenerator.GetBytes(SaltBytes);
+        var hash = Rfc2898DeriveBytes.Pbkdf2(password, salt, Iterations, HashAlgorithmName.SHA256, HashBytes);
         return $"{Algorithm}${Iterations}${Convert.ToBase64String(salt)}${Convert.ToBase64String(hash)}";
     }
 
@@ -42,19 +42,19 @@ public static class BrokerPassword
         ArgumentNullException.ThrowIfNull(password);
         ArgumentNullException.ThrowIfNull(user);
 
-        if (user.PasswordHash is string encoded)
+        if (user.PasswordHash is { } encoded)
         {
             return VerifyHash(password, encoded);
         }
 
-        return user.Password is string plaintext && FixedTimeEquals(plaintext, password);
+        return user.Password is { } plaintext && FixedTimeEquals(plaintext, password);
     }
 
     /// <summary>True when the encoded hash has the expected shape and decodable payload.
     /// Startup validation uses this to reject a malformed account list.</summary>
     internal static bool IsWellFormed(string encoded)
     {
-        if (!TryParse(encoded, out _, out byte[] salt, out byte[] expected))
+        if (!TryParse(encoded, out _, out var salt, out var expected))
         {
             return false;
         }
@@ -64,7 +64,7 @@ public static class BrokerPassword
 
     private static bool VerifyHash(string password, string encoded)
     {
-        if (!TryParse(encoded, out int iterations, out byte[] salt, out byte[] expected))
+        if (!TryParse(encoded, out var iterations, out var salt, out var expected))
         {
             return false;
         }
@@ -95,7 +95,7 @@ public static class BrokerPassword
         salt = [];
         expected = [];
 
-        string[] parts = (encoded ?? string.Empty).Split('$');
+        var parts = (encoded ?? string.Empty).Split('$');
         if (parts.Length != 4
             || !string.Equals(parts[0], Algorithm, StringComparison.Ordinal)
             || !int.TryParse(parts[1], out iterations)
@@ -121,8 +121,8 @@ public static class BrokerPassword
     /// Both sides are digested first so even the length difference is constant-time.</summary>
     private static bool FixedTimeEquals(string left, string right)
     {
-        byte[] leftHash = SHA256.HashData(Encoding.UTF8.GetBytes(left));
-        byte[] rightHash = SHA256.HashData(Encoding.UTF8.GetBytes(right));
+        var leftHash = SHA256.HashData(Encoding.UTF8.GetBytes(left));
+        var rightHash = SHA256.HashData(Encoding.UTF8.GetBytes(right));
         return CryptographicOperations.FixedTimeEquals(leftHash, rightHash);
     }
 }

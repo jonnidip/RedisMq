@@ -63,16 +63,16 @@ public static class ContentHeaderCodec
     /// field and consuming all of it.</summary>
     public static ContentHeader Read(ref ByteReader reader)
     {
-        ushort classId = reader.ReadUShort();
+        var classId = reader.ReadUShort();
         if (classId != BasicClassId)
         {
             throw new AmqpDecodeException(
                 $"Content class {classId} is not supported (only basic class {BasicClassId} carries content)");
         }
 
-        ushort weight = reader.ReadUShort();
-        long bodySize = reader.ReadLongLong();
-        ushort flags = reader.ReadUShort();
+        var weight = reader.ReadUShort();
+        var bodySize = reader.ReadLongLong();
+        var flags = reader.ReadUShort();
         if ((flags & FlagContinuation) != 0)
         {
             throw new AmqpDecodeException(
@@ -81,20 +81,20 @@ public static class ContentHeaderCodec
                 "basic property list this codec speaks");
         }
 
-        string? contentType = FlagSet(flags, FlagContentType) ? reader.ReadShortstr() : null;
-        string? contentEncoding = FlagSet(flags, FlagContentEncoding) ? reader.ReadShortstr() : null;
-        FieldTable? headers = ReadHeaders(ref reader, flags);
+        var contentType = FlagSet(flags, FlagContentType) ? reader.ReadShortstr() : null;
+        var contentEncoding = FlagSet(flags, FlagContentEncoding) ? reader.ReadShortstr() : null;
+        var headers = ReadHeaders(ref reader, flags);
         byte? deliveryMode = FlagSet(flags, FlagDeliveryMode) ? reader.ReadOctet() : null;
         byte? priority = FlagSet(flags, FlagPriority) ? reader.ReadOctet() : null;
-        string? correlationId = FlagSet(flags, FlagCorrelationId) ? reader.ReadShortstr() : null;
-        string? replyTo = FlagSet(flags, FlagReplyTo) ? reader.ReadShortstr() : null;
-        string? expiration = FlagSet(flags, FlagExpiration) ? reader.ReadShortstr() : null;
-        string? messageId = FlagSet(flags, FlagMessageId) ? reader.ReadShortstr() : null;
+        var correlationId = FlagSet(flags, FlagCorrelationId) ? reader.ReadShortstr() : null;
+        var replyTo = FlagSet(flags, FlagReplyTo) ? reader.ReadShortstr() : null;
+        var expiration = FlagSet(flags, FlagExpiration) ? reader.ReadShortstr() : null;
+        var messageId = FlagSet(flags, FlagMessageId) ? reader.ReadShortstr() : null;
         DateTimeOffset? timestamp = FlagSet(flags, FlagTimestamp) ? reader.ReadTimestamp() : null;
-        string? type = FlagSet(flags, FlagType) ? reader.ReadShortstr() : null;
-        string? userId = FlagSet(flags, FlagUserId) ? reader.ReadShortstr() : null;
-        string? appId = FlagSet(flags, FlagAppId) ? reader.ReadShortstr() : null;
-        string? clusterId = FlagSet(flags, FlagClusterId) ? reader.ReadShortstr() : null;
+        var type = FlagSet(flags, FlagType) ? reader.ReadShortstr() : null;
+        var userId = FlagSet(flags, FlagUserId) ? reader.ReadShortstr() : null;
+        var appId = FlagSet(flags, FlagAppId) ? reader.ReadShortstr() : null;
+        var clusterId = FlagSet(flags, FlagClusterId) ? reader.ReadShortstr() : null;
 
         return new ContentHeader(
             classId,
@@ -119,7 +119,7 @@ public static class ContentHeaderCodec
                 $"Content class {classId} is not supported (only basic class {BasicClassId} carries content)");
         }
 
-        ushort flags = FlagsOf(properties);
+        var flags = FlagsOf(properties);
         writer.WriteUShort(classId);
         writer.WriteUShort(0); // the weight field is unused and always zero in 0-9-1
         writer.WriteLongLong(bodySize);
@@ -223,7 +223,7 @@ public static class ContentHeaderCodec
 
         // The table was already framed (the whole content header arrived inside a
         // decoded frame), so a table that cannot be fully read is malformed content.
-        if (!reader.TryReadFieldTable(out FieldTable table))
+        if (!reader.TryReadFieldTable(out var table))
         {
             throw new AmqpDecodeException("Content header table value is truncated");
         }

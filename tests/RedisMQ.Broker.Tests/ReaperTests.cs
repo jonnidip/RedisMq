@@ -1,9 +1,6 @@
-using System;
 using System.Buffers;
-using System.Collections.Generic;
 using System.IO.Pipelines;
 using System.Text;
-using System.Threading.Tasks;
 using RedisMQ.Broker.Codec;
 using RedisMQ.Broker.Memory;
 using RedisMQ.Broker.Protocol;
@@ -25,8 +22,8 @@ public sealed class ReaperTests
         engine.DeclareQueue(new QueueInfo("/", "q", Expiration: TimeSpan.FromMilliseconds(100)));
         engine.Bind("/", "ex", "q", "rk");
 
-        DateTimeOffset lastUsed = engine.GetQueueLastUsed("/", "q")!.Value;
-        EngineDelta delta = engine.Reap(lastUsed.AddMilliseconds(200));
+        var lastUsed = engine.GetQueueLastUsed("/", "q")!.Value;
+        var delta = engine.Reap(lastUsed.AddMilliseconds(200));
 
         Assert.Null(engine.GetQueue("/", "q"));
         Assert.Equal(GetClaimOutcome.QueueNotFound, engine.TryClaimForGet("/", "q", out _, out _));
@@ -44,14 +41,14 @@ public sealed class ReaperTests
             ConsumeRegisterOutcome.Registered,
             engine.RegisterConsumer("/", "q", new TestConsumer("ct")));
 
-        DateTimeOffset lastUsed = engine.GetQueueLastUsed("/", "q")!.Value;
+        var lastUsed = engine.GetQueueLastUsed("/", "q")!.Value;
         engine.Reap(lastUsed.AddSeconds(10));
 
         Assert.NotNull(engine.GetQueue("/", "q"));
 
         // The idle clock restarts when the last consumer leaves.
         engine.UnregisterConsumer("/", "q", "ct");
-        DateTimeOffset idleSince = engine.GetQueueLastUsed("/", "q")!.Value;
+        var idleSince = engine.GetQueueLastUsed("/", "q")!.Value;
         engine.Reap(idleSince.AddMilliseconds(200));
 
         Assert.Null(engine.GetQueue("/", "q"));
@@ -67,8 +64,8 @@ public sealed class ReaperTests
         engine.DeclareQueue(new QueueInfo("/", "target"));
         engine.Enqueue("/", "source", new ContentProperties(), [1], "ex", "rk");
 
-        DateTimeOffset lastUsed = engine.GetQueueLastUsed("/", "source")!.Value;
-        EngineDelta delta = engine.Reap(lastUsed.AddMilliseconds(200));
+        var lastUsed = engine.GetQueueLastUsed("/", "source")!.Value;
+        var delta = engine.Reap(lastUsed.AddMilliseconds(200));
 
         Assert.Null(engine.GetQueue("/", "source"));
         Assert.Empty(engine.PeekQueue("source"));
@@ -83,23 +80,23 @@ public sealed class ReaperTests
         var engine = new InMemoryEngine(["/"]);
         engine.DeclareExchange(new ExchangeInfo("/", "ex", "direct"));
         engine.DeclareQueue(new QueueInfo("/", "q"));
-        DateTimeOffset previous = engine.GetQueueLastUsed("/", "q")!.Value;
+        var previous = engine.GetQueueLastUsed("/", "q")!.Value;
 
         await Task.Delay(20, TestContext.Current.CancellationToken);
         engine.Bind("/", "ex", "q", "rk");
-        DateTimeOffset afterBind = engine.GetQueueLastUsed("/", "q")!.Value;
+        var afterBind = engine.GetQueueLastUsed("/", "q")!.Value;
         Assert.True(afterBind > previous);
         previous = afterBind;
 
         await Task.Delay(20, TestContext.Current.CancellationToken);
         engine.Enqueue("/", "q", new ContentProperties(), [1], "ex", "rk");
-        DateTimeOffset afterEnqueue = engine.GetQueueLastUsed("/", "q")!.Value;
+        var afterEnqueue = engine.GetQueueLastUsed("/", "q")!.Value;
         Assert.True(afterEnqueue > previous);
         previous = afterEnqueue;
 
         await Task.Delay(20, TestContext.Current.CancellationToken);
         Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "q", out _, out _));
-        DateTimeOffset afterGet = engine.GetQueueLastUsed("/", "q")!.Value;
+        var afterGet = engine.GetQueueLastUsed("/", "q")!.Value;
         Assert.True(afterGet > previous);
         previous = afterGet;
 
@@ -107,14 +104,14 @@ public sealed class ReaperTests
         Assert.Equal(
             ConsumeRegisterOutcome.Registered,
             engine.RegisterConsumer("/", "q", new TestConsumer("ct")));
-        DateTimeOffset afterConsume = engine.GetQueueLastUsed("/", "q")!.Value;
+        var afterConsume = engine.GetQueueLastUsed("/", "q")!.Value;
         Assert.True(afterConsume > previous);
     }
 
     [Fact]
     public async Task Server_reaper_loop_expires_a_message()
     {
-        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) =
+        var (server, client, engine) =
             SpawnServer(TimeSpan.FromMilliseconds(50));
         try
         {
@@ -176,7 +173,7 @@ public sealed class ReaperTests
     private static (AmqpBrokerServer Server, WireClient Client, InMemoryEngine Engine) SpawnServer(
         TimeSpan reaperInterval)
     {
-        BrokerServerOptions options = NewOptions(reaperInterval);
+        var options = NewOptions(reaperInterval);
         var engine = new InMemoryEngine(options.Vhosts);
         var pair = TransportPair.Create();
         var server = new AmqpBrokerServer(options, engine, new TransportPairConnectionListener(pair));
@@ -230,7 +227,7 @@ public sealed class ReaperTests
 
     private static byte[] StartOkFrame(byte[] plainResponse)
     {
-        AmqpMethod method = NewMethod("connection.start-ok");
+        var method = NewMethod("connection.start-ok");
         method.Set("client-properties", new FieldTable([new("product", FieldValue.From("evil-client"))]));
         method.Set("mechanism", "PLAIN");
         method.Set("response", plainResponse);
@@ -240,7 +237,7 @@ public sealed class ReaperTests
 
     private static byte[] TuneOkFrame(ushort channelMax, uint frameMax, ushort heartbeat)
     {
-        AmqpMethod method = NewMethod("connection.tune-ok");
+        var method = NewMethod("connection.tune-ok");
         method.Set("channel-max", (short)channelMax);
         method.Set("frame-max", (int)frameMax);
         method.Set("heartbeat", (short)heartbeat);
@@ -249,7 +246,7 @@ public sealed class ReaperTests
 
     private static byte[] OpenFrame(string vhost)
     {
-        AmqpMethod method = NewMethod("connection.open");
+        var method = NewMethod("connection.open");
         method.Set("virtual-host", vhost);
         method.Set("capabilities", "");
         method.Set("insist", false);
@@ -258,7 +255,7 @@ public sealed class ReaperTests
 
     private static AmqpMethod ChannelOpenFrame()
     {
-        AmqpMethod method = NewMethod("channel.open");
+        var method = NewMethod("channel.open");
         method.Set("out-of-band", "");
         return method;
     }
@@ -270,7 +267,7 @@ public sealed class ReaperTests
         bool passive = false,
         FieldTable? arguments = null)
     {
-        AmqpMethod method = NewMethod("queue.declare");
+        var method = NewMethod("queue.declare");
         method.Set("ticket", (short)0);
         method.Set("queue", queue);
         method.Set("passive", passive);
@@ -289,7 +286,7 @@ public sealed class ReaperTests
         bool mandatory = false,
         bool immediate = false)
     {
-        AmqpMethod method = NewMethod("basic.publish");
+        var method = NewMethod("basic.publish");
         method.Set("ticket", (short)0);
         method.Set("exchange", exchange);
         method.Set("routing-key", routingKey);
@@ -306,7 +303,7 @@ public sealed class ReaperTests
     {
         var payloadWriter = new ByteWriter();
         MethodCodec.WriteMethod(ref payloadWriter, method);
-        byte[] payload = payloadWriter.ToArray();
+        var payload = payloadWriter.ToArray();
         var frame = new ByteWriter();
         FrameWriter.WriteMethod(ref frame, channel, method.ClassId, method.MethodId, payload.AsSpan(4));
         return frame.ToArray();
@@ -364,15 +361,15 @@ public sealed class ReaperTests
                     continue;
                 }
 
-                AmqpFrame frame = _inbox.Dequeue();
+                var frame = _inbox.Dequeue();
                 if (frame.Type != AmqpFrame.FrameMethod)
                 {
                     continue;
                 }
 
                 var reader = new ByteReader(frame.Payload.Span);
-                ushort actualClass = reader.ReadUShort();
-                ushort actualMethod = reader.ReadUShort();
+                var actualClass = reader.ReadUShort();
+                var actualMethod = reader.ReadUShort();
                 if ((classId != 0 && actualClass != classId)
                     || (methodId != 0 && actualMethod != methodId))
                 {
@@ -396,15 +393,15 @@ public sealed class ReaperTests
                     continue;
                 }
 
-                AmqpFrame frame = _inbox.Dequeue();
+                var frame = _inbox.Dequeue();
                 if (frame.Type != AmqpFrame.FrameMethod)
                 {
                     continue;
                 }
 
                 var reader = new ByteReader(frame.Payload.Span);
-                ushort actualClass = reader.ReadUShort();
-                ushort actualMethod = reader.ReadUShort();
+                var actualClass = reader.ReadUShort();
+                var actualMethod = reader.ReadUShort();
                 if (frame.Channel != channel)
                 {
                     throw new InvalidOperationException(
@@ -459,10 +456,10 @@ public sealed class ReaperTests
                 return;
             }
 
-            long needed = _length + bytes.Length;
+            var needed = _length + bytes.Length;
             if (needed > _buffer.Length)
             {
-                int grown = (int)Math.Max(needed, _buffer.Length * 2L);
+                var grown = (int)Math.Max(needed, _buffer.Length * 2L);
                 Array.Resize(ref _buffer, grown);
             }
 
@@ -480,7 +477,7 @@ public sealed class ReaperTests
             var buffer = new ReadOnlySequence<byte>(_buffer, 0, _length);
             var frames = new List<AmqpFrame>();
             _ = FrameDecoder.ReadFrames(ref buffer, frames, uint.MaxValue);
-            int remaining = (int)buffer.Length;
+            var remaining = (int)buffer.Length;
             if (remaining > 0)
             {
                 _buffer.AsSpan(_length - remaining, remaining).CopyTo(_buffer.AsSpan(0, remaining));
@@ -496,8 +493,8 @@ public sealed class ReaperTests
 
         private static AmqpMethod Decode(ushort classId, ushort methodId, ref ByteReader reader)
         {
-            MethodSchema? schema = MethodRegistry.Schema(classId, methodId)
-                ?? throw new InvalidOperationException($"Method ({classId},{methodId}) is not in the registry");
+            var schema = MethodRegistry.Schema(classId, methodId)
+                         ?? throw new InvalidOperationException($"Method ({classId},{methodId}) is not in the registry");
             return MethodCodec.ReadMethod(ref reader, schema);
         }
     }

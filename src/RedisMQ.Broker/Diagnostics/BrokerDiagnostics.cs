@@ -37,10 +37,10 @@ public sealed class BrokerDiagnostics : IDisposable
     {
         InstanceId = string.IsNullOrWhiteSpace(instanceId) ? Guid.NewGuid().ToString("N")[..8] : instanceId;
         Log = logSink ?? NullBrokerLogSink.Instance;
-        string version = serviceVersion
-            ?? typeof(BrokerDiagnostics).Assembly
-                .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
-            ?? "0.0.0";
+        var version = serviceVersion
+                      ?? typeof(BrokerDiagnostics).Assembly
+                          .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+                      ?? "0.0.0";
 
         Meter = new Meter(SourceName, version);
         ActivitySource = new ActivitySource(SourceName, version);
@@ -126,7 +126,7 @@ public sealed class BrokerDiagnostics : IDisposable
             "{command}",
             "Commands issued per drainer batch.");
 
-        PublishSize = Meter.CreateHistogram<long>(
+        PublishSize = Meter.CreateHistogram(
             "redismq.publish.size",
             "By",
             "Published body size in bytes.",
@@ -276,7 +276,7 @@ public sealed class BrokerDiagnostics : IDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
 
-            if (!_gauges.TryGetValue(name, out GaugeRegistration? registration))
+            if (!_gauges.TryGetValue(name, out var registration))
             {
                 registration = new GaugeRegistration(this, name);
                 registration.Instrument = Meter.CreateObservableGauge(
@@ -335,7 +335,7 @@ public sealed class BrokerDiagnostics : IDisposable
             return null;
         }
 
-        Activity? activity = ActivitySource.StartActivity("amqp.publish", ActivityKind.Producer);
+        var activity = ActivitySource.StartActivity("amqp.publish", ActivityKind.Producer);
         if (activity is null)
         {
             return null;
@@ -369,7 +369,7 @@ public sealed class BrokerDiagnostics : IDisposable
             return null;
         }
 
-        Activity? activity = ActivitySource.StartActivity("amqp.deliver", ActivityKind.Consumer);
+        var activity = ActivitySource.StartActivity("amqp.deliver", ActivityKind.Consumer);
         if (activity is null)
         {
             return null;
@@ -426,7 +426,7 @@ public sealed class BrokerDiagnostics : IDisposable
         Meter.CreateCounter<long>(name, unit, description);
 
     private Histogram<double> CreateSeconds(string name, string description) =>
-        Meter.CreateHistogram<double>(
+        Meter.CreateHistogram(
             name,
             "s",
             description,
@@ -460,7 +460,7 @@ public sealed class BrokerDiagnostics : IDisposable
             Dictionary<string, (long Value, KeyValuePair<string, object?>[] Tags)> sums =
                 new(StringComparer.Ordinal);
 
-            foreach (Func<IEnumerable<Measurement<long>>> callback in callbacks)
+            foreach (var callback in callbacks)
             {
                 IEnumerable<Measurement<long>> measurements;
                 try
@@ -472,10 +472,10 @@ public sealed class BrokerDiagnostics : IDisposable
                     continue; // one bad source must not blank the whole gauge
                 }
 
-                foreach (Measurement<long> measurement in measurements)
+                foreach (var measurement in measurements)
                 {
                     List<KeyValuePair<string, object?>> tags = [];
-                    foreach (KeyValuePair<string, object?> tag in measurement.Tags)
+                    foreach (var tag in measurement.Tags)
                     {
                         if (tag.Key == InstanceTag)
                         {
@@ -490,7 +490,7 @@ public sealed class BrokerDiagnostics : IDisposable
                     // Escape both halves: an unescaped join would let a queue name that
                     // contains '=' or '|' collide with a different tag set and merge two
                     // gauge series.
-                    string key = string.Join(
+                    var key = string.Join(
                         '|',
                         tags.Select(tag =>
                             $"{Uri.EscapeDataString(tag.Key)}={Uri.EscapeDataString(Convert.ToString(tag.Value, CultureInfo.InvariantCulture) ?? string.Empty)}"));

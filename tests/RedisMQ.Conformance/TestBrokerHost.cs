@@ -48,7 +48,7 @@ public sealed class TestBrokerHost : IAsyncDisposable, IDisposable
 
     public static TestBrokerHost Start(Action<BrokerServerOptions>? configure = null)
     {
-        BrokerServerOptions options = NewOptions();
+        var options = NewOptions();
         configure?.Invoke(options);
         return StartCore(new InMemoryEngine(options.Vhosts), options);
     }
@@ -58,7 +58,7 @@ public sealed class TestBrokerHost : IAsyncDisposable, IDisposable
     /// that the M0 wire surface is engine-agnostic.</summary>
     public static TestBrokerHost Start(IRouteEngine engine, Action<BrokerServerOptions>? configure = null)
     {
-        BrokerServerOptions options = NewOptions();
+        var options = NewOptions();
         configure?.Invoke(options);
         return StartCore(engine, options);
     }
@@ -67,7 +67,7 @@ public sealed class TestBrokerHost : IAsyncDisposable, IDisposable
     {
         // The server drains its connections first, then the listeners die.
         await _server.StopAsync();
-        foreach (IListenerTransport listener in _listeners)
+        foreach (var listener in _listeners)
         {
             if (listener is IAsyncDisposable disposable)
             {
@@ -99,15 +99,15 @@ public sealed class TestBrokerHost : IAsyncDisposable, IDisposable
     {
         options.Validate();
 
-        IReadOnlyList<IListenerTransport> listeners = BrokerListeners.Create(options);
+        var listeners = BrokerListeners.Create(options);
         var server = new AmqpBrokerServer(options, engine, listeners);
         // The listeners de dicto ports (0 → OS-assigned); the server negotiates through
         // its options (frame-max offer, heartbeat offer) only.
         server.StartAsync().GetAwaiter().GetResult();
 
-        int port = -1;
+        var port = -1;
         int? tlsPort = null;
-        foreach (IListenerTransport listener in listeners)
+        foreach (var listener in listeners)
         {
             if (listener is TlsSocketListener)
             {

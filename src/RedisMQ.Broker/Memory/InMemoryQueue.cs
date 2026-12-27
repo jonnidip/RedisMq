@@ -42,15 +42,7 @@ internal sealed class InMemoryQueue
     {
         get
         {
-            foreach (IQueueConsumer consumer in _consumers)
-            {
-                if (consumer.IsExclusive)
-                {
-                    return true;
-                }
-            }
-
-            return false;
+            return _consumers.Any(w => w.IsExclusive);
         }
     }
 
@@ -60,20 +52,12 @@ internal sealed class InMemoryQueue
     /// <summary>True when a ready message with this envelope id is already buffered.</summary>
     internal bool ContainsEnvelopeAlreadyLocked(ulong envelopeId)
     {
-        foreach (InMemoryMessage message in _ready)
-        {
-            if (message.EnvelopeId == envelopeId)
-            {
-                return true;
-            }
-        }
-
-        return false;
+        return _ready.Any(w => w.EnvelopeId == envelopeId);
     }
 
     internal void SnapshotReadyAlreadyLocked(List<InMemoryMessage> into)
     {
-        foreach (InMemoryMessage message in _ready)
+        foreach (var message in _ready)
         {
             into.Add(message);
         }
@@ -98,9 +82,9 @@ internal sealed class InMemoryQueue
     /// are collected.</summary>
     internal void CollectExpiredMessages(DateTimeOffset now, List<InMemoryMessage> into)
     {
-        for (int i = _ready.Count - 1; i >= 0; i--)
+        for (var i = _ready.Count - 1; i >= 0; i--)
         {
-            if (_ready[i].Expiration is DateTimeOffset exp && exp <= now)
+            if (_ready[i].Expiration is { } exp && exp <= now)
             {
                 into.Add(_ready[i]);
                 _ready.RemoveAt(i);
@@ -136,7 +120,7 @@ internal sealed class InMemoryQueue
     /// Returns true when a registration was actually removed.</summary>
     internal bool UnregisterConsumerAlreadyLocked(string consumerTag)
     {
-        int index = _consumers.FindIndex(consumer => consumer.ConsumerTag == consumerTag);
+        var index = _consumers.FindIndex(consumer => consumer.ConsumerTag == consumerTag);
         if (index < 0)
         {
             return false;
@@ -186,7 +170,7 @@ internal sealed class InMemoryQueue
             while (true)
             {
                 IQueueConsumer? admitted = null;
-                bool wokeAgain = false;
+                var wokeAgain = false;
                 lock (_gate)
                 {
                     admitted = TryClaimOneAlreadyLocked();
@@ -239,12 +223,12 @@ internal sealed class InMemoryQueue
             return null;
         }
 
-        InMemoryMessage message = _ready[0];
-        InMemoryMessage claimed = message with { DeliveryCount = message.DeliveryCount + 1 };
-        for (int attempt = 0; attempt < _consumers.Count; attempt++)
+        var message = _ready[0];
+        var claimed = message with { DeliveryCount = message.DeliveryCount + 1 };
+        for (var attempt = 0; attempt < _consumers.Count; attempt++)
         {
-            int index = (_rrIndex + attempt) % _consumers.Count;
-            IQueueConsumer consumer = _consumers[index];
+            var index = (_rrIndex + attempt) % _consumers.Count;
+            var consumer = _consumers[index];
             if (consumer.TryAdmitForDelivery(claimed))
             {
                 _ready.RemoveAt(0);

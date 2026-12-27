@@ -1,5 +1,3 @@
-using System.Diagnostics;
-using RedisMQ.Broker.Diagnostics;
 using RedisMQ.Broker.Server;
 using RedisMQ.Broker.Transport;
 using RedisMQ.Redis;
@@ -67,7 +65,7 @@ internal sealed class BenchmarkHost : IAsyncDisposable
                 $"Redis is unreachable at {options.Redis}: {ex.Message}", ex);
         }
 
-        string vhost = "/bench-" + Guid.NewGuid().ToString("N")[..8];
+        var vhost = "/bench-" + Guid.NewGuid().ToString("N")[..8];
         var engine = new RedisStreamRouteEngine(
             redis.GetDatabase(),
             [vhost],
@@ -113,25 +111,19 @@ internal sealed class BenchmarkHost : IAsyncDisposable
             throw;
         }
 
-        AmqpBrokerServer started = server!;
-        int port = -1;
-        foreach (IListenerTransport listener in listeners)
-        {
-            if (listener is not TlsSocketListener)
-            {
+        var started = server;
+        var port = -1;
+        foreach (var listener in listeners.Where(w => w is not TlsSocketListener))
                 port = listener.AnnouncedPort ?? -1;
-            }
-        }
 
-        if (port <= 0)
-        {
-            await StopAndDisposeAsync(started, listeners);
-            await engine.DisposeAsync();
-            redis.Dispose();
-            throw new BenchmarkRunException("The plaintext listener did not bind a port.");
-        }
+        if (port > 0)
+            return new BenchmarkHost(redis, engine, started, listeners, vhost, port);
 
-        return new BenchmarkHost(redis, engine, started, listeners, vhost, port);
+        await StopAndDisposeAsync(started, listeners);
+        await engine.DisposeAsync();
+        redis.Dispose();
+        
+        throw new BenchmarkRunException("The plaintext listener did not bind a port.");
     }
 
     /// <summary>Best-effort teardown after a failed start: the start failure is the
@@ -154,18 +146,18 @@ internal sealed class BenchmarkHost : IAsyncDisposable
 
     private static async Task DisposeListenersAsync(IReadOnlyList<IListenerTransport> listeners)
     {
-        foreach (IListenerTransport listener in listeners)
+        foreach (var listener in listeners)
         {
-            if (listener is IAsyncDisposable disposable)
+            if (listener is not IAsyncDisposable disposable)
+                continue;
+            
+            try
             {
-                try
-                {
-                    await disposable.DisposeAsync();
-                }
-                catch
-                {
-                    // The start failure is already propagating.
-                }
+                await disposable.DisposeAsync();
+            }
+            catch
+            {
+                // The start failure is already propagating.
             }
         }
     }
@@ -185,11 +177,11 @@ internal sealed class BenchmarkHost : IAsyncDisposable
     /// drainer removes a batch from the channel before writing it.</summary>
     public async Task WaitForDrainAsync(TimeSpan timeout, CancellationToken ct)
     {
-        DateTime deadline = DateTime.UtcNow + timeout;
+        var deadline = DateTime.UtcNow + timeout;
         DateTime? zeroSince = null;
         while (DateTime.UtcNow < deadline)
         {
-            long depth = Engine.GetEngineHealth().DrainerDepth;
+            var depth = Engine.GetEngineHealth().DrainerDepth;
             if (depth == 0)
             {
                 zeroSince ??= DateTime.UtcNow;
@@ -216,9 +208,7 @@ internal sealed class BenchmarkHost : IAsyncDisposable
     public async Task DisposeEngineAsync()
     {
         if (_engineDisposed)
-        {
             return;
-        }
 
         _engineDisposed = true;
         await Engine.DisposeAsync();
@@ -233,12 +223,10 @@ internal sealed class BenchmarkHost : IAsyncDisposable
 
         _stopped = true;
         await _server.StopAsync();
-        foreach (IListenerTransport listener in _listeners)
+        foreach (var listener in _listeners)
         {
-            if (listener is IAsyncDisposable disposable)
-            {
+            if (listener is IAsyncDisposable disposable) 
                 await disposable.DisposeAsync();
-            }
         }
     }
 
@@ -254,18 +242,14 @@ internal sealed class BenchmarkHost : IAsyncDisposable
         }
 
         List<string> keys = [.. queueKeys, RedisKeys.TopologyKey(Vhost)];
-        foreach (string[] chunk in keys.Chunk(100))
-        {
+        foreach (var chunk in keys.Chunk(100)) 
             await Task.WhenAll(chunk.Select(key => _database.KeyDeleteAsync(key)));
-        }
     }
 
     public async ValueTask DisposeAsync()
     {
         if (_disposed)
-        {
             return;
-        }
 
         _disposed = true;
         await StopAsync();

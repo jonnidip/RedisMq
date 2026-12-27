@@ -1,12 +1,6 @@
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
 using RedisMQ.Broker.Codec;
 using RedisMQ.Broker.Diagnostics;
 using RedisMQ.Broker.Memory;
-using RedisMQ.Redis;
 using StackExchange.Redis;
 using Xunit;
 
@@ -21,11 +15,11 @@ public sealed class RecoveryRedisTests
     [Fact]
     public async Task Topology_failure_marks_resync_pending_and_resync_rebuilds_the_stream()
     {
-        IDatabase db = TryConnectRedis();
+        var db = TryConnectRedis();
         var sink = new RedisRecordingLogSink();
         using var diag = new BrokerDiagnostics("resync1", sink);
         using var meter = new RedisMeterCollector();
-        string vhost = $"/resync-{Guid.NewGuid():N}";
+        var vhost = $"/resync-{Guid.NewGuid():N}";
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 16,
             enforceEvictionGate: false, diagnostics: diag,
@@ -49,7 +43,7 @@ public sealed class RecoveryRedisTests
         engine.WriteOverrideForTest = null;
         await engine.ProcessResyncForTestAsync(TestContext.Current.CancellationToken);
 
-        List<Dictionary<string, string>> entries = await ReadTopologyAsync(db, vhost);
+        var entries = await ReadTopologyAsync(db, vhost);
         Assert.Contains(entries, e => e.GetValueOrDefault("kind") == "DeclareExchange"
                                       && e.GetValueOrDefault("exchange") == "ex");
         Assert.Contains(entries, e => e.GetValueOrDefault("kind") == "DeclareQueue"
@@ -68,8 +62,8 @@ public sealed class RecoveryRedisTests
     [Fact]
     public async Task Resync_deletes_the_stream_of_a_queue_deleted_during_the_outage()
     {
-        IDatabase db = TryConnectRedis();
-        string vhost = $"/resync-del-{Guid.NewGuid():N}";
+        var db = TryConnectRedis();
+        var vhost = $"/resync-del-{Guid.NewGuid():N}";
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 16,
             enforceEvictionGate: false,
@@ -82,7 +76,7 @@ public sealed class RecoveryRedisTests
         engine.DeclareQueue(new QueueInfo(vhost, "q"));
         engine.RegisterExclusiveQueueOwner(vhost, "q", "conn-1");
         Assert.True(await engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q").Durable);
-        string queueKey = RedisKeys.QueueKey(vhost, "q");
+        var queueKey = RedisKeys.QueueKey(vhost, "q");
         await WaitUntilAsync(async () => await db.StreamLengthAsync(queueKey) == 1, "message was not mirrored");
 
         engine.WriteOverrideForTest = command => command.Kind == WriteCommandKind.DeleteQueue
@@ -96,7 +90,7 @@ public sealed class RecoveryRedisTests
         await engine.ProcessResyncForTestAsync(TestContext.Current.CancellationToken);
 
         Assert.False(await db.KeyExistsAsync(queueKey));
-        List<Dictionary<string, string>> entries = await ReadTopologyAsync(db, vhost);
+        var entries = await ReadTopologyAsync(db, vhost);
         Assert.DoesNotContain(entries, e => e.GetValueOrDefault("kind") == "DeclareQueue"
                                             && e.GetValueOrDefault("queue") == "q");
     }
@@ -104,10 +98,10 @@ public sealed class RecoveryRedisTests
     [Fact]
     public async Task Resync_failure_keeps_topology_dirty_for_the_next_attempt()
     {
-        IDatabase db = TryConnectRedis();
+        var db = TryConnectRedis();
         var sink = new RedisRecordingLogSink();
         using var diag = new BrokerDiagnostics("resync-fail", sink);
-        string vhost = $"/resync-fail-{Guid.NewGuid():N}";
+        var vhost = $"/resync-fail-{Guid.NewGuid():N}";
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 16,
             enforceEvictionGate: false, diagnostics: diag,
@@ -137,8 +131,8 @@ public sealed class RecoveryRedisTests
     [Fact]
     public async Task Topology_resync_runs_automatically_after_a_failure()
     {
-        IDatabase db = TryConnectRedis();
-        string vhost = $"/resync-auto-{Guid.NewGuid():N}";
+        var db = TryConnectRedis();
+        var vhost = $"/resync-auto-{Guid.NewGuid():N}";
         await using var engine = new RedisStreamRouteEngine(
             db, [vhost], replayOnStart: false, drainerCapacity: 16,
             enforceEvictionGate: false,
@@ -164,7 +158,7 @@ public sealed class RecoveryRedisTests
             "automatic resync did not complete",
             TimeSpan.FromSeconds(5));
 
-        List<Dictionary<string, string>> entries = await ReadTopologyAsync(db, vhost);
+        var entries = await ReadTopologyAsync(db, vhost);
         Assert.Contains(entries, e => e.GetValueOrDefault("kind") == "DeclareQueue"
                                       && e.GetValueOrDefault("queue") == "q");
         Assert.Contains(entries, e => e.GetValueOrDefault("kind") == "DeclareExchange"
@@ -175,16 +169,16 @@ public sealed class RecoveryRedisTests
 
     private static async Task<List<Dictionary<string, string>>> ReadTopologyAsync(IDatabase db, string vhost)
     {
-        RedisResult result = await db.ExecuteAsync("XRANGE", RedisKeys.TopologyKey(vhost), "-", "+");
+        var result = await db.ExecuteAsync("XRANGE", RedisKeys.TopologyKey(vhost), "-", "+");
         List<Dictionary<string, string>> entries = [];
-        for (int i = 0; i < result.Length; i++)
+        for (var i = 0; i < result.Length; i++)
         {
             var entry = result[i];
             var fields = (string[])entry[1]!;
             Dictionary<string, string> dict = new(StringComparer.Ordinal);
-            for (int j = 0; j < fields.Length; j += 2)
+            for (var j = 0; j < fields.Length; j += 2)
             {
-                dict[fields[j]!] = fields[j + 1]!;
+                dict[fields[j]] = fields[j + 1];
             }
 
             entries.Add(dict);
@@ -198,7 +192,7 @@ public sealed class RecoveryRedisTests
         string description,
         TimeSpan? timeout = null)
     {
-        DateTime deadline = DateTime.UtcNow + (timeout ?? TimeSpan.FromSeconds(5));
+        var deadline = DateTime.UtcNow + (timeout ?? TimeSpan.FromSeconds(5));
         while (DateTime.UtcNow < deadline)
         {
             if (condition())
@@ -217,7 +211,7 @@ public sealed class RecoveryRedisTests
         string description,
         TimeSpan? timeout = null)
     {
-        DateTime deadline = DateTime.UtcNow + (timeout ?? TimeSpan.FromSeconds(5));
+        var deadline = DateTime.UtcNow + (timeout ?? TimeSpan.FromSeconds(5));
         while (DateTime.UtcNow < deadline)
         {
             if (await condition())

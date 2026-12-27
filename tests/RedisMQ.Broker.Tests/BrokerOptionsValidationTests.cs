@@ -1,4 +1,3 @@
-using System;
 using RedisMQ.Broker.Server;
 using Xunit;
 
@@ -16,7 +15,7 @@ public sealed class BrokerOptionsValidationTests
     {
         var options = new BrokerServerOptions { FrameMax = frameMax };
 
-        BrokerConfigurationException failure = Assert.Throws<BrokerConfigurationException>(
+        var failure = Assert.Throws<BrokerConfigurationException>(
             () => options.Validate());
         Assert.Contains("FrameMax", failure.Message, StringComparison.Ordinal);
     }
@@ -26,7 +25,7 @@ public sealed class BrokerOptionsValidationTests
     {
         var options = new BrokerServerOptions { FrameMax = (uint)int.MaxValue + 1 };
 
-        BrokerConfigurationException failure = Assert.Throws<BrokerConfigurationException>(
+        var failure = Assert.Throws<BrokerConfigurationException>(
             () => options.Validate());
         Assert.Contains("FrameMax", failure.Message, StringComparison.Ordinal);
     }
@@ -36,7 +35,7 @@ public sealed class BrokerOptionsValidationTests
     {
         var options = new BrokerServerOptions { ChannelMax = 32768 };
 
-        BrokerConfigurationException failure = Assert.Throws<BrokerConfigurationException>(
+        var failure = Assert.Throws<BrokerConfigurationException>(
             () => options.Validate());
         Assert.Contains("ChannelMax", failure.Message, StringComparison.Ordinal);
     }
@@ -46,7 +45,7 @@ public sealed class BrokerOptionsValidationTests
     {
         var options = new BrokerServerOptions { MaxConnections = -1 };
 
-        BrokerConfigurationException failure = Assert.Throws<BrokerConfigurationException>(
+        var failure = Assert.Throws<BrokerConfigurationException>(
             () => options.Validate());
         Assert.Contains("MaxConnections", failure.Message, StringComparison.Ordinal);
     }
@@ -58,7 +57,7 @@ public sealed class BrokerOptionsValidationTests
     {
         var options = new BrokerServerOptions { MaxMessageSize = maxMessageSize };
 
-        BrokerConfigurationException failure = Assert.Throws<BrokerConfigurationException>(
+        var failure = Assert.Throws<BrokerConfigurationException>(
             () => options.Validate());
         Assert.Contains("MaxMessageSize", failure.Message, StringComparison.Ordinal);
     }

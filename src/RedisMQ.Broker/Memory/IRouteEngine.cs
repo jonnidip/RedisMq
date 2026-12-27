@@ -1,6 +1,6 @@
 namespace RedisMQ.Broker.Memory;
 
-using RedisMQ.Broker.Codec;
+using Codec;
 
 /// <summary>
 /// Manifest of a declared exchange: the declare flags the channel's equivalence

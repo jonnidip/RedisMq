@@ -1,6 +1,4 @@
-using System;
 using System.Buffers;
-using System.Collections.Generic;
 using System.IO.Pipelines;
 using System.Text;
 using RedisMQ.Broker.Codec;
@@ -48,7 +46,7 @@ public sealed class PublishTests
     [Fact]
     public async Task Direct_publish_through_the_default_exchange_lands_in_the_queue()
     {
-        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer();
+        var (server, client, engine) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -72,9 +70,9 @@ public sealed class PublishTests
             // was dispatched (single frame pump, in-order) — a deterministic fence.
             await DeclareQueueAsync(client, 1, "orders", passive: true);
 
-            IReadOnlyList<InMemoryMessage> messages = engine.PeekQueue("orders");
+            var messages = engine.PeekQueue("orders");
             Assert.Single(messages);
-            InMemoryMessage landed = messages[0];
+            var landed = messages[0];
             Assert.Equal(1UL, landed.EnvelopeId); // first enqueue ever on the engine == 1
             Assert.Equal("", landed.Exchange);
             Assert.Equal("orders", landed.RoutingKey);
@@ -91,7 +89,7 @@ public sealed class PublishTests
     [Fact]
     public async Task Direct_publish_fans_out_to_bound_queues_in_insertion_order_with_distinct_envelope_ids()
     {
-        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer();
+        var (server, client, engine) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -111,8 +109,8 @@ public sealed class PublishTests
 
             await DeclareQueueAsync(client, 1, "fan-a", passive: true); // fence
 
-            IReadOnlyList<InMemoryMessage> first = engine.PeekQueue("fan-a");
-            IReadOnlyList<InMemoryMessage> second = engine.PeekQueue("fan-b");
+            var first = engine.PeekQueue("fan-a");
+            var second = engine.PeekQueue("fan-b");
             Assert.Single(first);
             Assert.Single(second);
             // Fan-out enqueues once per bound queue in binding-insertion order, and
@@ -137,7 +135,7 @@ public sealed class PublishTests
     [Fact]
     public async Task Mandatory_unroutable_publish_returns_the_message_on_the_channel()
     {
-        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer();
+        var (server, client, engine) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -150,7 +148,7 @@ public sealed class PublishTests
             await client.SendAsync(ContentHeaderFrameOn(1, bodySize: 3, new ContentProperties(ContentType: JsonContentType)));
             await client.SendAsync(BodyFrameOn(1, "abc"u8.ToArray()));
 
-            AmqpMethod basicReturn = await client.ReadMethodOnChannelAsync(1, 60, 50);
+            var basicReturn = await client.ReadMethodOnChannelAsync(1, 60, 50);
             Assert.Equal((short)312, basicReturn.Get("reply-code")); // NO_ROUTE
             Assert.Equal("NO_ROUTE", basicReturn.Get("reply-text"));
             Assert.Equal("", basicReturn.Get("exchange"));
@@ -159,7 +157,7 @@ public sealed class PublishTests
             // The return carries the content back: header (the declared properties)
             // plus the body — 3 bytes fit the negotiated frame-max, so exactly one
             // body frame, and exchange"" was returned (mandatory=false is silent).
-            (ContentHeader header, byte[] body) = await client.ReadContentOnChannelAsync(1);
+            var (header, body) = await client.ReadContentOnChannelAsync(1);
             Assert.Equal(3, header.BodySize);
             Assert.Equal(JsonContentType, header.Properties.ContentType);
             Assert.Equal("abc"u8.ToArray(), body);
@@ -179,7 +177,7 @@ public sealed class PublishTests
     [Fact]
     public async Task Unroutable_mandatory_false_publish_is_silently_dropped()
     {
-        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer();
+        var (server, client, engine) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -210,7 +208,7 @@ public sealed class PublishTests
     [Fact]
     public async Task Method_frame_while_a_publish_awaits_its_header_closes_the_channel_with_unexpected_frame()
     {
-        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer();
+        var (server, client, engine) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -247,7 +245,7 @@ public sealed class PublishTests
     [Fact]
     public async Task Body_frame_while_a_publish_awaits_its_header_closes_the_channel_with_unexpected_frame()
     {
-        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer();
+        var (server, client, engine) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -286,7 +284,7 @@ public sealed class PublishTests
     [Fact]
     public async Task Method_frame_while_content_body_is_incomplete_closes_the_channel_with_unexpected_frame()
     {
-        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer();
+        var (server, client, engine) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -322,7 +320,7 @@ public sealed class PublishTests
     [Fact]
     public async Task Extra_content_after_the_body_completed_closes_the_channel_with_unexpected_frame()
     {
-        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer();
+        var (server, client, engine) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -362,7 +360,7 @@ public sealed class PublishTests
     [Fact]
     public async Task Stray_body_frame_on_an_idle_running_channel_closes_the_channel_with_unexpected_frame()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -392,7 +390,7 @@ public sealed class PublishTests
     [Fact]
     public async Task Declared_body_over_the_hard_cap_closes_the_connection_with_content_too_large()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -424,7 +422,7 @@ public sealed class PublishTests
     [Fact]
     public async Task Declared_body_at_the_hard_cap_is_accepted_without_a_close()
     {
-        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer();
+        var (server, client, engine) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -458,9 +456,9 @@ public sealed class PublishTests
     [Fact]
     public async Task Declared_body_over_the_configured_max_message_size_closes_with_content_too_large()
     {
-        BrokerServerOptions options = NewOptions();
+        var options = NewOptions();
         options.MaxMessageSize = 16;
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer(options);
+        var (server, client, _) = SpawnServer(options);
         try
         {
             await HandshakeAsync(client);
@@ -472,7 +470,7 @@ public sealed class PublishTests
             await client.SendAsync(
                 ContentHeaderFrameOn(1, bodySize: 17, new ContentProperties()));
 
-            (ushort code, string text, _, _) = await ReadConnectionCloseAsync(client);
+            var (code, text, _, _) = await ReadConnectionCloseAsync(client);
             Assert.Equal(AmqpConstants.ContentTooLarge, code);
             Assert.Equal(
                 "CONTENT_TOO_LARGE - content body size 17 exceeds maximum allowed size 16",
@@ -487,9 +485,9 @@ public sealed class PublishTests
     [Fact]
     public async Task Declared_body_at_the_configured_max_message_size_is_accepted()
     {
-        BrokerServerOptions options = NewOptions();
+        var options = NewOptions();
         options.MaxMessageSize = 16;
-        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer(options);
+        var (server, client, engine) = SpawnServer(options);
         try
         {
             await HandshakeAsync(client);
@@ -520,7 +518,7 @@ public sealed class PublishTests
     [Fact]
     public async Task Publishing_to_an_unknown_exchange_is_not_found_only_after_the_content_completes()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -559,7 +557,7 @@ public sealed class PublishTests
     [Fact]
     public async Task Immediate_publish_closes_the_connection_with_not_implemented()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -591,7 +589,7 @@ public sealed class PublishTests
     [Fact]
     public async Task Empty_body_frame_while_content_is_incomplete_closes_the_connection_with_frame_error()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -621,7 +619,7 @@ public sealed class PublishTests
     [Fact]
     public async Task Body_frame_overshooting_the_declared_size_closes_the_connection_with_frame_error()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -651,7 +649,7 @@ public sealed class PublishTests
     [Fact]
     public async Task Empty_body_publish_completes_at_its_header_and_is_delivered()
     {
-        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer();
+        var (server, client, engine) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -668,7 +666,7 @@ public sealed class PublishTests
             // zero-length declared body.
             await DeclareQueueAsync(client, 1, "empty-body", passive: true);
 
-            IReadOnlyList<InMemoryMessage> messages = engine.PeekQueue("empty-body");
+            var messages = engine.PeekQueue("empty-body");
             Assert.Single(messages);
             Assert.Empty(messages[0].Body);
             Assert.Equal("text/plain", messages[0].Props.ContentType);
@@ -682,7 +680,7 @@ public sealed class PublishTests
     [Fact]
     public async Task Content_header_while_body_is_expected_closes_the_channel_with_unexpected_frame()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await HandshakeAsync(client);
@@ -694,7 +692,7 @@ public sealed class PublishTests
             await client.SendAsync(ContentHeaderFrameOn(1, bodySize: 3, new ContentProperties()));
             await client.SendAsync(ContentHeaderFrameOn(1, bodySize: 3, new ContentProperties()));
 
-            (ushort code, string text, ushort classId, ushort methodId) =
+            var (code, text, classId, methodId) =
                 await ReadChannelCloseAsync(client, 1);
             Assert.Equal(AmqpConstants.UnexpectedFrame, code);
             Assert.Equal(
@@ -744,7 +742,7 @@ public sealed class PublishTests
 
     private static byte[] StartOkFrame(byte[] plainResponse)
     {
-        AmqpMethod method = NewMethod("connection.start-ok");
+        var method = NewMethod("connection.start-ok");
         method.Set("client-properties", new FieldTable([new("product", FieldValue.From("evil-client"))]));
         method.Set("mechanism", "PLAIN");
         method.Set("response", plainResponse);
@@ -754,7 +752,7 @@ public sealed class PublishTests
 
     private static byte[] TuneOkFrame(ushort channelMax, uint frameMax, ushort heartbeat)
     {
-        AmqpMethod method = NewMethod("connection.tune-ok");
+        var method = NewMethod("connection.tune-ok");
         method.Set("channel-max", (short)channelMax);
         method.Set("frame-max", (int)frameMax);
         method.Set("heartbeat", (short)heartbeat);
@@ -763,7 +761,7 @@ public sealed class PublishTests
 
     private static byte[] OpenFrame(string vhost)
     {
-        AmqpMethod method = NewMethod("connection.open");
+        var method = NewMethod("connection.open");
         method.Set("virtual-host", vhost);
         method.Set("capabilities", "");
         method.Set("insist", false);
@@ -772,20 +770,20 @@ public sealed class PublishTests
 
     private static AmqpMethod ChannelOpenFrame()
     {
-        AmqpMethod method = NewMethod("channel.open");
+        var method = NewMethod("channel.open");
         method.Set("out-of-band", "");
         return method;
     }
 
     private static AmqpMethod ChannelCloseOkFrame()
     {
-        AmqpMethod method = NewMethod("channel.close-ok");
+        var method = NewMethod("channel.close-ok");
         return method;
     }
 
     private static AmqpMethod QueueDeclareFrame(ushort channel, string queue, bool durable = false, bool passive = false)
     {
-        AmqpMethod method = NewMethod("queue.declare");
+        var method = NewMethod("queue.declare");
         method.Set("ticket", (short)0);
         method.Set("queue", queue);
         method.Set("passive", passive);
@@ -799,7 +797,7 @@ public sealed class PublishTests
 
     private static AmqpMethod ExchangeDeclareFrame(ushort channel, string exchange, bool durable)
     {
-        AmqpMethod method = NewMethod("exchange.declare");
+        var method = NewMethod("exchange.declare");
         method.Set("ticket", (short)0);
         method.Set("exchange", exchange);
         method.Set("type", "direct");
@@ -814,7 +812,7 @@ public sealed class PublishTests
 
     private static AmqpMethod QueueBindFrame(ushort channel, string queue, string exchange, string routingKey)
     {
-        AmqpMethod method = NewMethod("queue.bind");
+        var method = NewMethod("queue.bind");
         method.Set("ticket", (short)0);
         method.Set("queue", queue);
         method.Set("exchange", exchange);
@@ -831,7 +829,7 @@ public sealed class PublishTests
         bool mandatory = false,
         bool immediate = false)
     {
-        AmqpMethod method = NewMethod("basic.publish");
+        var method = NewMethod("basic.publish");
         method.Set("ticket", (short)0);
         method.Set("exchange", exchange);
         method.Set("routing-key", routingKey);
@@ -850,7 +848,7 @@ public sealed class PublishTests
     {
         var payloadWriter = new ByteWriter();
         MethodCodec.WriteMethod(ref payloadWriter, method);
-        byte[] payload = payloadWriter.ToArray();
+        var payload = payloadWriter.ToArray();
         var frame = new ByteWriter();
         FrameWriter.WriteMethod(ref frame, channel, method.ClassId, method.MethodId, payload.AsSpan(4));
         return frame.ToArray();
@@ -897,7 +895,7 @@ public sealed class PublishTests
     private static async Task<(ushort Code, string Text, ushort ClassId, ushort MethodId)> ReadChannelCloseAsync(
         WireClient client, ushort channel)
     {
-        AmqpMethod close = await client.ReadMethodOnChannelAsync(channel, 20, 40);
+        var close = await client.ReadMethodOnChannelAsync(channel, 20, 40);
         return (
             (ushort)(short)close.Get("reply-code")!, // wire type is short-int, always positive here
             (string)close.Get("reply-text")!,
@@ -909,7 +907,7 @@ public sealed class PublishTests
     private static async Task<(ushort Code, string Text, ushort ClassId, ushort MethodId)> ReadConnectionCloseAsync(
         WireClient client)
     {
-        AmqpMethod close = await client.ReadMethodAsync(10, 50);
+        var close = await client.ReadMethodAsync(10, 50);
         return (
             (ushort)(short)close.Get("reply-code")!,
             (string)close.Get("reply-text")!,
@@ -991,15 +989,15 @@ public sealed class PublishTests
                     continue;
                 }
 
-                AmqpFrame frame = _inbox.Dequeue();
+                var frame = _inbox.Dequeue();
                 if (frame.Type != AmqpFrame.FrameMethod)
                 {
                     continue;
                 }
 
                 var reader = new ByteReader(frame.Payload.Span);
-                ushort actualClass = reader.ReadUShort();
-                ushort actualMethod = reader.ReadUShort();
+                var actualClass = reader.ReadUShort();
+                var actualMethod = reader.ReadUShort();
                 if ((classId != 0 && actualClass != classId)
                     || (methodId != 0 && actualMethod != methodId))
                 {
@@ -1026,15 +1024,15 @@ public sealed class PublishTests
                     continue;
                 }
 
-                AmqpFrame frame = _inbox.Dequeue();
+                var frame = _inbox.Dequeue();
                 if (frame.Type != AmqpFrame.FrameMethod)
                 {
                     continue;
                 }
 
                 var reader = new ByteReader(frame.Payload.Span);
-                ushort actualClass = reader.ReadUShort();
-                ushort actualMethod = reader.ReadUShort();
+                var actualClass = reader.ReadUShort();
+                var actualMethod = reader.ReadUShort();
                 if (frame.Channel != channel)
                 {
                     throw new InvalidOperationException(
@@ -1071,7 +1069,7 @@ public sealed class PublishTests
                     continue;
                 }
 
-                AmqpFrame frame = _inbox.Dequeue();
+                var frame = _inbox.Dequeue();
                 if (frame.Type == AmqpFrame.FrameMethod)
                 {
                     throw new InvalidOperationException(
@@ -1143,10 +1141,10 @@ public sealed class PublishTests
                 return;
             }
 
-            long needed = _length + bytes.Length;
+            var needed = _length + bytes.Length;
             if (needed > _buffer.Length)
             {
-                int grown = (int)Math.Max(needed, _buffer.Length * 2L);
+                var grown = (int)Math.Max(needed, _buffer.Length * 2L);
                 Array.Resize(ref _buffer, grown);
             }
 
@@ -1164,7 +1162,7 @@ public sealed class PublishTests
             var buffer = new ReadOnlySequence<byte>(_buffer, 0, _length);
             var frames = new List<AmqpFrame>();
             _ = FrameDecoder.ReadFrames(ref buffer, frames, uint.MaxValue); // throws on hard wire errors
-            int remaining = (int)buffer.Length;
+            var remaining = (int)buffer.Length;
             if (remaining > 0)
             {
                 _buffer.AsSpan(_length - remaining, remaining).CopyTo(_buffer.AsSpan(0, remaining));
@@ -1180,8 +1178,8 @@ public sealed class PublishTests
 
         private static AmqpMethod Decode(ushort classId, ushort methodId, ref ByteReader reader)
         {
-            MethodSchema? schema = MethodRegistry.Schema(classId, methodId)
-                ?? throw new InvalidOperationException($"Method ({classId},{methodId}) is not in the registry");
+            var schema = MethodRegistry.Schema(classId, methodId)
+                         ?? throw new InvalidOperationException($"Method ({classId},{methodId}) is not in the registry");
             return MethodCodec.ReadMethod(ref reader, schema);
         }
     }
@@ -1204,8 +1202,8 @@ public sealed class PublishStoreTests
         engine.Enqueue("/", "q-first", props, [4], exchange: "x", routingKey: "rk-b");
         engine.Enqueue("/", "q-second", props, [5, 6], exchange: "y", routingKey: "rk-c");
 
-        IReadOnlyList<InMemoryMessage> first = engine.PeekQueue("q-first");
-        IReadOnlyList<InMemoryMessage> second = engine.PeekQueue("q-second");
+        var first = engine.PeekQueue("q-first");
+        var second = engine.PeekQueue("q-second");
         Assert.Equal(2, first.Count);
         Assert.Single(second);
 
@@ -1228,14 +1226,14 @@ public sealed class PublishStoreTests
         var props = new ContentProperties(ContentType: "text/plain");
         engine.Enqueue("/", "q", props, [9, 9, 9], exchange: "", routingKey: "q");
 
-        IReadOnlyList<InMemoryMessage> snapshot = engine.PeekQueue("q");
+        var snapshot = engine.PeekQueue("q");
         Assert.Single(snapshot);
         Assert.Equal([9, 9, 9], snapshot[0].Body);
 
         // Mutating the snapshot (its list and its body bytes) cannot reach the store:
         ((List<InMemoryMessage>)snapshot).Add(new InMemoryMessage(props, [1], "", "q", 999));
         snapshot[0].Body[0] = 0xFF;
-        IReadOnlyList<InMemoryMessage> again = engine.PeekQueue("q");
+        var again = engine.PeekQueue("q");
         Assert.Single(again);
         Assert.Equal([9, 9, 9], again[0].Body);
     }

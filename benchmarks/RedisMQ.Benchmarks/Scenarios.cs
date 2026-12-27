@@ -3,7 +3,6 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
-using RedisMQ.Broker.Diagnostics;
 
 namespace RedisMQ.Benchmarks;
 
@@ -42,14 +41,14 @@ internal static class Scenarios
         const string queue = "throughput";
         host.TrackQueue(queue);
 
-        ConnectionFactory factory = CreateFactory(host);
-        await using IConnection connection = await ConnectAsync(factory, host, ct);
+        var factory = CreateFactory(host);
+        await using var connection = await ConnectAsync(factory, host, ct);
 
-        await using IChannel publisher = await CreatePublisherAsync(connection, ct);
+        await using var publisher = await CreatePublisherAsync(connection, ct);
         await publisher.QueueDeclareAsync(
             queue, durable: true, exclusive: false, autoDelete: false, arguments: null, cancellationToken: ct);
 
-        await using IChannel consumerChannel = await CreateConsumerChannelAsync(connection, 4, ct);
+        await using var consumerChannel = await CreateConsumerChannelAsync(connection, 4, ct);
         await consumerChannel.BasicQosAsync(0, 512, false, ct);
 
         var state = new DeliveryState();
@@ -65,21 +64,21 @@ internal static class Scenarios
             queue, autoAck: false, consumerTag: "bench-throughput",
             noLocal: false, exclusive: false, arguments: null, consumer, ct);
 
-        PublishOutcome warmup = await PublishForAsync(
+        var warmup = await PublishForAsync(
             publisher, queue, options, TimeSpan.FromSeconds(options.WarmupSeconds), null, ct);
         await host.WaitForDrainAsync(TimeSpan.FromSeconds(30), ct);
-        bool warmupDelivered = await state.WaitForTotalAsync(
+        var warmupDelivered = await state.WaitForTotalAsync(
             warmup.Confirmed, TimeSpan.FromSeconds(30), ct);
 
-        EngineHealth baseline = host.Engine.GetEngineHealth();
-        bool cleanSetup = baseline.MirrorFailures == 0
-            && baseline.MirrorDropped == 0
-            && warmup.Failed == 0
-            && warmupDelivered;
+        var baseline = host.Engine.GetEngineHealth();
+        var cleanSetup = baseline.MirrorFailures == 0
+                         && baseline.MirrorDropped == 0
+                         && warmup.Failed == 0
+                         && warmupDelivered;
 
         state.ResetMeasured();
         state.Measuring = true;
-        PublishOutcome measured = await PublishForAsync(
+        var measured = await PublishForAsync(
             publisher, queue, options, TimeSpan.FromSeconds(options.DurationSeconds),
             state.ConfirmLatencies, ct);
 
@@ -87,11 +86,11 @@ internal static class Scenarios
         _ = await state.WaitForTotalAsync(
             warmup.Confirmed + measured.Confirmed, TimeSpan.FromSeconds(10), ct);
         state.Measuring = false;
-        EngineHealth after = host.Engine.GetEngineHealth();
+        var after = host.Engine.GetEngineHealth();
 
-        double elapsed = Math.Max(measured.ElapsedSeconds, 0.001);
+        var elapsed = Math.Max(measured.ElapsedSeconds, 0.001);
         IReadOnlyList<double> confirmations = [.. state.ConfirmLatencies];
-        IReadOnlyList<double> deliveries = state.DeliveryLatencies;
+        var deliveries = state.DeliveryLatencies;
         var metrics = new Dictionary<string, double>
         {
             ["publishesPerSecond"] = measured.Confirmed / elapsed,
@@ -115,7 +114,7 @@ internal static class Scenarios
             ["maxDeliveryP99Ms"] = 25,
         };
 
-        ScenarioResult result = Gate.Evaluate("throughput", metrics, thresholds);
+        var result = Gate.Evaluate("throughput", metrics, thresholds);
         if (measured.Confirmed == 0)
         {
             result = Gate.Fail(result, "no publishes were confirmed during the measured window");
@@ -151,29 +150,29 @@ internal static class Scenarios
     {
         var wall = Stopwatch.StartNew();
         List<string> queues = [.. Enumerable.Range(0, options.Queues).Select(index => $"q-{index:0000}")];
-        foreach (string queue in queues)
+        foreach (var queue in queues)
         {
             host.TrackQueue(queue);
         }
 
-        ConnectionFactory factory = CreateFactory(host);
+        var factory = CreateFactory(host);
         List<IConnection> connections = new(options.Connections);
         List<IChannel> channels = [];
         var state = new DeliveryState();
         try
         {
-            for (int index = 0; index < options.Connections; index++)
+            for (var index = 0; index < options.Connections; index++)
             {
                 connections.Add(await ConnectAsync(factory, host, ct));
             }
 
             // Declare every queue, spread across the connections so no single channel
             // carries the whole topology. With the defaults this is two per connection.
-            for (int connectionIndex = 0; connectionIndex < connections.Count; connectionIndex++)
+            for (var connectionIndex = 0; connectionIndex < connections.Count; connectionIndex++)
             {
-                IChannel declareChannel = await connections[connectionIndex].CreateChannelAsync(cancellationToken: ct);
+                var declareChannel = await connections[connectionIndex].CreateChannelAsync(cancellationToken: ct);
                 channels.Add(declareChannel);
-                for (int queueIndex = connectionIndex; queueIndex < queues.Count; queueIndex += connections.Count)
+                for (var queueIndex = connectionIndex; queueIndex < queues.Count; queueIndex += connections.Count)
                 {
                     await declareChannel.QueueDeclareAsync(
                         queues[queueIndex], durable: true, exclusive: false, autoDelete: false,
@@ -181,20 +180,20 @@ internal static class Scenarios
                 }
             }
 
-            IChannel publisher = await CreatePublisherAsync(connections[0], ct);
+            var publisher = await CreatePublisherAsync(connections[0], ct);
             channels.Add(publisher);
 
             // Two consumers per connection at the defaults: consumer i rides connection
             // i % connections and consumes queue i % queues (1:1 with the defaults, so
             // connection 0 carries the publisher and its two consumers).
-            int consumersRegistered = 0;
-            for (int index = 0; index < options.Consumers; index++)
+            var consumersRegistered = 0;
+            for (var index = 0; index < options.Consumers; index++)
             {
-                IConnection connection = connections[index % connections.Count];
-                string queue = queues[index % queues.Count];
-                IChannel consumerChannel = await CreateConsumerChannelAsync(connection, 4, ct);
+                var connection = connections[index % connections.Count];
+                var queue = queues[index % queues.Count];
+                var consumerChannel = await CreateConsumerChannelAsync(connection, 4, ct);
                 channels.Add(consumerChannel);
-                await consumerChannel.BasicQosAsync(0, (ushort)16, false, ct);
+                await consumerChannel.BasicQosAsync(0, 16, false, ct);
 
                 var consumer = new AsyncEventingBasicConsumer(consumerChannel);
                 consumer.ReceivedAsync += async (_, delivery) =>
@@ -210,9 +209,9 @@ internal static class Scenarios
 
             // Warm-up: one timestamped message to every queue per round, then drain and
             // wait for every delivery before taking the baseline health sample.
-            long warmupTarget = (long)options.WarmupRounds * queues.Count;
+            var warmupTarget = (long)options.WarmupRounds * queues.Count;
             PublishOutcome warmup = new(0, 0, 0);
-            bool warmupDelivered = true;
+            var warmupDelivered = true;
             if (warmupTarget > 0)
             {
                 warmup = await PublishCountAsync(
@@ -228,15 +227,15 @@ internal static class Scenarios
                     warmup.Confirmed, TimeSpan.FromSeconds(30), ct);
             }
 
-            EngineHealth baseline = host.Engine.GetEngineHealth();
-            bool cleanSetup = baseline.MirrorFailures == 0
-                && baseline.MirrorDropped == 0
-                && warmup.Failed == 0
-                && warmupDelivered;
+            var baseline = host.Engine.GetEngineHealth();
+            var cleanSetup = baseline.MirrorFailures == 0
+                             && baseline.MirrorDropped == 0
+                             && warmup.Failed == 0
+                             && warmupDelivered;
 
             state.ResetMeasured();
             state.Measuring = true;
-            PublishOutcome measured = await PublishTimedAsync(
+            var measured = await PublishTimedAsync(
                 publisher,
                 sequence => queues[(int)(sequence % queues.Count)],
                 options.PublishBytes,
@@ -249,12 +248,12 @@ internal static class Scenarios
             _ = await state.WaitForTotalAsync(
                 warmup.Confirmed + measured.Confirmed, TimeSpan.FromSeconds(20), ct);
             state.Measuring = false;
-            EngineHealth after = host.Engine.GetEngineHealth();
+            var after = host.Engine.GetEngineHealth();
             wall.Stop();
 
-            double elapsed = Math.Max(measured.ElapsedSeconds, 0.001);
+            var elapsed = Math.Max(measured.ElapsedSeconds, 0.001);
             IReadOnlyList<double> confirmations = [.. state.ConfirmLatencies];
-            IReadOnlyList<double> deliveries = state.DeliveryLatencies;
+            var deliveries = state.DeliveryLatencies;
             var metrics = new Dictionary<string, double>
             {
                 ["connections"] = connections.Count,
@@ -284,7 +283,7 @@ internal static class Scenarios
                 ["maxDeliveryP99Ms"] = 100,
             };
 
-            ScenarioResult result = Gate.Evaluate("combined", metrics, thresholds);
+            var result = Gate.Evaluate("combined", metrics, thresholds);
             if (measured.Confirmed == 0)
             {
                 result = Gate.Fail(result, "no publishes were confirmed during the measured window");
@@ -310,7 +309,7 @@ internal static class Scenarios
         }
         finally
         {
-            foreach (IChannel channel in channels)
+            foreach (var channel in channels)
             {
                 try
                 {
@@ -322,7 +321,7 @@ internal static class Scenarios
                 }
             }
 
-            foreach (IConnection connection in connections)
+            foreach (var connection in connections)
             {
                 try
                 {
@@ -348,16 +347,16 @@ internal static class Scenarios
         const string queue = "large";
         host.TrackQueue(queue);
 
-        ConnectionFactory factory = CreateFactory(host);
-        await using IConnection connection = await ConnectAsync(factory, host, ct);
+        var factory = CreateFactory(host);
+        await using var connection = await ConnectAsync(factory, host, ct);
 
-        await using IChannel publisher = await CreatePublisherAsync(connection, ct);
+        await using var publisher = await CreatePublisherAsync(connection, ct);
         await publisher.QueueDeclareAsync(
             queue, durable: true, exclusive: false, autoDelete: false, arguments: null, cancellationToken: ct);
 
-        int largeInflight = LargeInflightFor(options);
+        var largeInflight = LargeInflightFor(options);
 
-        await using IChannel consumerChannel = await CreateConsumerChannelAsync(connection, 4, ct);
+        await using var consumerChannel = await CreateConsumerChannelAsync(connection, 4, ct);
         await consumerChannel.BasicQosAsync(
             0, (ushort)Math.Min(largeInflight, ushort.MaxValue), false, ct);
 
@@ -372,12 +371,12 @@ internal static class Scenarios
             queue, autoAck: false, consumerTag: "bench-large",
             noLocal: false, exclusive: false, arguments: null, consumer, ct);
 
-        EngineHealth baseline = host.Engine.GetEngineHealth();
-        bool cleanSetup = baseline.MirrorFailures == 0 && baseline.MirrorDropped == 0;
+        var baseline = host.Engine.GetEngineHealth();
+        var cleanSetup = baseline.MirrorFailures == 0 && baseline.MirrorDropped == 0;
 
         state.ResetMeasured();
         state.Measuring = true;
-        PublishOutcome measured = await PublishCountAsync(
+        var measured = await PublishCountAsync(
             publisher,
             _ => queue,
             options.LargeBytes,
@@ -389,11 +388,11 @@ internal static class Scenarios
         await host.WaitForDrainAsync(TimeSpan.FromSeconds(30), ct);
         _ = await state.WaitForTotalAsync(measured.Confirmed, TimeSpan.FromSeconds(30), ct);
         state.Measuring = false;
-        EngineHealth after = host.Engine.GetEngineHealth();
+        var after = host.Engine.GetEngineHealth();
 
-        double elapsed = Math.Max(measured.ElapsedSeconds, 0.001);
+        var elapsed = Math.Max(measured.ElapsedSeconds, 0.001);
         IReadOnlyList<double> confirmations = [.. state.ConfirmLatencies];
-        IReadOnlyList<double> deliveries = state.DeliveryLatencies;
+        var deliveries = state.DeliveryLatencies;
         var metrics = new Dictionary<string, double>
         {
             ["publishesPerSecond"] = measured.Confirmed / elapsed,
@@ -414,7 +413,7 @@ internal static class Scenarios
             ["maxDeliveryP99Ms"] = 100,
         };
 
-        ScenarioResult result = Gate.Evaluate("large", metrics, thresholds);
+        var result = Gate.Evaluate("large", metrics, thresholds);
         if (measured.Confirmed == 0)
         {
             result = Gate.Fail(result, "no publishes were confirmed during the measured window");
@@ -476,7 +475,7 @@ internal static class Scenarios
             ct.ThrowIfCancellationRequested();
             while (outstanding.Count < inflight && clock.Elapsed < duration)
             {
-                byte[] body = CreateBody(issued, bodyBytes);
+                var body = CreateBody(issued, bodyBytes);
                 outstanding.Add(PublishOneAsync(channel, routingKey(issued), body, confirmLatencies));
                 issued++;
             }
@@ -486,7 +485,7 @@ internal static class Scenarios
                 break;
             }
 
-            Task<bool> completed = await Task.WhenAny(outstanding);
+            var completed = await Task.WhenAny(outstanding);
             outstanding.Remove(completed);
             if (await completed)
             {
@@ -499,7 +498,7 @@ internal static class Scenarios
         }
 
         ct.ThrowIfCancellationRequested();
-        foreach (Task<bool> task in outstanding)
+        foreach (var task in outstanding)
         {
             if (await task)
             {
@@ -536,7 +535,7 @@ internal static class Scenarios
             ct.ThrowIfCancellationRequested();
             while (outstanding.Count < inflight && issued < count)
             {
-                byte[] body = CreateBody(issued, bodyBytes);
+                var body = CreateBody(issued, bodyBytes);
                 outstanding.Add(PublishOneAsync(channel, routingKey(issued), body, confirmLatencies));
                 issued++;
             }
@@ -546,7 +545,7 @@ internal static class Scenarios
                 break;
             }
 
-            Task<bool> completed = await Task.WhenAny(outstanding);
+            var completed = await Task.WhenAny(outstanding);
             outstanding.Remove(completed);
             if (await completed)
             {
@@ -559,7 +558,7 @@ internal static class Scenarios
         }
 
         ct.ThrowIfCancellationRequested();
-        foreach (Task<bool> task in outstanding)
+        foreach (var task in outstanding)
         {
             if (await task)
             {
@@ -580,7 +579,7 @@ internal static class Scenarios
         byte[] body,
         ConcurrentQueue<double>? confirmLatencies)
     {
-        long started = Stopwatch.GetTimestamp();
+        var started = Stopwatch.GetTimestamp();
         try
         {
             await channel.BasicPublishAsync("", routingKey, mandatory: false, new BasicProperties(), body);
@@ -599,7 +598,7 @@ internal static class Scenarios
     /// comparable.</summary>
     private static byte[] CreateBody(long sequence, int size)
     {
-        byte[] body = new byte[Math.Max(16, size)];
+        var body = new byte[Math.Max(16, size)];
         BinaryPrimitives.WriteInt64LittleEndian(body, sequence);
         BinaryPrimitives.WriteInt64LittleEndian(body.AsSpan(8), Stopwatch.GetTimestamp());
         return body;
@@ -612,7 +611,7 @@ internal static class Scenarios
             return 0;
         }
 
-        long timestamp = BinaryPrimitives.ReadInt64LittleEndian(delivery.Body.Span[8..16]);
+        var timestamp = BinaryPrimitives.ReadInt64LittleEndian(delivery.Body.Span[8..16]);
         return Stopwatch.GetElapsedTime(timestamp).TotalMilliseconds;
     }
 
@@ -705,7 +704,7 @@ internal static class Scenarios
 
         public async Task<bool> WaitForTotalAsync(long count, TimeSpan timeout, CancellationToken ct)
         {
-            DateTime deadline = DateTime.UtcNow + timeout;
+            var deadline = DateTime.UtcNow + timeout;
             while (DateTime.UtcNow < deadline)
             {
                 if (Interlocked.Read(ref _totalDelivered) >= count)

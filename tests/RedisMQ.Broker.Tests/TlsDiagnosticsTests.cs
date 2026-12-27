@@ -1,9 +1,7 @@
-using System;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
-using System.Threading.Tasks;
 using RedisMQ.Broker.Diagnostics;
 using RedisMQ.Broker.Server;
 using RedisMQ.Broker.Transport;
@@ -23,11 +21,11 @@ public sealed class TlsDiagnosticsTests
         using var meter = new MeterCollector();
         await using var listener = new TlsSocketListener(ServerOptions(certs), diag);
 
-        ValueTask<TransportSide?> accepted = listener.AcceptAsync(TestContext.Current.CancellationToken);
-        (TcpClient tcp, SslStream ssl) = await ConnectTlsAsync(
+        var accepted = listener.AcceptAsync(TestContext.Current.CancellationToken);
+        var (tcp, ssl) = await ConnectTlsAsync(
             listener.AnnouncedPort, cancellationToken: TestContext.Current.CancellationToken);
         using (tcp)
-        using (ssl)
+        await using (ssl)
         {
             _ = await accepted;
             Assert.Equal("success", Assert.Single(
@@ -78,7 +76,7 @@ public sealed class TlsDiagnosticsTests
         X509Certificate2? clientCertificate = null,
         CancellationToken cancellationToken = default)
     {
-        CancellationToken ct = cancellationToken == default
+        var ct = cancellationToken == CancellationToken.None
             ? TestContext.Current.CancellationToken
             : cancellationToken;
 
@@ -106,7 +104,7 @@ public sealed class TlsDiagnosticsTests
 
     private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
     {
-        DateTime deadline = DateTime.UtcNow + timeout;
+        var deadline = DateTime.UtcNow + timeout;
         while (DateTime.UtcNow < deadline)
         {
             if (condition())

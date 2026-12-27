@@ -1,8 +1,3 @@
-using System;
-using System.Collections.Generic;
-using System.Diagnostics;
-using System.Linq;
-using System.Threading.Tasks;
 using RedisMQ.Broker.Diagnostics;
 using Xunit;
 
@@ -23,12 +18,12 @@ public sealed class DeliveryDiagnosticsTests
         await harness.HandshakeAsync();
         await harness.OpenChannelAsync();
         await harness.DeclareQueueAsync(1, "q");
-        foreach (string body in new[] { "a", "b", "c", "d", "e" })
+        foreach (var body in new[] { "a", "b", "c", "d", "e" })
         {
             await harness.PublishAsync(1, "", "q", body: body);
         }
 
-        foreach (string unused in new[] { "a", "b", "c", "d", "e" })
+        foreach (var unused in new[] { "a", "b", "c", "d", "e" })
         {
             _ = await harness.BasicGetAsync(1, "q", noAck: false);
         }
@@ -70,7 +65,7 @@ public sealed class DeliveryDiagnosticsTests
                 && a.TagObjects.Any(t => t.Key == "broker.instance" && (string?)t.Value == "del2")) == 1,
             "the deliver span was not stopped");
 
-        MeasurementRecord delivery = Assert.Single(
+        var delivery = Assert.Single(
             meter.For("redismq.deliveries"),
             r => r.Tags["broker.instance"] is "del2");
         Assert.Equal("true", delivery.Tags["auto_ack"]);
@@ -142,7 +137,7 @@ public sealed class DeliveryDiagnosticsTests
         await WaitUntilAsync(
             () => meter.For("redismq.deliveries").Any(r => r.Tags["broker.instance"] is "del5"),
             "the auto-ack delivery was not counted");
-        MeasurementRecord delivery = Assert.Single(
+        var delivery = Assert.Single(
             meter.For("redismq.deliveries"),
             r => r.Tags["broker.instance"] is "del5");
         Assert.Equal("true", delivery.Tags["auto_ack"]);
@@ -195,7 +190,7 @@ public sealed class DeliveryDiagnosticsTests
 
     private static async Task WaitUntilAsync(Func<bool> condition, string message)
     {
-        DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+        var deadline = DateTime.UtcNow.AddSeconds(5);
         while (DateTime.UtcNow < deadline)
         {
             if (condition())

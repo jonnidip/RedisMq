@@ -25,23 +25,23 @@ public sealed class FlowTests
     [Fact]
     public async Task Connect_authenticates_and_opens_a_channel()
     {
-        await using TestBrokerHost host = TestBrokerHost.Start();
-        await using IConnection connection = await ConnectAsync(host);
+        await using var host = TestBrokerHost.Start();
+        await using var connection = await ConnectAsync(host);
         Assert.True(connection.IsOpen);
 
-        await using IChannel channel = await NewChannelAsync(connection);
+        await using var channel = await NewChannelAsync(connection);
         Assert.True(channel.IsOpen);
     }
 
     [Fact]
     public async Task Declare_bind_publish_consume_round_trips_content_and_properties()
     {
-        await using TestBrokerHost host = TestBrokerHost.Start();
-        await using IConnection connection = await ConnectAsync(host);
-        await using IChannel channel = await NewChannelAsync(connection);
+        await using var host = TestBrokerHost.Start();
+        await using var connection = await ConnectAsync(host);
+        await using var channel = await NewChannelAsync(connection);
 
         await channel.ExchangeDeclareAsync("fex", ExchangeType.Direct, durable: false, autoDelete: false, cancellationToken: TestContext.Current.CancellationToken);
-        QueueDeclareOk declared = await channel.QueueDeclareAsync("fq", durable: false, exclusive: false, autoDelete: false, cancellationToken: TestContext.Current.CancellationToken);
+        var declared = await channel.QueueDeclareAsync("fq", durable: false, exclusive: false, autoDelete: false, cancellationToken: TestContext.Current.CancellationToken);
         Assert.Equal("fq", declared.QueueName);
         await channel.QueueBindAsync("fq", "fex", "fk", cancellationToken: TestContext.Current.CancellationToken);
 
@@ -72,14 +72,14 @@ public sealed class FlowTests
         };
         await channel.BasicConsumeAsync("fq", true, "c-roundtrip", noLocal: false, exclusive: false, arguments: null, consumer, cancellationToken: TestContext.Current.CancellationToken);
 
-        (BasicDeliverEventArgs args, byte[] body) = await received.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        var (args, body) = await received.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         Assert.Equal(payload, body);
         Assert.Equal("fex", args.Exchange);
         Assert.Equal("fk", args.RoutingKey);
         Assert.Equal("application/json", args.BasicProperties.ContentType);
         Assert.Equal("corr-1", args.BasicProperties.CorrelationId);
         Assert.Equal("msg-1", args.BasicProperties.MessageId);
-        Assert.Equal((uint)1_742_000_000, args.BasicProperties.Timestamp.UnixTime);
+        Assert.Equal(1_742_000_000, args.BasicProperties.Timestamp.UnixTime);
         Assert.NotNull(args.BasicProperties.Headers);
         // RabbitMQ.Client 7.x decodes field-table longstr ('S') header values as byte[],
         // not string — a known client quirk. Round-trip the bytes back to a string.
@@ -91,12 +91,12 @@ public sealed class FlowTests
     [Fact]
     public async Task Publish_1000_and_consume_all_in_order_with_qos_10()
     {
-        await using TestBrokerHost host = TestBrokerHost.Start();
-        await using IConnection connection = await ConnectAsync(host);
-        await using IChannel channel = await NewChannelAsync(connection);
+        await using var host = TestBrokerHost.Start();
+        await using var connection = await ConnectAsync(host);
+        await using var channel = await NewChannelAsync(connection);
 
         await channel.QueueDeclareAsync("big-q", durable: false, exclusive: false, autoDelete: false, cancellationToken: TestContext.Current.CancellationToken);
-        for (int i = 0; i < 1000; i++)
+        for (var i = 0; i < 1000; i++)
         {
             await channel.BasicPublishAsync("", "big-q", mandatory: false, new BasicProperties(), BitConverter.GetBytes(i), cancellationToken: TestContext.Current.CancellationToken);
         }
@@ -132,12 +132,12 @@ public sealed class FlowTests
     [Fact]
     public async Task Qos_count_gate_admits_exactly_10_and_more_flow_after_acks()
     {
-        await using TestBrokerHost host = TestBrokerHost.Start();
-        await using IConnection connection = await ConnectAsync(host);
-        await using IChannel channel = await NewChannelAsync(connection);
+        await using var host = TestBrokerHost.Start();
+        await using var connection = await ConnectAsync(host);
+        await using var channel = await NewChannelAsync(connection);
 
         await channel.QueueDeclareAsync("gate-q", durable: false, exclusive: false, autoDelete: false, cancellationToken: TestContext.Current.CancellationToken);
-        for (int i = 0; i < 20; i++)
+        for (var i = 0; i < 20; i++)
         {
             await channel.BasicPublishAsync("", "gate-q", mandatory: false, new BasicProperties(), new byte[] { (byte)i, (byte)i }, cancellationToken: TestContext.Current.CancellationToken);
         }
@@ -176,7 +176,7 @@ public sealed class FlowTests
         Assert.Equal(10, seen.Count);
 
         // Ack exactly half the slots (5 of 10): exactly 5 more flow, total 15.
-        foreach (ulong tag in seen.Take(5).ToList())
+        foreach (var tag in seen.Take(5).ToList())
         {
             await channel.BasicAckAsync(tag, multiple: false, cancellationToken: TestContext.Current.CancellationToken);
         }
@@ -188,9 +188,9 @@ public sealed class FlowTests
     [Fact]
     public async Task Nack_requeue_redelivers_with_redelivered_flag()
     {
-        await using TestBrokerHost host = TestBrokerHost.Start();
-        await using IConnection connection = await ConnectAsync(host);
-        await using IChannel channel = await NewChannelAsync(connection);
+        await using var host = TestBrokerHost.Start();
+        await using var connection = await ConnectAsync(host);
+        await using var channel = await NewChannelAsync(connection);
 
         await channel.QueueDeclareAsync("nack-q", durable: false, exclusive: false, autoDelete: false, cancellationToken: TestContext.Current.CancellationToken);
         await channel.BasicPublishAsync("", "nack-q", mandatory: false, new BasicProperties(), "n1"u8.ToArray(), cancellationToken: TestContext.Current.CancellationToken);
@@ -200,7 +200,7 @@ public sealed class FlowTests
         var consumer = new AsyncEventingBasicConsumer(channel);
         var first = new TaskCompletionSource<BasicDeliverEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
         var second = new TaskCompletionSource<BasicDeliverEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
-        bool hadFirst = false;
+        var hadFirst = false;
         consumer.ReceivedAsync += async (_, ea) =>
         {
             if (!hadFirst)
@@ -216,31 +216,31 @@ public sealed class FlowTests
         };
         await channel.BasicConsumeAsync("nack-q", false, "c-nack", noLocal: false, exclusive: false, arguments: null, consumer, cancellationToken: TestContext.Current.CancellationToken);
 
-        BasicDeliverEventArgs firstArgs = await first.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        var firstArgs = await first.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         Assert.False(firstArgs.Redelivered);
-        BasicDeliverEventArgs secondArgs = await second.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        var secondArgs = await second.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         Assert.True(secondArgs.Redelivered);
-        Assert.Equal("n1", System.Text.Encoding.UTF8.GetString(secondArgs.Body.Span));
+        Assert.Equal("n1", Encoding.UTF8.GetString(secondArgs.Body.Span));
     }
 
     [Fact]
     public async Task BasicGet_returns_the_head_and_reports_empty_after()
     {
-        await using TestBrokerHost host = TestBrokerHost.Start();
-        await using IConnection connection = await ConnectAsync(host);
-        await using IChannel channel = await NewChannelAsync(connection);
+        await using var host = TestBrokerHost.Start();
+        await using var connection = await ConnectAsync(host);
+        await using var channel = await NewChannelAsync(connection);
 
         await channel.QueueDeclareAsync("get-q", durable: false, exclusive: false, autoDelete: false, cancellationToken: TestContext.Current.CancellationToken);
         _ = await channel.BasicGetAsync("get-q", autoAck: false, cancellationToken: TestContext.Current.CancellationToken);
         await channel.BasicPublishAsync("", "get-q", mandatory: false, new BasicProperties { ContentType = "text/plain" }, "g1"u8.ToArray(), cancellationToken: TestContext.Current.CancellationToken);
         _ = await channel.QueueDeclareAsync("get-q", durable: false, exclusive: false, autoDelete: false, arguments: null, passive: true, cancellationToken: TestContext.Current.CancellationToken);
 
-        BasicGetResult? result = await channel.BasicGetAsync("get-q", autoAck: false, cancellationToken: TestContext.Current.CancellationToken);
+        var result = await channel.BasicGetAsync("get-q", autoAck: false, cancellationToken: TestContext.Current.CancellationToken);
         Assert.NotNull(result);
-        Assert.True(result!.MessageCount >= 0); // message counts are advisory
+        Assert.True(result.MessageCount >= 0); // message counts are advisory
         Assert.Equal("", result.Exchange);
         Assert.Equal("get-q", result.RoutingKey);
-        Assert.Equal("g1", System.Text.Encoding.UTF8.GetString(result.Body.ToArray()));
+        Assert.Equal("g1", Encoding.UTF8.GetString(result.Body.ToArray()));
         Assert.False(result.Redelivered);
         await channel.BasicAckAsync(result.DeliveryTag, multiple: false, cancellationToken: TestContext.Current.CancellationToken);
 
@@ -250,9 +250,9 @@ public sealed class FlowTests
     [Fact]
     public async Task Two_consumers_share_the_queue_round_robin_with_no_message_delivered_twice()
     {
-        await using TestBrokerHost host = TestBrokerHost.Start();
-        await using IConnection connection = await ConnectAsync(host);
-        await using IChannel channel = await NewChannelAsync(connection);
+        await using var host = TestBrokerHost.Start();
+        await using var connection = await ConnectAsync(host);
+        await using var channel = await NewChannelAsync(connection);
 
         await channel.QueueDeclareAsync("rr-q", durable: false, exclusive: false, autoDelete: false, cancellationToken: TestContext.Current.CancellationToken);
         await channel.BasicQosAsync(0, 100, false, TestContext.Current.CancellationToken); // wide gate: both consumers eat in parallel
@@ -286,7 +286,7 @@ public sealed class FlowTests
         await channel.BasicConsumeAsync("rr-q", false, "c-rr-a", noLocal: false, exclusive: false, arguments: null, consumerA, cancellationToken: TestContext.Current.CancellationToken);
         await channel.BasicConsumeAsync("rr-q", false, "c-rr-b", noLocal: false, exclusive: false, arguments: null, consumerB, cancellationToken: TestContext.Current.CancellationToken);
 
-        for (int i = 0; i < 20; i++)
+        for (var i = 0; i < 20; i++)
         {
             await channel.BasicPublishAsync("", "rr-q", mandatory: false, new BasicProperties(), BitConverter.GetBytes(i), cancellationToken: TestContext.Current.CancellationToken);
         }
@@ -299,7 +299,7 @@ public sealed class FlowTests
             lock (fromB)
             {
                 Assert.Equal(20, fromA.Count + fromB.Count);
-                Assert.Equal(Enumerable.Range(0, 20).ToHashSet(), fromA.Concat(fromB).ToHashSet());
+                Assert.Equal([.. Enumerable.Range(0, 20)], fromA.Concat(fromB).ToHashSet());
                 Assert.True(fromA.Count > 0);
                 Assert.True(fromB.Count > 0); // the cycle must actually rotate
             }
@@ -310,7 +310,7 @@ public sealed class FlowTests
         await channel.BasicCancelAsync("c-rr-b", cancellationToken: TestContext.Current.CancellationToken);
         await channel.BasicPublishAsync("", "rr-q", mandatory: false, new BasicProperties(), BitConverter.GetBytes(999), cancellationToken: TestContext.Current.CancellationToken);
         _ = await channel.QueueDeclareAsync("rr-q", durable: false, exclusive: false, autoDelete: false, arguments: null, passive: true, cancellationToken: TestContext.Current.CancellationToken); // fence
-        int stuck = fromA.Count + fromB.Count;
+        var stuck = fromA.Count + fromB.Count;
         await Task.Delay(300, TestContext.Current.CancellationToken);
         Assert.Equal(stuck, fromA.Count + fromB.Count);
     }
@@ -318,12 +318,12 @@ public sealed class FlowTests
     [Fact]
     public async Task No_ack_consumer_receives_every_message_without_acking()
     {
-        await using TestBrokerHost host = TestBrokerHost.Start();
-        await using IConnection connection = await ConnectAsync(host);
-        await using IChannel channel = await NewChannelAsync(connection);
+        await using var host = TestBrokerHost.Start();
+        await using var connection = await ConnectAsync(host);
+        await using var channel = await NewChannelAsync(connection);
 
         await channel.QueueDeclareAsync("nackless-q", durable: false, exclusive: false, autoDelete: false, cancellationToken: TestContext.Current.CancellationToken);
-        for (int i = 0; i < 100; i++)
+        for (var i = 0; i < 100; i++)
         {
             await channel.BasicPublishAsync("", "nackless-q", mandatory: false, new BasicProperties(), new byte[] { (byte)i }, cancellationToken: TestContext.Current.CancellationToken);
         }
@@ -350,10 +350,10 @@ public sealed class FlowTests
     [Fact]
     public async Task Idle_queue_with_x_expires_is_deleted_by_the_reaper()
     {
-        await using TestBrokerHost host = TestBrokerHost.Start(
+        await using var host = TestBrokerHost.Start(
             options => options.ReaperInterval = TimeSpan.FromMilliseconds(50));
-        await using IConnection connection = await ConnectAsync(host);
-        await using IChannel channel = await NewChannelAsync(connection);
+        await using var connection = await ConnectAsync(host);
+        await using var channel = await NewChannelAsync(connection);
 
         await channel.QueueDeclareAsync(
             "expiring-q",
@@ -363,11 +363,11 @@ public sealed class FlowTests
             arguments: new Dictionary<string, object?> { ["x-expires"] = 100 },
             cancellationToken: TestContext.Current.CancellationToken);
 
-        bool expired = false;
-        for (int attempt = 0; attempt < 100 && !expired; attempt++)
+        var expired = false;
+        for (var attempt = 0; attempt < 100 && !expired; attempt++)
         {
             await Task.Delay(50, TestContext.Current.CancellationToken);
-            await using IChannel poll = await NewChannelAsync(connection);
+            await using var poll = await NewChannelAsync(connection);
             try
             {
                 _ = await poll.QueueDeclarePassiveAsync(

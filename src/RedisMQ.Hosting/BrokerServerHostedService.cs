@@ -58,15 +58,16 @@ public sealed class BrokerServerHostedService : IHostedService, IDisposable, IAs
         }
 
         await _server.StopAsync();
-        foreach (IListenerTransport listener in _listeners)
+        foreach (var listener in _listeners)
         {
-            if (listener is IAsyncDisposable asyncDisposable)
+            switch (listener)
             {
-                await asyncDisposable.DisposeAsync();
-            }
-            else if (listener is IDisposable disposable)
-            {
-                disposable.Dispose();
+                case IAsyncDisposable asyncDisposable:
+                    await asyncDisposable.DisposeAsync();
+                    break;
+                case IDisposable disposable:
+                    disposable.Dispose();
+                    break;
             }
         }
     }

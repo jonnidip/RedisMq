@@ -24,7 +24,7 @@ public sealed class ByteCodecTests
     private static bool TryDecode(byte[] bytes, out FieldTable table)
     {
         var reader = new ByteReader(bytes);
-        bool ok = reader.TryReadFieldTable(out table);
+        var ok = reader.TryReadFieldTable(out table);
         Assert.Equal(bytes.Length, reader.Offset); // a successful table read consumes the whole buffer
         return ok;
     }
@@ -36,14 +36,14 @@ public sealed class ByteCodecTests
 
         var writer = new ByteWriter();
         writer.WriteFieldTable(built);
-        byte[] original = writer.ToArray();
+        var original = writer.ToArray();
 
         Assert.True(TryDecode(original, out var decoded));
         Assert.True(decoded.ContainsKey(key));
 
         var rewriter = new ByteWriter();
         rewriter.WriteFieldTable(decoded);
-        byte[] reencoded = rewriter.ToArray();
+        var reencoded = rewriter.ToArray();
 
         // Byte-identical re-encode is the core field-table invariant.
         Assert.Equal(original, reencoded);
@@ -56,7 +56,7 @@ public sealed class ByteCodecTests
     private static byte[] NestedTableBytes(int depth)
     {
         byte[] payload = [0x00, 0x00, 0x00, 0x00]; // an empty table value: declared length 0
-        for (int i = 0; i < depth; i++)
+        for (var i = 0; i < depth; i++)
         {
             byte[] entry = [1, (byte)'k', (byte)'F', .. payload];
             payload = [.. UInt32Bytes((uint)entry.Length), .. entry];
@@ -75,9 +75,9 @@ public sealed class ByteCodecTests
     {
         var writer = new ByteWriter();
         writer.WriteFieldTable(new FieldTable([new KeyValuePair<string, FieldValue>("_", value)]));
-        byte[] wire = writer.ToArray();
+        var wire = writer.ToArray();
         // one-row table wire = [len(4)] [name "_": (1) + 0x5F] [value...]; the entry value bytes start at index 6
-        byte[] valueBytes = wire[6..];
+        var valueBytes = wire[6..];
 
         byte[] name =
         [
@@ -92,7 +92,7 @@ public sealed class ByteCodecTests
     [Fact]
     public void ReadOctet_round_trips_all_sentinels()
     {
-        byte[] wire = Encode(w =>
+        var wire = Encode(w =>
         {
             w.WriteOctet(0x00);
             w.WriteOctet(0xFF);
@@ -115,7 +115,7 @@ public sealed class ByteCodecTests
     [InlineData(0x1234)]
     public void ReadUShort_round_trips_sentinels_big_endian(ushort value)
     {
-        byte[] wire = Encode(w => w.WriteUShort(value));
+        var wire = Encode(w => w.WriteUShort(value));
         if (value == 0x1234)
         {
             Assert.Equal([0x12, 0x34], wire);
@@ -132,7 +132,7 @@ public sealed class ByteCodecTests
     [InlineData(32767)]
     public void ReadShort_round_trips_including_negatives_big_endian(short value)
     {
-        byte[] wire = Encode(w => w.WriteShort(value));
+        var wire = Encode(w => w.WriteShort(value));
         if (value == -1)
         {
             Assert.Equal([0xFF, 0xFF], wire);
@@ -150,7 +150,7 @@ public sealed class ByteCodecTests
     [InlineData(int.MaxValue)]
     public void ReadLong_round_trips_sentinels_big_endian(int value)
     {
-        byte[] wire = Encode(w => w.WriteLong(value));
+        var wire = Encode(w => w.WriteLong(value));
         if (value == 654321)
         {
             Assert.Equal([0x00, 0x09, 0xFB, 0xF1], wire); // 654321 = 0x0009FBF1
@@ -168,7 +168,7 @@ public sealed class ByteCodecTests
     [InlineData(long.MaxValue)]
     public void ReadLongLong_round_trips_sentinels_big_endian(long value)
     {
-        byte[] wire = Encode(w => w.WriteLongLong(value));
+        var wire = Encode(w => w.WriteLongLong(value));
         if (value == TwoPow62)
         {
             Assert.Equal([0x40, 0, 0, 0, 0, 0, 0, 0], wire);
@@ -183,7 +183,7 @@ public sealed class ByteCodecTests
     [Fact]
     public void ReadShortstr_round_trips_ascii_big_endian_length()
     {
-        byte[] wire = Encode(w => w.WriteShortstr("hello"));
+        var wire = Encode(w => w.WriteShortstr("hello"));
         Assert.Equal([0x05, (byte)'h', (byte)'e', (byte)'l', (byte)'l', (byte)'o'], wire);
 
         var reader = new ByteReader(wire);
@@ -194,8 +194,8 @@ public sealed class ByteCodecTests
     [Fact]
     public void ReadShortstr_round_trips_multi_byte_utf8()
     {
-        string value = "nœud € café"; // multi-byte UTF-8, well under the 255-byte cap
-        byte[] wire = Encode(w => w.WriteShortstr(value));
+        var value = "nœud € café"; // multi-byte UTF-8, well under the 255-byte cap
+        var wire = Encode(w => w.WriteShortstr(value));
         var reader = new ByteReader(wire);
         Assert.Equal(value, reader.ReadShortstr());
     }
@@ -203,7 +203,7 @@ public sealed class ByteCodecTests
     [Fact]
     public void ReadShortstr_round_trips_empty_string()
     {
-        byte[] wire = Encode(w => w.WriteShortstr(""));
+        var wire = Encode(w => w.WriteShortstr(""));
         Assert.Equal([0x00], wire);
 
         var reader = new ByteReader(wire);
@@ -213,8 +213,8 @@ public sealed class ByteCodecTests
     [Fact]
     public void ReadShortstr_accepts_exactly_255_bytes_but_writer_rejects_256()
     {
-        string max = new string('a', 255);
-        byte[] wire = Encode(w => w.WriteShortstr(max));
+        var max = new string('a', 255);
+        var wire = Encode(w => w.WriteShortstr(max));
         Assert.Equal(255, wire[0]);
         Assert.Equal(1 + 255, wire.Length);
 
@@ -236,7 +236,7 @@ public sealed class ByteCodecTests
     public void ReadLongstr_round_trips_with_big_endian_length_prefix()
     {
         byte[] blob = [0xDE, 0xAD, 0xBE, 0xEF];
-        byte[] wire = Encode(w =>
+        var wire = Encode(w =>
         {
             w.WriteLongstr(blob);
             w.WriteLongstr(ReadOnlySpan<byte>.Empty);
@@ -251,12 +251,12 @@ public sealed class ByteCodecTests
     [Fact]
     public void ReadLongstr_round_trips_large_blob()
     {
-        byte[] blob = new byte[131073];
-        for (int i = 0; i < blob.Length; i++)
+        var blob = new byte[131073];
+        for (var i = 0; i < blob.Length; i++)
         {
             blob[i] = (byte)(i % 251);
         }
-        byte[] wire = Encode(w => w.WriteLongstr(blob));
+        var wire = Encode(w => w.WriteLongstr(blob));
         var reader = new ByteReader(wire);
         Assert.Equal(blob, reader.ReadLongstr());
     }
@@ -273,17 +273,17 @@ public sealed class ByteCodecTests
     [Fact]
     public void WriteBits_packs_three_bits_into_one_octet_0x05()
     {
-        byte[] wire = Encode(w => w.WriteBits(true, false, true));
+        var wire = Encode(w => w.WriteBits(true, false, true));
         Assert.Equal([0x05], wire);
     }
 
     [Fact]
     public void WriteBits_packs_lsb_first_with_new_octet_after_eight_bits()
     {
-        byte[] eight = Encode(w => w.WriteBits(true, true, true, true, true, true, true, true));
+        var eight = Encode(w => w.WriteBits(true, true, true, true, true, true, true, true));
         Assert.Equal([0xFF], eight);
 
-        byte[] nine = Encode(w =>
+        var nine = Encode(w =>
             w.WriteBits(true, true, true, true, true, true, true, true, true));
         Assert.Equal([0xFF, 0x01], nine); // the 9th bit starts a fresh octet at the LSB
     }
@@ -302,7 +302,7 @@ public sealed class ByteCodecTests
     [Fact]
     public void ReadBit_resets_between_separated_bit_groups()
     {
-        byte[] wire = Encode(w =>
+        var wire = Encode(w =>
         {
             w.WriteBits(true, false, true); // group one -> 0x05
             w.WriteOctet(0xAA);             // a non-bit field in between
@@ -323,10 +323,10 @@ public sealed class ByteCodecTests
     public void Bits_nine_bits_across_a_group_boundary_round_trip()
     {
         bool[] bits = [true, false, true, true, false, false, true, false, true];
-        byte[] wire = Encode(w => w.WriteBits(bits));
+        var wire = Encode(w => w.WriteBits(bits));
 
         var reader = new ByteReader(wire);
-        foreach (bool expected in bits)
+        foreach (var expected in bits)
         {
             Assert.Equal(expected, reader.ReadBit());
         }
@@ -336,7 +336,7 @@ public sealed class ByteCodecTests
     [Fact]
     public void WriteBits_with_no_bits_writes_nothing()
     {
-        byte[] wire = Encode(w => w.WriteBits());
+        var wire = Encode(w => w.WriteBits());
         Assert.Equal(Array.Empty<byte>(), wire);
     }
 
@@ -346,7 +346,7 @@ public sealed class ByteCodecTests
     public void ReadTimestamp_round_trips_utc_seconds()
     {
         var instant = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero); // 946684800
-        byte[] wire = Encode(w => w.WriteTimestamp(instant));
+        var wire = Encode(w => w.WriteTimestamp(instant));
         Assert.Equal([0, 0, 0, 0, 0x38, 0x6D, 0x43, 0x80], wire); // 946684800, big-endian
 
         var reader = new ByteReader(wire);
@@ -357,9 +357,9 @@ public sealed class ByteCodecTests
     public void ReadTimestamp_normalizes_offsets_to_utc()
     {
         var withOffset = new DateTimeOffset(2026, 1, 2, 12, 0, 0, TimeSpan.FromHours(2));
-        byte[] wire = Encode(w => w.WriteTimestamp(withOffset));
+        var wire = Encode(w => w.WriteTimestamp(withOffset));
 
-        DateTimeOffset decoded = new ByteReader(wire).ReadTimestamp();
+        var decoded = new ByteReader(wire).ReadTimestamp();
         Assert.Equal(TimeSpan.Zero, decoded.Offset);
         Assert.Equal(withOffset.UtcDateTime, decoded.UtcDateTime);
     }
@@ -368,18 +368,18 @@ public sealed class ByteCodecTests
     public void ReadTimestamp_round_trips_pre_epoch_value()
     {
         var beforeEpoch = new DateTimeOffset(1969, 7, 20, 20, 17, 40, TimeSpan.Zero);
-        byte[] wire = Encode(w => w.WriteTimestamp(beforeEpoch));
-        long seconds = BitConverter.ToInt64(wire);
+        var wire = Encode(w => w.WriteTimestamp(beforeEpoch));
+        var seconds = BitConverter.ToInt64(wire);
         Assert.True(seconds < 0);
 
-        DateTimeOffset decoded = new ByteReader(wire).ReadTimestamp();
+        var decoded = new ByteReader(wire).ReadTimestamp();
         Assert.Equal(beforeEpoch, decoded);
     }
 
     [Fact]
     public void ReadTimestamp_epoch_is_all_zero()
     {
-        byte[] wire = Encode(w => w.WriteTimestamp(DateTimeOffset.UnixEpoch));
+        var wire = Encode(w => w.WriteTimestamp(DateTimeOffset.UnixEpoch));
         Assert.Equal(new byte[8], wire);
         Assert.Equal(DateTimeOffset.UnixEpoch, new ByteReader(wire).ReadTimestamp());
     }
@@ -428,10 +428,10 @@ public sealed class ByteCodecTests
     [InlineData(PrimKind.Timestamp)]
     public void Truncation_mid_stream_throws_amqp_decode_exception(PrimKind kind)
     {
-        byte[] wire = RepresentativeWire(kind);
+        var wire = RepresentativeWire(kind);
         Assert.Equal(wire.Length, new ByteReader(wire).Remaining); // representative is the full stream
 
-        byte[] truncated = wire[..^1]; // drop exactly one final byte
+        var truncated = wire[..^1]; // drop exactly one final byte
         Assert.Throws<AmqpDecodeException>(() => ReadRepresentative(kind, new ByteReader(truncated)));
     }
 
@@ -475,7 +475,7 @@ public sealed class ByteCodecTests
     [Fact]
     public void FieldValue_bool_uses_letter_t()
     {
-        (byte[] wire, FieldValue field) = RoundTripValue(FieldValue.From(true));
+        var (wire, field) = RoundTripValue(FieldValue.From(true));
         Assert.Equal([0x00, 0x00, 0x00, 0x04, 0x01, (byte)'k', (byte)'t', 0x01], wire);
         Assert.Equal('t', field.TypeLetter);
         Assert.True((bool)field.Raw!);
@@ -484,7 +484,7 @@ public sealed class ByteCodecTests
     [Fact]
     public void FieldValue_sbyte_uses_letter_b_and_round_trips()
     {
-        (_, FieldValue field) = RoundTripValue(FieldValue.From((sbyte)-5));
+        var (_, field) = RoundTripValue(FieldValue.From((sbyte)-5));
         Assert.Equal('b', field.TypeLetter);
         Assert.Equal((sbyte)-5, field.Raw);
     }
@@ -492,7 +492,7 @@ public sealed class ByteCodecTests
     [Fact]
     public void FieldValue_byte_uses_letter_B_and_round_trips()
     {
-        (_, FieldValue field) = RoundTripValue(FieldValue.From((byte)0xB7));
+        var (_, field) = RoundTripValue(FieldValue.From((byte)0xB7));
         Assert.Equal('B', field.TypeLetter);
         Assert.Equal((byte)0xB7, field.Raw);
     }
@@ -500,7 +500,7 @@ public sealed class ByteCodecTests
     [Fact]
     public void FieldValue_short_uses_letter_s_and_round_trips()
     {
-        (_, FieldValue field) = RoundTripValue(FieldValue.From((short)-1024));
+        var (_, field) = RoundTripValue(FieldValue.From((short)-1024));
         Assert.Equal('s', field.TypeLetter);
         Assert.Equal((short)-1024, field.Raw);
     }
@@ -508,7 +508,7 @@ public sealed class ByteCodecTests
     [Fact]
     public void FieldValue_ushort_uses_letter_u_and_round_trips()
     {
-        (_, FieldValue field) = RoundTripValue(FieldValue.From((ushort)1024));
+        var (_, field) = RoundTripValue(FieldValue.From((ushort)1024));
         Assert.Equal('u', field.TypeLetter);
         Assert.Equal((ushort)1024, field.Raw);
     }
@@ -516,7 +516,7 @@ public sealed class ByteCodecTests
     [Fact]
     public void FieldValue_int_uses_letter_I_and_round_trips()
     {
-        (_, FieldValue field) = RoundTripValue(FieldValue.From(70000));
+        var (_, field) = RoundTripValue(FieldValue.From(70000));
         Assert.Equal('I', field.TypeLetter);
         Assert.Equal(70000, field.Raw);
     }
@@ -524,7 +524,7 @@ public sealed class ByteCodecTests
     [Fact]
     public void FieldValue_long_uses_letter_l_and_round_trips()
     {
-        (_, FieldValue field) = RoundTripValue(FieldValue.From(5_000_000_000L));
+        var (_, field) = RoundTripValue(FieldValue.From(5_000_000_000L));
         Assert.Equal('l', field.TypeLetter);
         Assert.Equal(5_000_000_000L, field.Raw);
     }
@@ -533,7 +533,7 @@ public sealed class ByteCodecTests
     public void FieldValue_unsigned_long_letter_L_round_trips()
     {
         // 'L' has no CLR producer factory in From(); drive it from raw wire bytes.
-        byte[] wire = Encode(w =>
+        var wire = Encode(w =>
         {
             w.WriteLong(2 + 1 + 8); // name + letter + 8-byte value
             w.WriteShortstr("k");
@@ -542,7 +542,7 @@ public sealed class ByteCodecTests
         });
         Assert.True(TryDecode(wire, out var table));
 
-        FieldValue field = table["k"];
+        var field = table["k"];
         Assert.Equal('L', field.TypeLetter);
         Assert.Equal((ulong)TwoPow62, Assert.IsType<ulong>(field.Raw));
 
@@ -554,7 +554,7 @@ public sealed class ByteCodecTests
     [Fact]
     public void FieldValue_float_round_trips()
     {
-        (_, FieldValue field) = RoundTripValue(FieldValue.From(1.5f));
+        var (_, field) = RoundTripValue(FieldValue.From(1.5f));
         Assert.Equal('f', field.TypeLetter);
         Assert.Equal(1.5f, field.Raw);
     }
@@ -562,7 +562,7 @@ public sealed class ByteCodecTests
     [Fact]
     public void FieldValue_double_round_trips()
     {
-        (_, FieldValue field) = RoundTripValue(FieldValue.From(3.14d));
+        var (_, field) = RoundTripValue(FieldValue.From(3.14d));
         Assert.Equal('d', field.TypeLetter);
         Assert.Equal(3.14d, field.Raw);
     }
@@ -570,19 +570,19 @@ public sealed class ByteCodecTests
     [Fact]
     public void FieldValue_decimal_uses_letter_D_with_scale_then_signed_mantissa()
     {
-        (byte[] wire, FieldValue field) = RoundTripValue(FieldValue.From(123.45m));
+        var (wire, field) = RoundTripValue(FieldValue.From(123.45m));
         Assert.Equal([0x00, 0x00, 0x00, 0x08, 0x01, (byte)'k', (byte)'D', 0x02, 0x00, 0x00, 0x30, 0x39], wire);
         Assert.Equal('D', field.TypeLetter);
         Assert.Equal(123.45m, field.Raw);
 
-        (_, FieldValue negative) = RoundTripValue(FieldValue.From(-123.45m));
+        var (_, negative) = RoundTripValue(FieldValue.From(-123.45m));
         Assert.Equal(-123.45m, negative.Raw);
     }
 
     [Fact]
     public void Decimal_wire_keeps_sign_in_the_high_bit_of_the_mantissa()
     {
-        byte[] wire = Encode(w => w.WriteFieldTable(
+        var wire = Encode(w => w.WriteFieldTable(
             new FieldTable([new KeyValuePair<string, FieldValue>("k", FieldValue.From(-123.45m))])));
         // scale octet 0x02, then mantissa: sign bit (0x80) | low 31 bits of magnitude (0x0000_3039)
         Assert.Equal([0x02, 0x80, 0x00, 0x30, 0x39], wire[7..]);
@@ -598,8 +598,8 @@ public sealed class ByteCodecTests
     [InlineData("-0.5")]
     public void Decimal_round_trips_exactly(string decimalText)
     {
-        decimal value = ParseDecimal(decimalText);
-        (_, FieldValue field) = RoundTripValue(FieldValue.From(value));
+        var value = ParseDecimal(decimalText);
+        var (_, field) = RoundTripValue(FieldValue.From(value));
         Assert.Equal('D', field.TypeLetter);
         Assert.Equal(value, field.Raw);
     }
@@ -621,7 +621,7 @@ public sealed class ByteCodecTests
     [Fact]
     public void Decimal_read_rejects_scale_over_28()
     {
-        byte[] wire = Encode(w =>
+        var wire = Encode(w =>
         {
             w.WriteLong(2 + 1 + 1 + 4); // name + letter + scale + mantissa
             w.WriteShortstr("k");
@@ -635,7 +635,7 @@ public sealed class ByteCodecTests
     [Fact]
     public void FieldValue_string_uses_letter_S_and_round_trips()
     {
-        (_, FieldValue field) = RoundTripValue(FieldValue.From("hëllo €"));
+        var (_, field) = RoundTripValue(FieldValue.From("hëllo €"));
         Assert.Equal('S', field.TypeLetter);
         Assert.Equal("hëllo €", field.Raw);
     }
@@ -644,7 +644,7 @@ public sealed class ByteCodecTests
     public void FieldValue_byte_array_uses_letter_x_and_round_trips()
     {
         byte[] bytes = [0x00, 0x01, 0x02, 0xFF];
-        (_, FieldValue field) = RoundTripValue(FieldValue.From(bytes));
+        var (_, field) = RoundTripValue(FieldValue.From(bytes));
         Assert.Equal('x', field.TypeLetter);
         Assert.Equal(bytes, Assert.IsType<byte[]>(field.Raw));
     }
@@ -653,9 +653,9 @@ public sealed class ByteCodecTests
     public void FieldValue_timestamp_uses_letter_T_and_round_trips()
     {
         var instant = new DateTimeOffset(2024, 5, 1, 10, 30, 0, TimeSpan.Zero);
-        (_, FieldValue field) = RoundTripValue(FieldValue.From(instant));
+        var (_, field) = RoundTripValue(FieldValue.From(instant));
         Assert.Equal('T', field.TypeLetter);
-        DateTimeOffset decoded = Assert.IsType<DateTimeOffset>(field.Raw);
+        var decoded = Assert.IsType<DateTimeOffset>(field.Raw);
         Assert.Equal(instant.UtcDateTime, decoded.UtcDateTime);
     }
 
@@ -666,9 +666,9 @@ public sealed class ByteCodecTests
         nested.Add("n", FieldValue.From(true));
         nested.Add("s", FieldValue.From("v"));
 
-        (_, FieldValue field) = RoundTripValue(FieldValue.From(nested));
+        var (_, field) = RoundTripValue(FieldValue.From(nested));
         Assert.Equal('F', field.TypeLetter);
-        FieldTable decoded = Assert.IsType<FieldTable>(field.Raw);
+        var decoded = Assert.IsType<FieldTable>(field.Raw);
         Assert.True((bool)decoded["n"].Raw!);
         Assert.Equal("v", (string)decoded["s"].Raw!);
     }
@@ -676,11 +676,11 @@ public sealed class ByteCodecTests
     [Fact]
     public void FieldValue_list_uses_letter_A_and_round_trips()
     {
-        (_, FieldValue field) = RoundTripValue(
+        var (_, field) = RoundTripValue(
             FieldValue.List(FieldValue.From(1), FieldValue.From("two"), FieldValue.Null));
         Assert.Equal('A', field.TypeLetter);
 
-        FieldValue[] items = Assert.IsType<FieldValue[]>(field.Raw);
+        var items = Assert.IsType<FieldValue[]>(field.Raw);
         Assert.Equal(3, items.Length);
         Assert.Equal(1, (int)items[0].Raw!);
         Assert.Equal("two", (string)items[1].Raw!);
@@ -691,7 +691,7 @@ public sealed class ByteCodecTests
     [Fact]
     public void FieldValue_null_uses_letter_V()
     {
-        (byte[] wire, FieldValue field) = RoundTripValue(FieldValue.Null);
+        var (wire, field) = RoundTripValue(FieldValue.Null);
         Assert.Equal([0x00, 0x00, 0x00, 0x03, 0x01, (byte)'k', (byte)'V'], wire);
         Assert.Equal('V', field.TypeLetter);
         Assert.Null(field.Raw);
@@ -712,7 +712,7 @@ public sealed class ByteCodecTests
         Assert.Equal([FieldValue.From(1), FieldValue.From("str"), FieldValue.Null], table.Values);
         Assert.True(table.ContainsKey("a"));
         Assert.False(table.ContainsKey("nope"));
-        Assert.True(table.TryGetValue("z", out FieldValue z));
+        Assert.True(table.TryGetValue("z", out var z));
         Assert.Equal(FieldValue.From(1), z);
         Assert.Equal(FieldValue.From(1), table["z"]);
         Assert.Throws<KeyNotFoundException>(() => table["nope"]);
@@ -743,7 +743,7 @@ public sealed class ByteCodecTests
         table.Add("tDouble", FieldValue.From(0.25d));
         table.Add("tDecimal", FieldValue.From(-123.45m));
         table.Add("tStr", FieldValue.From("grüß"));
-        table.Add("tBin", FieldValue.From(new byte[] { 0x01, 0xFF }));
+        table.Add("tBin", FieldValue.From([0x01, 0xFF]));
         table.Add("tStamp", FieldValue.From(new DateTimeOffset(2025, 12, 31, 23, 59, 59, TimeSpan.Zero)));
         table.Add("tNested", FieldValue.From(nested));
         table.Add("tList", FieldValue.List(FieldValue.From((byte)1), FieldValue.From("s"), FieldValue.From(0)));
@@ -751,7 +751,7 @@ public sealed class ByteCodecTests
 
         var writer = new ByteWriter();
         writer.WriteFieldTable(table);
-        byte[] original = writer.ToArray();
+        var original = writer.ToArray();
         Assert.Equal(original.Length, writer.Length);
 
         var reader = new ByteReader(original);
@@ -770,7 +770,7 @@ public sealed class ByteCodecTests
         Assert.Equal(FieldValue.From(0.25d), decoded["tDouble"]);
         Assert.Equal(FieldValue.From(-123.45m), decoded["tDecimal"]);
         Assert.Equal(FieldValue.From("grüß"), decoded["tStr"]);
-        Assert.Equal(FieldValue.From(new byte[] { 0x01, 0xFF }), decoded["tBin"]);
+        Assert.Equal(FieldValue.From([0x01, 0xFF]), decoded["tBin"]);
         Assert.Equal(FieldValue.From(new DateTimeOffset(2025, 12, 31, 23, 59, 59, TimeSpan.Zero)),
             decoded["tStamp"]);
         Assert.Equal(FieldValue.From(true), ((FieldTable)decoded["tNested"].Raw!)["flag"]);
@@ -786,7 +786,7 @@ public sealed class ByteCodecTests
     public void FieldValue_equality_is_letter_aware()
     {
         Assert.NotEqual(FieldValue.From(true), FieldValue.Null);
-        Assert.NotEqual(FieldValue.From("x"), FieldValue.From(new byte[] { 0x78 }));
+        Assert.NotEqual(FieldValue.From("x"), FieldValue.From([0x78]));
         Assert.NotEqual(FieldValue.From((byte)2), FieldValue.From((sbyte)2)); // 'B' vs 'b'
         Assert.NotEqual(FieldValue.From(7), FieldValue.From((long)7));        // 'I' vs 'l'
         Assert.Equal(FieldValue.From((long)7), FieldValue.From((long)7));
@@ -805,7 +805,7 @@ public sealed class ByteCodecTests
     [Fact]
     public void Field_table_key_over_255_utf8_bytes_rejected_on_write()
     {
-        string longKey = new string('k', 256);
+        var longKey = new string('k', 256);
         var table = new FieldTable([new KeyValuePair<string, FieldValue>(longKey, FieldValue.Null)]);
 
         Assert.Throws<AmqpEncodeException>(() => Encode(w => w.WriteFieldTable(table)));
@@ -816,7 +816,7 @@ public sealed class ByteCodecTests
     [Fact]
     public void Unknown_type_letter_in_table_throws_amqp_decode_exception()
     {
-        byte[] wire = Encode(w =>
+        var wire = Encode(w =>
         {
             w.WriteLong(1 + 1 + 1); // name "k"(2 bytes) + letter + one payload byte
             w.WriteShortstr("k");
@@ -829,7 +829,7 @@ public sealed class ByteCodecTests
     [Fact]
     public void Entry_value_crossing_declared_table_length_throws()
     {
-        byte[] wire = Encode(w =>
+        var wire = Encode(w =>
         {
             // name(2) + 'x'(1) + longstr length word(4) = the declared 7 content bytes,
             // but the longstr claims 10 more bytes that are not inside the table.
@@ -844,7 +844,7 @@ public sealed class ByteCodecTests
     [Fact]
     public void Decimal_value_crossing_declared_table_length_throws()
     {
-        byte[] wire = Encode(w =>
+        var wire = Encode(w =>
         {
             // name(2) + 'D'(1) = 3 real bytes inside the declared 4 content bytes,
             // but a decimal value needs a scale octet plus a 4-byte mantissa.
@@ -859,7 +859,7 @@ public sealed class ByteCodecTests
     [Fact]
     public void Nested_array_declared_length_shorter_than_its_items_throws()
     {
-        byte[] wire = Encode(w =>
+        var wire = Encode(w =>
         {
             // name(2) + 'A'(1) + array length word(4) = 7 real bytes declared,
             // but the array content declares 16 bytes of items it does not contain.
@@ -874,7 +874,7 @@ public sealed class ByteCodecTests
     [Fact]
     public void Trailing_bytes_beyond_declared_table_length_throw()
     {
-        byte[] wire = Encode(w =>
+        var wire = Encode(w =>
         {
             // name(2) + 't'(1) + bool(1) = 4 real bytes, but declare 6 and pad with 2 junk bytes
             w.WriteLong(6);
@@ -889,8 +889,8 @@ public sealed class ByteCodecTests
     [Fact]
     public void Duplicate_keys_decode_last_value_wins()
     {
-        byte[] first = EntryWire("a", FieldValue.From(1));
-        byte[] second = EntryWire("a", FieldValue.From(2));
+        var first = EntryWire("a", FieldValue.From(1));
+        var second = EntryWire("a", FieldValue.From(2));
         byte[] content = [.. first, .. second];
 
         byte[] wire = [.. UInt32Bytes((uint)content.Length), .. content];

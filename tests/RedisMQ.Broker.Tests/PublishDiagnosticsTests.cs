@@ -1,10 +1,6 @@
-using System;
 using System.Diagnostics;
-using System.Linq;
-using System.Threading.Tasks;
 using RedisMQ.Broker.Diagnostics;
 using RedisMQ.Broker.Memory;
-using RedisMQ.Broker.Server;
 using Xunit;
 
 namespace RedisMQ.Broker.Tests;
@@ -68,14 +64,14 @@ public sealed class PublishDiagnosticsTests
                 && a.TagObjects.Any(t => t.Key == "broker.instance" && (string?)t.Value == "pub2")) == 1,
             "the confirm span was not stopped");
 
-        MeasurementRecord confirm = Assert.Single(
+        var confirm = Assert.Single(
             meter.For("redismq.confirms"),
             r => r.Tags["broker.instance"] is "pub2");
         Assert.Equal("ack", confirm.Tags["outcome"]);
         Assert.Single(
             meter.For("redismq.confirm.duration"),
             r => r.Tags["broker.instance"] is "pub2");
-        Activity span = Assert.Single(
+        var span = Assert.Single(
             activities.Stopped,
             a => a.OperationName == "amqp.publish"
                 && a.TagObjects.Any(t => t.Key == "broker.instance" && (string?)t.Value == "pub2"));
@@ -117,7 +113,7 @@ public sealed class PublishDiagnosticsTests
         var never = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         engine.EnqueueOverride = (_, _, _, _, _, _) =>
             new EnqueueReceipt(1, new ValueTask<bool>(never.Task), []);
-        BrokerServerOptions options = DiagnosticsWireHarness.NewOptions();
+        var options = DiagnosticsWireHarness.NewOptions();
         options.ConfirmTimeout = TimeSpan.FromMilliseconds(50);
         await using var harness = DiagnosticsWireHarness.Start(
             options: options, engine: engine, diagnostics: diag);
@@ -136,7 +132,7 @@ public sealed class PublishDiagnosticsTests
         Assert.Equal("timeout", Assert.Single(
             meter.For("redismq.confirms"),
             r => r.Tags["broker.instance"] is "pub4").Tags["outcome"]);
-        Activity span = Assert.Single(
+        var span = Assert.Single(
             activities.Stopped,
             a => a.OperationName == "amqp.publish"
                 && a.TagObjects.Any(t => t.Key == "broker.instance" && (string?)t.Value == "pub4"));
@@ -159,7 +155,7 @@ public sealed class PublishDiagnosticsTests
         await harness.PublishAsync(1, "", "q");
         _ = await harness.ReadMethodOnChannelAsync(1, 60, 120); // basic.nack (publisher confirm)
 
-        BrokerLogEntry entry = Assert.Single(
+        var entry = Assert.Single(
             sink.Entries, e => e.Event == BrokerLogEvent.ConfirmNack);
         Assert.Equal(BrokerLogLevel.Warning, entry.Level);
         Assert.Equal("publish confirm refused", entry.Message);
@@ -178,7 +174,7 @@ public sealed class PublishDiagnosticsTests
         var never = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         engine.EnqueueOverride = (_, _, _, _, _, _) =>
             new EnqueueReceipt(1, new ValueTask<bool>(never.Task), []);
-        BrokerServerOptions options = DiagnosticsWireHarness.NewOptions();
+        var options = DiagnosticsWireHarness.NewOptions();
         options.ConfirmTimeout = TimeSpan.FromMilliseconds(50);
         await using var harness = DiagnosticsWireHarness.Start(
             options: options, engine: engine, diagnostics: diag);
@@ -189,7 +185,7 @@ public sealed class PublishDiagnosticsTests
         await harness.PublishAsync(1, "", "q");
         _ = await harness.ReadMethodOnChannelAsync(1, 60, 120); // basic.nack (publisher confirm) (timeout)
 
-        BrokerLogEntry entry = Assert.Single(
+        var entry = Assert.Single(
             sink.Entries, e => e.Event == BrokerLogEvent.ConfirmTimeout);
         Assert.Equal(BrokerLogLevel.Warning, entry.Level);
         Assert.Equal("publish confirm timed out", entry.Message);
@@ -225,7 +221,7 @@ public sealed class PublishDiagnosticsTests
                 && a.TagObjects.Any(t => t.Key == "broker.instance" && (string?)t.Value == "pub5")) == 1,
             "the dropped publish span was not stopped");
 
-        Activity span = Assert.Single(
+        var span = Assert.Single(
             activities.Stopped,
             a => a.OperationName == "amqp.publish"
                 && a.TagObjects.Any(t => t.Key == "broker.instance" && (string?)t.Value == "pub5"));
@@ -249,7 +245,7 @@ public sealed class PublishDiagnosticsTests
                 && a.TagObjects.Any(t => t.Key == "broker.instance" && (string?)t.Value == "pub6")) == 1,
             "the inline publish span was not stopped");
 
-        Activity span = Assert.Single(
+        var span = Assert.Single(
             activities.Stopped,
             a => a.OperationName == "amqp.publish"
                 && a.TagObjects.Any(t => t.Key == "broker.instance" && (string?)t.Value == "pub6"));
@@ -258,7 +254,7 @@ public sealed class PublishDiagnosticsTests
 
     private static async Task WaitUntilAsync(Func<bool> condition, string message)
     {
-        DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+        var deadline = DateTime.UtcNow.AddSeconds(5);
         while (DateTime.UtcNow < deadline)
         {
             if (condition())

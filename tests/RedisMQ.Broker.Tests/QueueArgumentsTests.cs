@@ -1,6 +1,4 @@
-using System;
 using System.Buffers;
-using System.Collections.Generic;
 using System.IO.Pipelines;
 using System.Text;
 using RedisMQ.Broker.Codec;
@@ -20,7 +18,7 @@ public sealed class QueueArgumentsTests
     [Fact]
     public async Task Declare_accepts_all_v1_queue_arguments()
     {
-        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer();
+        var (server, client, engine) = SpawnServer();
         try
         {
             await OpenChannelAsync(client);
@@ -35,7 +33,7 @@ public sealed class QueueArgumentsTests
             await client.SendAsync(MethodFrameOn(1, QueueDeclareFrame(1, "q", arguments)));
             _ = await client.ReadMethodOnChannelAsync(1, 50, 11);
 
-            QueueInfo stored = engine.GetQueue("/", "q")!;
+            var stored = engine.GetQueue("/", "q")!;
             Assert.Equal(10, stored.MaxLength);
             Assert.Equal(TimeSpan.FromSeconds(30), stored.Expiration);
             Assert.Equal("dlx", stored.DeadLetterExchange);
@@ -51,7 +49,7 @@ public sealed class QueueArgumentsTests
     [Fact]
     public async Task Unknown_queue_argument_still_returns_not_implemented()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await OpenChannelAsync(client);
@@ -59,7 +57,7 @@ public sealed class QueueArgumentsTests
             var arguments = new FieldTable([new("x-message-ttl", FieldValue.From(1_000L))]);
             await client.SendAsync(MethodFrameOn(1, QueueDeclareFrame(1, "q", arguments)));
 
-            (ushort code, string text, ushort classId, ushort methodId) = await ReadConnectionCloseAsync(client);
+            var (code, text, classId, methodId) = await ReadConnectionCloseAsync(client);
             Assert.Equal(AmqpConstants.NotImplemented, code);
             Assert.Contains("arguments are not supported", text);
             Assert.Equal((ushort)50, classId);
@@ -74,7 +72,7 @@ public sealed class QueueArgumentsTests
     [Fact]
     public async Task Negative_or_non_integral_argument_returns_precondition_failed()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await OpenChannelAsync(client);
@@ -87,12 +85,12 @@ public sealed class QueueArgumentsTests
                 ("x-max-length", FieldValue.From("many")),
             ];
 
-            foreach ((string arg, FieldValue value) in cases)
+            foreach (var (arg, value) in cases)
             {
                 var arguments = new FieldTable([new(arg, value)]);
                 await client.SendAsync(MethodFrameOn(1, QueueDeclareFrame(1, "q", arguments)));
 
-                (ushort code, string text) = await ReadChannelCloseAsync(client, 1);
+                var (code, text) = await ReadChannelCloseAsync(client, 1);
                 Assert.Equal(AmqpConstants.PreconditionFailed, code);
                 Assert.Contains($"invalid arg '{arg}'", text);
 
@@ -113,7 +111,7 @@ public sealed class QueueArgumentsTests
     [InlineData("x-dead-letter-routing-key")]
     public async Task Non_string_dead_letter_argument_returns_precondition_failed(string arg)
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await OpenChannelAsync(client);
@@ -121,7 +119,7 @@ public sealed class QueueArgumentsTests
             var arguments = new FieldTable([new(arg, FieldValue.From(5L))]);
             await client.SendAsync(MethodFrameOn(1, QueueDeclareFrame(1, "q", arguments)));
 
-            (ushort code, string text) = await ReadChannelCloseAsync(client, 1);
+            var (code, text) = await ReadChannelCloseAsync(client, 1);
             Assert.Equal(AmqpConstants.PreconditionFailed, code);
             Assert.Contains($"invalid arg '{arg}'", text);
         }
@@ -134,7 +132,7 @@ public sealed class QueueArgumentsTests
     [Fact]
     public async Task Redeclare_with_a_different_dlx_arg_is_inequivalent()
     {
-        (AmqpBrokerServer server, WireClient client, _) = SpawnServer();
+        var (server, client, _) = SpawnServer();
         try
         {
             await OpenChannelAsync(client);
@@ -146,7 +144,7 @@ public sealed class QueueArgumentsTests
             await client.SendAsync(MethodFrameOn(1, QueueDeclareFrame(
                 1, "q", new FieldTable([new("x-dead-letter-exchange", FieldValue.From("dlx-b"))]))));
 
-            (ushort code, string text) = await ReadChannelCloseAsync(client, 1);
+            var (code, text) = await ReadChannelCloseAsync(client, 1);
             Assert.Equal(AmqpConstants.PreconditionFailed, code);
             Assert.Contains("inequivalent arg 'x-dead-letter-exchange'", text);
         }
@@ -159,7 +157,7 @@ public sealed class QueueArgumentsTests
     [Fact]
     public async Task Empty_dlx_name_is_the_default_exchange_not_no_dlx()
     {
-        (AmqpBrokerServer server, WireClient client, InMemoryEngine engine) = SpawnServer();
+        var (server, client, engine) = SpawnServer();
         try
         {
             await OpenChannelAsync(client);
@@ -185,9 +183,9 @@ public sealed class QueueArgumentsTests
 
         engine.Enqueue("/", "q", new ContentProperties { Expiration = "1000" }, [1], "", "q");
 
-        InMemoryMessage message = Assert.Single(engine.PeekQueue("q"));
+        var message = Assert.Single(engine.PeekQueue("q"));
         Assert.NotNull(message.Expiration);
-        double delta = (message.Expiration!.Value - DateTimeOffset.UtcNow.AddMilliseconds(1000)).TotalMilliseconds;
+        var delta = (message.Expiration!.Value - DateTimeOffset.UtcNow.AddMilliseconds(1000)).TotalMilliseconds;
         Assert.InRange(delta, -100, 100);
     }
 
@@ -212,7 +210,7 @@ public sealed class QueueArgumentsTests
         engine.Enqueue("/", "q", new ContentProperties { Expiration = "-5" }, [1], "", "q");
         engine.Enqueue("/", "q", new ContentProperties { Expiration = "soon" }, [2], "", "q");
 
-        IReadOnlyList<InMemoryMessage> messages = engine.PeekQueue("q");
+        var messages = engine.PeekQueue("q");
         Assert.Equal(2, messages.Count);
         Assert.All(messages, message => Assert.Null(message.Expiration));
     }
@@ -224,12 +222,12 @@ public sealed class QueueArgumentsTests
         engine.DeclareQueue(new QueueInfo("/", "q"));
         engine.Enqueue("/", "q", new ContentProperties { Expiration = "60000" }, [1], "", "q");
 
-        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "q", out InMemoryMessage? claimed, out _));
-        DateTimeOffset deadline = claimed!.Expiration!.Value;
+        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "q", out var claimed, out _));
+        var deadline = claimed!.Expiration!.Value;
 
         engine.Requeue("/", "q", claimed);
 
-        InMemoryMessage requeued = Assert.Single(engine.PeekQueue("q"));
+        var requeued = Assert.Single(engine.PeekQueue("q"));
         Assert.Equal(deadline, requeued.Expiration);
         Assert.True(requeued.Redelivered);
     }
@@ -241,14 +239,14 @@ public sealed class QueueArgumentsTests
         engine.DeclareQueue(new QueueInfo("/", "q"));
         engine.Enqueue("/", "q", new ContentProperties(), [1], "", "q");
 
-        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "q", out InMemoryMessage? first, out _));
+        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "q", out var first, out _));
         Assert.Equal(1, first!.DeliveryCount);
 
         engine.Requeue("/", "q", first);
-        InMemoryMessage requeued = Assert.Single(engine.PeekQueue("q"));
+        var requeued = Assert.Single(engine.PeekQueue("q"));
         Assert.Equal(1, requeued.DeliveryCount);
 
-        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "q", out InMemoryMessage? second, out _));
+        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "q", out var second, out _));
         Assert.Equal(2, second!.DeliveryCount);
     }
 
@@ -279,7 +277,7 @@ public sealed class QueueArgumentsTests
 
     private static (AmqpBrokerServer Server, WireClient Client, InMemoryEngine Engine) SpawnServer()
     {
-        BrokerServerOptions options = NewOptions();
+        var options = NewOptions();
         var engine = new InMemoryEngine(options.Vhosts);
         var pair = TransportPair.Create();
         var server = new AmqpBrokerServer(options, engine, new TransportPairConnectionListener(pair));
@@ -310,7 +308,7 @@ public sealed class QueueArgumentsTests
 
     private static byte[] StartOkFrame(byte[] plainResponse)
     {
-        AmqpMethod method = NewMethod("connection.start-ok");
+        var method = NewMethod("connection.start-ok");
         method.Set("client-properties", new FieldTable([new("product", FieldValue.From("evil-client"))]));
         method.Set("mechanism", "PLAIN");
         method.Set("response", plainResponse);
@@ -320,7 +318,7 @@ public sealed class QueueArgumentsTests
 
     private static byte[] TuneOkFrame(ushort channelMax, uint frameMax, ushort heartbeat)
     {
-        AmqpMethod method = NewMethod("connection.tune-ok");
+        var method = NewMethod("connection.tune-ok");
         method.Set("channel-max", (short)channelMax);
         method.Set("frame-max", (int)frameMax);
         method.Set("heartbeat", (short)heartbeat);
@@ -329,7 +327,7 @@ public sealed class QueueArgumentsTests
 
     private static byte[] OpenFrame(string vhost)
     {
-        AmqpMethod method = NewMethod("connection.open");
+        var method = NewMethod("connection.open");
         method.Set("virtual-host", vhost);
         method.Set("capabilities", "");
         method.Set("insist", false);
@@ -338,7 +336,7 @@ public sealed class QueueArgumentsTests
 
     private static AmqpMethod ChannelOpenFrame()
     {
-        AmqpMethod method = NewMethod("channel.open");
+        var method = NewMethod("channel.open");
         method.Set("out-of-band", "");
         return method;
     }
@@ -352,7 +350,7 @@ public sealed class QueueArgumentsTests
         bool durable = false,
         bool passive = false)
     {
-        AmqpMethod method = NewMethod("queue.declare");
+        var method = NewMethod("queue.declare");
         method.Set("ticket", (short)0);
         method.Set("queue", queue);
         method.Set("passive", passive);
@@ -372,7 +370,7 @@ public sealed class QueueArgumentsTests
     {
         var payloadWriter = new ByteWriter();
         MethodCodec.WriteMethod(ref payloadWriter, method);
-        byte[] payload = payloadWriter.ToArray();
+        var payload = payloadWriter.ToArray();
         var frame = new ByteWriter();
         FrameWriter.WriteMethod(ref frame, channel, method.ClassId, method.MethodId, payload.AsSpan(4));
         return frame.ToArray();
@@ -380,14 +378,14 @@ public sealed class QueueArgumentsTests
 
     private static async Task<(ushort Code, string Text)> ReadChannelCloseAsync(WireClient client, ushort channel)
     {
-        AmqpMethod close = await client.ReadMethodOnChannelAsync(channel, 20, 40);
+        var close = await client.ReadMethodOnChannelAsync(channel, 20, 40);
         return ((ushort)(short)close.Get("reply-code")!, (string)close.Get("reply-text")!);
     }
 
     private static async Task<(ushort Code, string Text, ushort ClassId, ushort MethodId)> ReadConnectionCloseAsync(
         WireClient client)
     {
-        AmqpMethod close = await client.ReadMethodAsync(10, 50);
+        var close = await client.ReadMethodAsync(10, 50);
         return (
             (ushort)(short)close.Get("reply-code")!,
             (string)close.Get("reply-text")!,
@@ -433,15 +431,15 @@ public sealed class QueueArgumentsTests
                     continue;
                 }
 
-                AmqpFrame frame = _inbox.Dequeue();
+                var frame = _inbox.Dequeue();
                 if (frame.Type != AmqpFrame.FrameMethod)
                 {
                     continue;
                 }
 
                 var reader = new ByteReader(frame.Payload.Span);
-                ushort actualClass = reader.ReadUShort();
-                ushort actualMethod = reader.ReadUShort();
+                var actualClass = reader.ReadUShort();
+                var actualMethod = reader.ReadUShort();
                 if ((classId != 0 && actualClass != classId)
                     || (methodId != 0 && actualMethod != methodId))
                 {
@@ -465,15 +463,15 @@ public sealed class QueueArgumentsTests
                     continue;
                 }
 
-                AmqpFrame frame = _inbox.Dequeue();
+                var frame = _inbox.Dequeue();
                 if (frame.Type != AmqpFrame.FrameMethod)
                 {
                     continue;
                 }
 
                 var reader = new ByteReader(frame.Payload.Span);
-                ushort actualClass = reader.ReadUShort();
-                ushort actualMethod = reader.ReadUShort();
+                var actualClass = reader.ReadUShort();
+                var actualMethod = reader.ReadUShort();
                 if (frame.Channel != channel)
                 {
                     throw new InvalidOperationException(
@@ -528,10 +526,10 @@ public sealed class QueueArgumentsTests
                 return;
             }
 
-            long needed = _length + bytes.Length;
+            var needed = _length + bytes.Length;
             if (needed > _buffer.Length)
             {
-                int grown = (int)Math.Max(needed, _buffer.Length * 2L);
+                var grown = (int)Math.Max(needed, _buffer.Length * 2L);
                 Array.Resize(ref _buffer, grown);
             }
 
@@ -549,7 +547,7 @@ public sealed class QueueArgumentsTests
             var buffer = new ReadOnlySequence<byte>(_buffer, 0, _length);
             var frames = new List<AmqpFrame>();
             _ = FrameDecoder.ReadFrames(ref buffer, frames, uint.MaxValue);
-            int remaining = (int)buffer.Length;
+            var remaining = (int)buffer.Length;
             if (remaining > 0)
             {
                 _buffer.AsSpan(_length - remaining, remaining).CopyTo(_buffer.AsSpan(0, remaining));
@@ -565,8 +563,8 @@ public sealed class QueueArgumentsTests
 
         private static AmqpMethod Decode(ushort classId, ushort methodId, ref ByteReader reader)
         {
-            MethodSchema? schema = MethodRegistry.Schema(classId, methodId)
-                ?? throw new InvalidOperationException($"Method ({classId},{methodId}) is not in the registry");
+            var schema = MethodRegistry.Schema(classId, methodId)
+                         ?? throw new InvalidOperationException($"Method ({classId},{methodId}) is not in the registry");
             return MethodCodec.ReadMethod(ref reader, schema);
         }
     }

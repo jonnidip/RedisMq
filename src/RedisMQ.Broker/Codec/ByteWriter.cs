@@ -75,7 +75,7 @@ public sealed class ByteWriter
             return;
         }
 
-        int byteCount = Encoding.UTF8.GetByteCount(value);
+        var byteCount = Encoding.UTF8.GetByteCount(value);
         if (byteCount > byte.MaxValue)
         {
             throw new AmqpEncodeException(
@@ -84,7 +84,7 @@ public sealed class ByteWriter
 
         Reserve(1 + byteCount);
         _buffer[_length] = (byte)byteCount;
-        int written = Encoding.UTF8.GetBytes(value, _buffer.AsSpan(_length + 1, byteCount));
+        var written = Encoding.UTF8.GetBytes(value, _buffer.AsSpan(_length + 1, byteCount));
         if (written != byteCount)
         {
             throw new AmqpEncodeException("Short string encoding gave a different byte count than measured");
@@ -123,7 +123,7 @@ public sealed class ByteWriter
     public void WriteBits(params bool[] bits)
     {
         ArgumentNullException.ThrowIfNull(bits);
-        foreach (bool bit in bits)
+        foreach (var bit in bits)
         {
             if (bit)
             {
@@ -161,10 +161,10 @@ public sealed class ByteWriter
         // depth is the level this table occupies (the top-level table is level 0);
         // going deeper than the accepted nesting level is refused before any bytes are written.
         ThrowIfEncoderDepthTooDeep(depth);
-        int lengthPosition = _length;
+        var lengthPosition = _length;
         Reserve(sizeof(uint));
         _length += sizeof(uint);
-        foreach ((string key, FieldValue value) in table)
+        foreach (var (key, value) in table)
         {
             WriteShortstr(key);
             WriteFieldValue(value, depth);
@@ -175,7 +175,7 @@ public sealed class ByteWriter
 
     private void WriteFieldValue(FieldValue value, int depth)
     {
-        object? raw = value.Raw;
+        var raw = value.Raw;
         if (raw is null)
         {
             if (value.TypeLetter == 'V')
@@ -261,10 +261,10 @@ public sealed class ByteWriter
     private void WriteArrayBody(FieldValue[] items, int depth)
     {
         ThrowIfEncoderDepthTooDeep(depth);
-        int lengthPosition = _length;
+        var lengthPosition = _length;
         Reserve(sizeof(uint));
         _length += sizeof(uint);
-        foreach (FieldValue item in items)
+        foreach (var item in items)
         {
             WriteFieldValue(item, depth);
         }
@@ -292,10 +292,10 @@ public sealed class ByteWriter
     /// </summary>
     private void WriteDecimal(decimal value)
     {
-        int[] bits = decimal.GetBits(value);
-        uint lo = unchecked((uint)bits[0]);
-        bool sign = (bits[3] & unchecked((int)0x8000_0000)) != 0;
-        byte scale = (byte)((bits[3] >> 16) & 0xFF);
+        var bits = decimal.GetBits(value);
+        var lo = unchecked((uint)bits[0]);
+        var sign = (bits[3] & unchecked((int)0x8000_0000)) != 0;
+        var scale = (byte)((bits[3] >> 16) & 0xFF);
         if (bits[1] != 0 || bits[2] != 0 || (lo & 0x8000_0000u) != 0)
         {
             throw new AmqpEncodeException(
@@ -326,13 +326,13 @@ public sealed class ByteWriter
 
     private void Reserve(int additional)
     {
-        int needed = _length + additional;
+        var needed = _length + additional;
         if (needed <= _buffer.Length)
         {
             return;
         }
 
-        int newSize = Math.Max(_buffer.Length * 2, needed);
+        var newSize = Math.Max(_buffer.Length * 2, needed);
         var grown = new byte[newSize];
         _buffer.AsSpan(0, _length).CopyTo(grown);
         _buffer = grown;

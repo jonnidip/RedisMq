@@ -84,24 +84,24 @@ public sealed class AmqpBrokerServer
     /// </summary>
     public BrokerHealth GetHealth()
     {
-        IEngineDiagnostics? engineDiagnostics = _engine as IEngineDiagnostics;
-        EngineHealth engine = engineDiagnostics?.GetEngineHealth()
-            ?? new EngineHealth("custom", false, null, 0, 0, 0, null, null, null);
+        var engineDiagnostics = _engine as IEngineDiagnostics;
+        var engine = engineDiagnostics?.GetEngineHealth()
+                     ?? new EngineHealth("custom", false, null, 0, 0, 0, null, null, null);
 
-        IReadOnlyList<QueueSnapshot> snapshots = engineDiagnostics?.QueueSnapshots() ?? [];
+        var snapshots = engineDiagnostics?.QueueSnapshots() ?? [];
         Dictionary<(string Vhost, string Queue), long> unacked = [];
-        foreach (KeyValuePair<(string Vhost, string Queue), long> entry in _runtime.UnackedSnapshot())
+        foreach (var entry in _runtime.UnackedSnapshot())
         {
             unacked[entry.Key] = entry.Value;
         }
 
         HashSet<(string Vhost, string Queue)> liveQueues = [];
         List<QueueSnapshot> queues = new(snapshots.Count);
-        foreach (QueueSnapshot snapshot in snapshots)
+        foreach (var snapshot in snapshots)
         {
             (string Vhost, string Queue) key = (snapshot.Vhost, snapshot.Name);
             liveQueues.Add(key);
-            int count = unacked.TryGetValue(key, out long value)
+            var count = unacked.TryGetValue(key, out var value)
                 ? (int)Math.Min(value, int.MaxValue)
                 : 0;
             queues.Add(snapshot with { Unacked = count });
@@ -110,9 +110,9 @@ public sealed class AmqpBrokerServer
         // A deleted queue must never leave a stale unacked series in health.
         _runtime.PruneUnacked(liveQueues);
 
-        bool started = Volatile.Read(ref _started);
-        bool live = started && Volatile.Read(ref _acceptFaulted) == 0;
-        bool ready = live;
+        var started = Volatile.Read(ref _started);
+        var live = started && Volatile.Read(ref _acceptFaulted) == 0;
+        var ready = live;
         string? detail = null;
         if (!live)
         {
@@ -156,7 +156,7 @@ public sealed class AmqpBrokerServer
             ? new SemaphoreSlim(_options.MaxConnections, _options.MaxConnections)
             : null;
         _stoppingCts = new CancellationTokenSource();
-        CancellationToken ct = _stoppingCts.Token;
+        var ct = _stoppingCts.Token;
 
         _gaugeHandles.Add(_diagnostics.RegisterObservableGauge(
             "redismq.connections.active",
@@ -199,7 +199,7 @@ public sealed class AmqpBrokerServer
         }
 
         _started = false;
-        _stoppingCts!.Cancel();
+        await _stoppingCts!.CancelAsync();
         try
         {
             await Task.WhenAll(_acceptTasks);
@@ -233,7 +233,7 @@ public sealed class AmqpBrokerServer
             // Connection tasks guard their own failures; this only observes stragglers.
         }
 
-        foreach (IDisposable handle in _gaugeHandles)
+        foreach (var handle in _gaugeHandles)
         {
             handle.Dispose();
         }
@@ -252,7 +252,7 @@ public sealed class AmqpBrokerServer
     /// task.</summary>
     private async Task RunAcceptLoopAsync(IListenerTransport listener, CancellationToken ct)
     {
-        string listenerKind = listener is TlsSocketListener ? "tls" : "plaintext";
+        var listenerKind = listener is TlsSocketListener ? "tls" : "plaintext";
         while (!ct.IsCancellationRequested)
         {
             TransportSide? side;
@@ -284,8 +284,8 @@ public sealed class AmqpBrokerServer
                 return; // listener closed: no more connections
             }
 
-            SemaphoreSlim? slots = _connectionSlots;
-            if (slots is not null && !slots.Wait(0))
+            var slots = _connectionSlots;
+            if (slots is not null && !await slots.WaitAsync(0, ct))
             {
                 // Over the cap: close the freshly accepted socket without an AMQP
                 // handshake (RabbitMQ's refusal shape). The permit is only taken by a
@@ -318,7 +318,7 @@ public sealed class AmqpBrokerServer
         {
             while (await timer.WaitForNextTickAsync(ct))
             {
-                long started = Stopwatch.GetTimestamp();
+                var started = Stopwatch.GetTimestamp();
                 try
                 {
                     _engine.Reap(DateTimeOffset.UtcNow);
@@ -362,7 +362,7 @@ public sealed class AmqpBrokerServer
     private void TrackConnection(
         TransportSide side, string listenerKind, CancellationToken ct, SemaphoreSlim? acquiredSlot)
     {
-        Task task = RunConnectionAsync(side, listenerKind, ct, acquiredSlot);
+        var task = RunConnectionAsync(side, listenerKind, ct, acquiredSlot);
         bool added;
         lock (_gate)
         {
@@ -434,7 +434,7 @@ public sealed class AmqpBrokerServer
 
     private IEnumerable<Measurement<long>> ObserveUnacked()
     {
-        foreach (KeyValuePair<(string Vhost, string Queue), long> entry in _runtime.UnackedSnapshot())
+        foreach (var entry in _runtime.UnackedSnapshot())
         {
             yield return new Measurement<long>(
                 entry.Value,

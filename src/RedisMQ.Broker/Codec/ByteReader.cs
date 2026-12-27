@@ -36,7 +36,7 @@ public ref struct ByteReader
     {
         SyncBits();
         Require(1, "octet");
-        byte value = _buffer[_offset];
+        var value = _buffer[_offset];
         _offset++;
         return value;
     }
@@ -45,7 +45,7 @@ public ref struct ByteReader
     {
         SyncBits();
         Require(2, "short-uint");
-        ushort value = BinaryPrimitives.ReadUInt16BigEndian(_buffer[_offset..]);
+        var value = BinaryPrimitives.ReadUInt16BigEndian(_buffer[_offset..]);
         _offset += 2;
         return value;
     }
@@ -54,7 +54,7 @@ public ref struct ByteReader
     {
         SyncBits();
         Require(2, "short-int");
-        short value = BinaryPrimitives.ReadInt16BigEndian(_buffer[_offset..]);
+        var value = BinaryPrimitives.ReadInt16BigEndian(_buffer[_offset..]);
         _offset += 2;
         return value;
     }
@@ -63,7 +63,7 @@ public ref struct ByteReader
     {
         SyncBits();
         Require(4, "long-int");
-        int value = BinaryPrimitives.ReadInt32BigEndian(_buffer[_offset..]);
+        var value = BinaryPrimitives.ReadInt32BigEndian(_buffer[_offset..]);
         _offset += 4;
         return value;
     }
@@ -72,7 +72,7 @@ public ref struct ByteReader
     {
         SyncBits();
         Require(8, "long-long-int");
-        long value = BinaryPrimitives.ReadInt64BigEndian(_buffer[_offset..]);
+        var value = BinaryPrimitives.ReadInt64BigEndian(_buffer[_offset..]);
         _offset += 8;
         return value;
     }
@@ -85,7 +85,7 @@ public ref struct ByteReader
         int length = _buffer[_offset];
         _offset++;
         Require(length, "shortstr content");
-        string value = Encoding.UTF8.GetString(_buffer.Slice(_offset, length));
+        var value = Encoding.UTF8.GetString(_buffer.Slice(_offset, length));
         _offset += length;
         return value;
     }
@@ -95,7 +95,7 @@ public ref struct ByteReader
     {
         SyncBits();
         Require(4, "longstr length");
-        uint length = BinaryPrimitives.ReadUInt32BigEndian(_buffer[_offset..]);
+        var length = BinaryPrimitives.ReadUInt32BigEndian(_buffer[_offset..]);
         _offset += 4;
         if (length > Remaining)
         {
@@ -103,7 +103,7 @@ public ref struct ByteReader
                 $"Truncated longstr: declared {length} content byte(s) but only {Remaining} remain at offset {_offset}");
         }
 
-        byte[] value = _buffer.Slice(_offset, (int)length).ToArray();
+        var value = _buffer.Slice(_offset, (int)length).ToArray();
         _offset += (int)length;
         return value;
     }
@@ -122,7 +122,7 @@ public ref struct ByteReader
             _offset++;
         }
 
-        bool value = (_currentBits & (1 << _bitPosition)) != 0;
+        var value = (_currentBits & (1 << _bitPosition)) != 0;
         _bitPosition = (_bitPosition + 1) % 8;
         return value;
     }
@@ -131,7 +131,7 @@ public ref struct ByteReader
     public DateTimeOffset ReadTimestamp()
     {
         SyncBits();
-        long seconds = ReadLongLong();
+        var seconds = ReadLongLong();
         try
         {
             return DateTimeOffset.FromUnixTimeSeconds(seconds);
@@ -162,8 +162,8 @@ public ref struct ByteReader
             return false;
         }
 
-        int start = _offset;
-        uint length = BinaryPrimitives.ReadUInt32BigEndian(_buffer[_offset..]);
+        var start = _offset;
+        var length = BinaryPrimitives.ReadUInt32BigEndian(_buffer[_offset..]);
         _offset += sizeof(uint);
         if (length > Remaining)
         {
@@ -189,8 +189,8 @@ public ref struct ByteReader
             return false;
         }
 
-        int start = _offset;
-        uint length = BinaryPrimitives.ReadUInt32BigEndian(_buffer[_offset..]);
+        var start = _offset;
+        var length = BinaryPrimitives.ReadUInt32BigEndian(_buffer[_offset..]);
         _offset += sizeof(uint);
         if (length > Remaining)
         {
@@ -209,7 +209,7 @@ public ref struct ByteReader
     {
         SyncBits();
         Require(4, "float");
-        float value = BinaryPrimitives.ReadSingleBigEndian(_buffer[_offset..]);
+        var value = BinaryPrimitives.ReadSingleBigEndian(_buffer[_offset..]);
         _offset += 4;
         return value;
     }
@@ -218,7 +218,7 @@ public ref struct ByteReader
     {
         SyncBits();
         Require(8, "double");
-        double value = BinaryPrimitives.ReadDoubleBigEndian(_buffer[_offset..]);
+        var value = BinaryPrimitives.ReadDoubleBigEndian(_buffer[_offset..]);
         _offset += 8;
         return value;
     }

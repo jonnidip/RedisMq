@@ -34,7 +34,7 @@ public sealed class ConnectionDiagnosticsTests
             () => meter.For("redismq.connections.closed").Any(r => r.Tags["broker.instance"] is "conn1"),
             "the connection close was not observed");
 
-        MeasurementRecord closed = Assert.Single(
+        var closed = Assert.Single(
             meter.For("redismq.channels.closed"),
             r => r.Tags["broker.instance"] is "conn1");
         Assert.Equal("client", closed.Tags["reason"]);
@@ -57,11 +57,11 @@ public sealed class ConnectionDiagnosticsTests
         await using var harness = DiagnosticsWireHarness.Start(diagnostics: diag);
         await Assert.ThrowsAnyAsync<Exception>(() => harness.HandshakeAsync("guest", "wrong-secret"));
 
-        MeasurementRecord failure = Assert.Single(
+        var failure = Assert.Single(
             meter.For("redismq.auth.failures"),
             r => r.Tags["broker.instance"] is "auth1");
         Assert.Equal("bad_credentials", failure.Tags["reason"]);
-        BrokerLogEntry entry = Assert.Single(
+        var entry = Assert.Single(
             sink.Entries,
             e => e.Event == BrokerLogEvent.AuthenticationFailed);
         Assert.Equal(BrokerLogLevel.Warning, entry.Level);
@@ -82,14 +82,14 @@ public sealed class ConnectionDiagnosticsTests
             () => sink.Entries.Any(e => e.Event == BrokerLogEvent.ChannelClosed),
             "the channel close debug log was not observed");
 
-        BrokerLogEntry opened = Assert.Single(
+        var opened = Assert.Single(
             sink.Entries, e => e.Event == BrokerLogEvent.ChannelOpened);
         Assert.Equal(BrokerLogLevel.Debug, opened.Level);
         Assert.Equal("channel opened", opened.Message);
         Assert.Contains(opened.Data!, pair => pair.Key == "vhost" && Equals(pair.Value, "/"));
         Assert.Contains(opened.Data!, pair => pair.Key == "channel" && Equals(pair.Value, (ushort)1));
 
-        BrokerLogEntry closed = Assert.Single(
+        var closed = Assert.Single(
             sink.Entries, e => e.Event == BrokerLogEvent.ChannelClosed);
         Assert.Equal(BrokerLogLevel.Debug, closed.Level);
         Assert.Equal("channel closed", closed.Message);
@@ -116,7 +116,7 @@ public sealed class ConnectionDiagnosticsTests
             () => sink.Entries.Any(e => e.Event == BrokerLogEvent.ChannelClosed),
             "the channel close debug log was not observed after enabling the sink");
 
-        BrokerLogEntry opened = Assert.Single(
+        var opened = Assert.Single(
             sink.Entries, e => e.Event == BrokerLogEvent.ChannelOpened);
         Assert.Contains(opened.Data!, pair => pair.Key == "channel" && Equals(pair.Value, (ushort)2));
     }
@@ -126,7 +126,7 @@ public sealed class ConnectionDiagnosticsTests
     {
         var sink = new RecordingLogSink();
         using var diag = new BrokerDiagnostics("ack-timeout-log", sink);
-        BrokerServerOptions options = DiagnosticsWireHarness.NewOptions();
+        var options = DiagnosticsWireHarness.NewOptions();
         options.ConsumerTimeout = TimeSpan.FromMilliseconds(100);
         await using var harness = DiagnosticsWireHarness.Start(options: options, diagnostics: diag);
         await harness.HandshakeAsync();
@@ -138,7 +138,7 @@ public sealed class ConnectionDiagnosticsTests
 
         var close = await harness.ReadMethodOnChannelAsync(1, 20, 40);
         Assert.Equal((ushort)406, (ushort)(short)close.Get("reply-code")!);
-        BrokerLogEntry entry = Assert.Single(
+        var entry = Assert.Single(
             sink.Entries,
             e => e.Event == BrokerLogEvent.ChannelClosed && e.Level == BrokerLogLevel.Warning);
         Assert.Equal("channel closed: delivery acknowledgement timed out", entry.Message);
@@ -275,7 +275,7 @@ public sealed class ConnectionDiagnosticsTests
 
         static void AssertPermission(BrokerLogEntry[] entries, string operation, string kind)
         {
-            BrokerLogEntry entry = Assert.Single(
+            var entry = Assert.Single(
                 entries,
                 e => e.Data!.Any(pair => pair.Key == "operation" && Equals(pair.Value, operation)));
             Assert.Contains(
@@ -305,7 +305,7 @@ public sealed class ConnectionDiagnosticsTests
 
     private static async Task WaitUntilAsync(Func<bool> condition, string message)
     {
-        DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+        var deadline = DateTime.UtcNow.AddSeconds(5);
         while (DateTime.UtcNow < deadline)
         {
             if (condition())

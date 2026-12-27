@@ -80,13 +80,13 @@ public static class FrameWriter
     public static void WriteBody(ref ByteWriter writer, ushort channel, ReadOnlySpan<byte> body, uint frameMax)
     {
         ArgumentNullException.ThrowIfNull(writer);
-        long payloadPerFrame = frameMax == 0
+        var payloadPerFrame = frameMax == 0
             ? long.MaxValue
             : Math.Clamp((long)frameMax - AmqpFrame.FrameOverhead, min: 1, max: int.MaxValue);
-        int offset = 0;
+        var offset = 0;
         while (offset < body.Length)
         {
-            int chunk = (int)Math.Min(payloadPerFrame, body.Length - offset);
+            var chunk = (int)Math.Min(payloadPerFrame, body.Length - offset);
             WriteFramed(ref writer, AmqpFrame.FrameBody, channel, body.Slice(offset, chunk).ToArray());
             offset += chunk;
         }

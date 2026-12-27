@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.IO.Pipelines;
 
@@ -45,7 +44,7 @@ public sealed class SocketListener : IListenerTransport, IAsyncDisposable
     /// <inheritdoc/>
     public async ValueTask<TransportSide?> AcceptAsync(CancellationToken cancellationToken = default)
     {
-        Socket? socket = _socket;
+        var socket = _socket;
         if (socket is null)
         {
             return null;
@@ -79,7 +78,7 @@ public sealed class SocketListener : IListenerTransport, IAsyncDisposable
     /// <summary>Ends the accept stream. In-flight accepts return null (listener closed).</summary>
     public ValueTask DisposeAsync()
     {
-        Socket? socket = Interlocked.Exchange(ref _socket, null);
+        var socket = Interlocked.Exchange(ref _socket, null);
         if (socket is not null)
         {
             try
@@ -107,7 +106,7 @@ internal static class SocketBinder
     {
         // Dual-mode IPv6 covers both ::1 and 127.0.0.1 on the loopback; a fallback
         // to plain IPv4 keeps it usable where v6 is unavailable.
-        Socket socket = NewDualModeSocket();
+        var socket = NewDualModeSocket();
         try
         {
             try

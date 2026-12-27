@@ -6,7 +6,6 @@ using System.Text.Json;
 using RedisMQ.Broker.Diagnostics;
 using RedisMQ.Broker.Memory;
 using RedisMQ.Broker.Server;
-using RedisMQ.Management;
 
 namespace RedisMQ.Management.Tests;
 
@@ -55,7 +54,7 @@ internal sealed class TestManagementHost : IAsyncDisposable
         {
             // Choosing a free port and binding it are two steps, so another process can
             // take the port in between. Retry with a fresh port instead of flaking.
-            for (int attempt = 0; ; attempt++)
+            for (var attempt = 0; ; attempt++)
             {
                 var managementOptions = new BrokerManagementOptions
                 {
@@ -119,7 +118,7 @@ internal sealed class TestManagementHost : IAsyncDisposable
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
-        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
         listener.Stop();
         return port;
     }

@@ -1,7 +1,4 @@
 using System.Globalization;
-using System.Net;
-using System.Net.Security;
-using System.Net.Sockets;
 using RedisMQ.Broker.Diagnostics;
 using RedisMQ.Broker.Server;
 using RedisMQ.Broker.Transport;
@@ -23,17 +20,17 @@ public sealed class TlsCertificateReloadDiagnosticsTests
         certs.ReplaceServerPfx();
         listener.ReloadCertificate();
 
-        MeasurementRecord reload = Assert.Single(
+        var reload = Assert.Single(
             meter.For("redismq.tls.certificate.reloads"),
             r => r.Tags["broker.instance"] is "reload-ok" && (string?)r.Tags["result"] == "success");
         Assert.Equal(1, reload.LongValue);
 
-        BrokerLogEntry entry = Assert.Single(
+        var entry = Assert.Single(
             sink.Entries, e => e.Event == BrokerLogEvent.TlsCertificateReloaded);
         Assert.Equal(BrokerLogLevel.Information, entry.Level);
-        string thumbprint = Assert.IsType<string>(
+        var thumbprint = Assert.IsType<string>(
             entry.Data!.Single(d => d.Key == "thumbprint").Value);
-        string notAfter = Assert.IsType<string>(
+        var notAfter = Assert.IsType<string>(
             entry.Data!.Single(d => d.Key == "notAfter").Value);
         Assert.False(string.IsNullOrWhiteSpace(thumbprint));
         Assert.True(DateTime.TryParse(
@@ -57,12 +54,12 @@ public sealed class TlsCertificateReloadDiagnosticsTests
         Assert.Throws<BrokerConfigurationException>(() => listener.ReloadCertificate());
         Assert.Throws<BrokerConfigurationException>(() => listener.ReloadCertificate());
 
-        int failures = meter.For("redismq.tls.certificate.reloads").Count(
+        var failures = meter.For("redismq.tls.certificate.reloads").Count(
             r => r.Tags["broker.instance"] is "reload-fail"
                 && (string?)r.Tags["result"] == "failure");
         Assert.Equal(2, failures);
 
-        BrokerLogEntry entry = Assert.Single(
+        var entry = Assert.Single(
             sink.Entries, e => e.Event == BrokerLogEvent.TlsCertificateReloadFailed);
         Assert.Equal(BrokerLogLevel.Warning, entry.Level);
         Assert.Equal("BrokerConfigurationException",

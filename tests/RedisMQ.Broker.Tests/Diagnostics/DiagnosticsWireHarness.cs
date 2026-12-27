@@ -1,6 +1,4 @@
-using System;
 using System.Buffers;
-using System.Collections.Generic;
 using System.IO.Pipelines;
 using System.Text;
 using RedisMQ.Broker.Codec;
@@ -200,13 +198,13 @@ internal sealed class DiagnosticsWireHarness : IAsyncDisposable
         bool noAck = false)
     {
         await SendBasicGetAsync(channel, queue, noAck);
-        AmqpMethod answer = await Client.ReadMethodOnChannelAsync(channel, 60, 0);
+        var answer = await Client.ReadMethodOnChannelAsync(channel, 60, 0);
         if (answer.MethodId == 72) // basic.get-empty
         {
             return null;
         }
 
-        (ContentHeader header, byte[] body) = await Client.ReadContentOnChannelAsync(channel);
+        var (header, body) = await Client.ReadContentOnChannelAsync(channel);
         return (answer, header, body);
     }
 
@@ -224,8 +222,8 @@ internal sealed class DiagnosticsWireHarness : IAsyncDisposable
     public async Task<(AmqpMethod Deliver, ContentHeader Header, byte[] Body)> ReadDeliveryAsync(
         ushort channel = 1)
     {
-        AmqpMethod deliver = await Client.ReadMethodOnChannelAsync(channel, 60, 60);
-        (ContentHeader header, byte[] body) = await Client.ReadContentOnChannelAsync(channel);
+        var deliver = await Client.ReadMethodOnChannelAsync(channel, 60, 60);
+        var (header, body) = await Client.ReadContentOnChannelAsync(channel);
         return (deliver, header, body);
     }
 
@@ -237,10 +235,10 @@ internal sealed class DiagnosticsWireHarness : IAsyncDisposable
 
     private async Task<AmqpMethod> ReadExpectAsync(ushort classId, ushort methodId)
     {
-        AmqpMethod method = await Client.ReadMethodAsync(0, 0);
+        var method = await Client.ReadMethodAsync(0, 0);
         if (method.ClassId == 10 && method.MethodId == 50)
         {
-            string text = method.Get("reply-text") as string ?? string.Empty;
+            var text = method.Get("reply-text") as string ?? string.Empty;
             throw new InvalidOperationException($"Broker refused the connection: {text}");
         }
 
@@ -260,7 +258,7 @@ internal sealed class DiagnosticsWireHarness : IAsyncDisposable
 
     private static byte[] StartOkFrame(byte[] plainResponse)
     {
-        AmqpMethod method = NewMethod("connection.start-ok");
+        var method = NewMethod("connection.start-ok");
         method.Set("client-properties", new FieldTable([new("product", FieldValue.From("diagnostics-client"))]));
         method.Set("mechanism", "PLAIN");
         method.Set("response", plainResponse);
@@ -270,7 +268,7 @@ internal sealed class DiagnosticsWireHarness : IAsyncDisposable
 
     private static byte[] TuneOkFrame(ushort channelMax, uint frameMax, ushort heartbeat)
     {
-        AmqpMethod method = NewMethod("connection.tune-ok");
+        var method = NewMethod("connection.tune-ok");
         method.Set("channel-max", (short)channelMax);
         method.Set("frame-max", (int)frameMax);
         method.Set("heartbeat", (short)heartbeat);
@@ -279,7 +277,7 @@ internal sealed class DiagnosticsWireHarness : IAsyncDisposable
 
     private static byte[] OpenFrame(string vhost)
     {
-        AmqpMethod method = NewMethod("connection.open");
+        var method = NewMethod("connection.open");
         method.Set("virtual-host", vhost);
         method.Set("capabilities", "");
         method.Set("insist", false);
@@ -288,7 +286,7 @@ internal sealed class DiagnosticsWireHarness : IAsyncDisposable
 
     private static AmqpMethod ClientConnectionCloseFrame()
     {
-        AmqpMethod method = NewMethod("connection.close");
+        var method = NewMethod("connection.close");
         method.Set("reply-code", (short)200);
         method.Set("reply-text", "client-does-not-care");
         method.Set("class-id", (short)0);
@@ -298,21 +296,21 @@ internal sealed class DiagnosticsWireHarness : IAsyncDisposable
 
     private static AmqpMethod ChannelOpenFrame()
     {
-        AmqpMethod method = NewMethod("channel.open");
+        var method = NewMethod("channel.open");
         method.Set("out-of-band", "");
         return method;
     }
 
     private static AmqpMethod ConfirmSelectFrame(bool nowait = false)
     {
-        AmqpMethod method = NewMethod("confirm.select");
+        var method = NewMethod("confirm.select");
         method.Set("nowait", nowait);
         return method;
     }
 
     private static AmqpMethod ExchangeDeclareFrame(ushort channel, string exchange, string type)
     {
-        AmqpMethod method = NewMethod("exchange.declare");
+        var method = NewMethod("exchange.declare");
         method.Set("ticket", (short)0);
         method.Set("exchange", exchange);
         method.Set("type", type);
@@ -331,7 +329,7 @@ internal sealed class DiagnosticsWireHarness : IAsyncDisposable
         FieldTable? arguments = null,
         bool passive = false)
     {
-        AmqpMethod method = NewMethod("queue.declare");
+        var method = NewMethod("queue.declare");
         method.Set("ticket", (short)0);
         method.Set("queue", queue);
         method.Set("passive", passive);
@@ -349,7 +347,7 @@ internal sealed class DiagnosticsWireHarness : IAsyncDisposable
         string exchange,
         string routingKey)
     {
-        AmqpMethod method = NewMethod("queue.bind");
+        var method = NewMethod("queue.bind");
         method.Set("ticket", (short)0);
         method.Set("queue", queue);
         method.Set("exchange", exchange);
@@ -366,7 +364,7 @@ internal sealed class DiagnosticsWireHarness : IAsyncDisposable
         bool mandatory = false,
         bool immediate = false)
     {
-        AmqpMethod method = NewMethod("basic.publish");
+        var method = NewMethod("basic.publish");
         method.Set("ticket", (short)0);
         method.Set("exchange", exchange);
         method.Set("routing-key", routingKey);
@@ -377,7 +375,7 @@ internal sealed class DiagnosticsWireHarness : IAsyncDisposable
 
     private static AmqpMethod BasicGetFrame(ushort channel, string queue, bool noAck = false)
     {
-        AmqpMethod method = NewMethod("basic.get");
+        var method = NewMethod("basic.get");
         method.Set("ticket", (short)0);
         method.Set("queue", queue);
         method.Set("no-ack", noAck);
@@ -390,7 +388,7 @@ internal sealed class DiagnosticsWireHarness : IAsyncDisposable
         string consumerTag,
         bool noAck)
     {
-        AmqpMethod method = NewMethod("basic.consume");
+        var method = NewMethod("basic.consume");
         method.Set("ticket", (short)0);
         method.Set("queue", queue);
         method.Set("consumer-tag", consumerTag);
@@ -404,7 +402,7 @@ internal sealed class DiagnosticsWireHarness : IAsyncDisposable
 
     private static AmqpMethod BasicAckFrame(ulong deliveryTag)
     {
-        AmqpMethod method = NewMethod("basic.ack");
+        var method = NewMethod("basic.ack");
         method.Set("delivery-tag", (long)deliveryTag);
         method.Set("multiple", false);
         return method;
@@ -412,7 +410,7 @@ internal sealed class DiagnosticsWireHarness : IAsyncDisposable
 
     private static AmqpMethod BasicNackFrame(ulong deliveryTag, bool requeue)
     {
-        AmqpMethod method = NewMethod("basic.nack");
+        var method = NewMethod("basic.nack");
         method.Set("delivery-tag", (long)deliveryTag);
         method.Set("multiple", false);
         method.Set("requeue", requeue);
@@ -421,7 +419,7 @@ internal sealed class DiagnosticsWireHarness : IAsyncDisposable
 
     private static AmqpMethod BasicRejectFrame(ulong deliveryTag, bool requeue)
     {
-        AmqpMethod method = NewMethod("basic.reject");
+        var method = NewMethod("basic.reject");
         method.Set("delivery-tag", (long)deliveryTag);
         method.Set("requeue", requeue);
         return method;
@@ -429,7 +427,7 @@ internal sealed class DiagnosticsWireHarness : IAsyncDisposable
 
     private static AmqpMethod ClientChannelCloseFrame()
     {
-        AmqpMethod method = NewMethod("channel.close");
+        var method = NewMethod("channel.close");
         method.Set("reply-code", (short)200);
         method.Set("reply-text", "client-does-not-care");
         method.Set("class-id", (short)0);
@@ -448,7 +446,7 @@ internal sealed class DiagnosticsWireHarness : IAsyncDisposable
     {
         var payloadWriter = new ByteWriter();
         MethodCodec.WriteMethod(ref payloadWriter, method);
-        byte[] payload = payloadWriter.ToArray();
+        var payload = payloadWriter.ToArray();
         var frame = new ByteWriter();
         FrameWriter.WriteMethod(ref frame, channel, method.ClassId, method.MethodId, payload.AsSpan(4));
         return frame.ToArray();
@@ -519,15 +517,15 @@ internal sealed class DiagnosticsWireClient(TransportSide side) : IAsyncDisposab
                 continue;
             }
 
-            AmqpFrame frame = _inbox.Dequeue();
+            var frame = _inbox.Dequeue();
             if (frame.Type != AmqpFrame.FrameMethod)
             {
                 continue;
             }
 
             var reader = new ByteReader(frame.Payload.Span);
-            ushort actualClass = reader.ReadUShort();
-            ushort actualMethod = reader.ReadUShort();
+            var actualClass = reader.ReadUShort();
+            var actualMethod = reader.ReadUShort();
             if ((classId != 0 && actualClass != classId)
                 || (methodId != 0 && actualMethod != methodId))
             {
@@ -551,15 +549,15 @@ internal sealed class DiagnosticsWireClient(TransportSide side) : IAsyncDisposab
                 continue;
             }
 
-            AmqpFrame frame = _inbox.Dequeue();
+            var frame = _inbox.Dequeue();
             if (frame.Type != AmqpFrame.FrameMethod)
             {
                 continue;
             }
 
             var reader = new ByteReader(frame.Payload.Span);
-            ushort actualClass = reader.ReadUShort();
-            ushort actualMethod = reader.ReadUShort();
+            var actualClass = reader.ReadUShort();
+            var actualMethod = reader.ReadUShort();
             if (frame.Channel != channel)
             {
                 throw new InvalidOperationException(
@@ -593,7 +591,7 @@ internal sealed class DiagnosticsWireClient(TransportSide side) : IAsyncDisposab
                 continue;
             }
 
-            AmqpFrame frame = _inbox.Dequeue();
+            var frame = _inbox.Dequeue();
             if (frame.Type == AmqpFrame.FrameMethod)
             {
                 throw new InvalidOperationException(
@@ -663,10 +661,10 @@ internal sealed class DiagnosticsWireClient(TransportSide side) : IAsyncDisposab
             return;
         }
 
-        long needed = _length + bytes.Length;
+        var needed = _length + bytes.Length;
         if (needed > _buffer.Length)
         {
-            int grown = (int)Math.Max(needed, _buffer.Length * 2L);
+            var grown = (int)Math.Max(needed, _buffer.Length * 2L);
             Array.Resize(ref _buffer, grown);
         }
 
@@ -684,7 +682,7 @@ internal sealed class DiagnosticsWireClient(TransportSide side) : IAsyncDisposab
         var buffer = new ReadOnlySequence<byte>(_buffer, 0, _length);
         var frames = new List<AmqpFrame>();
         _ = FrameDecoder.ReadFrames(ref buffer, frames, uint.MaxValue);
-        int remaining = (int)buffer.Length;
+        var remaining = (int)buffer.Length;
         if (remaining > 0)
         {
             _buffer.AsSpan(_length - remaining, remaining).CopyTo(_buffer.AsSpan(0, remaining));
@@ -700,8 +698,8 @@ internal sealed class DiagnosticsWireClient(TransportSide side) : IAsyncDisposab
 
     private static AmqpMethod Decode(ushort classId, ushort methodId, ref ByteReader reader)
     {
-        MethodSchema? schema = MethodRegistry.Schema(classId, methodId)
-            ?? throw new InvalidOperationException($"Method ({classId},{methodId}) is not in the registry");
+        var schema = MethodRegistry.Schema(classId, methodId)
+                     ?? throw new InvalidOperationException($"Method ({classId},{methodId}) is not in the registry");
         return MethodCodec.ReadMethod(ref reader, schema);
     }
 }

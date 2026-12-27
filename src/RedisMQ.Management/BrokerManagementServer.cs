@@ -28,7 +28,7 @@ public sealed class BrokerManagementServer : IAsyncDisposable
     private readonly string _prefix;
     private readonly int _bodyLimit;
     private readonly byte[] _keyHash;
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private readonly HashSet<Task> _inFlight = [];
     private readonly SemaphoreSlim _lifecycle = new(1, 1);
     private CancellationTokenSource? _stopping;
@@ -110,7 +110,7 @@ public sealed class BrokerManagementServer : IAsyncDisposable
             _started = false;
             stopping = _stopping;
             _stopping = null;
-            stopping?.Cancel();
+            await stopping?.CancelAsync();
 
             try
             {
@@ -186,7 +186,7 @@ public sealed class BrokerManagementServer : IAsyncDisposable
                 return;
             }
 
-            Task handling = HandleContextAsync(context);
+            var handling = HandleContextAsync(context);
             lock (_gate)
             {
                 _inFlight.Add(handling);
@@ -215,7 +215,7 @@ public sealed class BrokerManagementServer : IAsyncDisposable
         var byMethod = new Dictionary<string, Func<HttpListenerContext, Task>>(
             handlers.Length,
             StringComparer.Ordinal);
-        foreach ((string method, Func<HttpListenerContext, Task> handler) in handlers)
+        foreach (var (method, handler) in handlers)
         {
             byMethod.Add(method, handler);
         }
@@ -241,10 +241,10 @@ public sealed class BrokerManagementServer : IAsyncDisposable
                 return;
             }
 
-            string path = context.Request.Url?.AbsolutePath.TrimEnd('/') ?? string.Empty;
-            string method = context.Request.HttpMethod;
+            var path = context.Request.Url?.AbsolutePath.TrimEnd('/') ?? string.Empty;
+            var method = context.Request.HttpMethod;
 
-            if (!_routes.TryGetValue(path, out Endpoint? endpoint))
+            if (!_routes.TryGetValue(path, out var endpoint))
             {
                 await WriteErrorAsync(
                     context,
@@ -256,7 +256,7 @@ public sealed class BrokerManagementServer : IAsyncDisposable
 
             if (!endpoint.Handlers.TryGetValue(
                     method,
-                    out Func<HttpListenerContext, Task>? handler))
+                    out var handler))
             {
                 context.Response.AddHeader("Allow", string.Join(", ", endpoint.Methods));
                 await WriteErrorAsync(
@@ -285,7 +285,7 @@ public sealed class BrokerManagementServer : IAsyncDisposable
     /// exception type and message are enough to diagnose the fault.</summary>
     private void LogFailure(Exception exception)
     {
-        IBrokerLogSink sink = _broker.Diagnostics.Log;
+        var sink = _broker.Diagnostics.Log;
         if (!sink.IsEnabled(BrokerLogLevel.Error))
         {
             return;
@@ -317,7 +317,7 @@ public sealed class BrokerManagementServer : IAsyncDisposable
     /// query, never a path segment, so a vhost containing '/' round-trips.</summary>
     private async Task PutVhostAsync(HttpListenerContext context)
     {
-        string? name = await ReadNameAsync(context, "PUT /v1/vhosts")
+        var name = await ReadNameAsync(context, "PUT /v1/vhosts")
             .ConfigureAwait(false);
         if (name is null)
         {
@@ -326,7 +326,7 @@ public sealed class BrokerManagementServer : IAsyncDisposable
 
         try
         {
-            bool added = _broker.Accounts.AddVhost(name);
+            var added = _broker.Accounts.AddVhost(name);
             await WriteJsonAsync(
                 context,
                 added ? 201 : 200,
@@ -343,7 +343,7 @@ public sealed class BrokerManagementServer : IAsyncDisposable
     /// still holds topology is 409 and stays open.</summary>
     private async Task DeleteVhostAsync(HttpListenerContext context)
     {
-        string? vhost = context.Request.QueryString["name"];
+        var vhost = context.Request.QueryString["name"];
         if (string.IsNullOrEmpty(vhost))
         {
             await WriteErrorAsync(
@@ -380,7 +380,7 @@ public sealed class BrokerManagementServer : IAsyncDisposable
     /// the name and permissions; the credential form never leaves the store.</summary>
     private async Task ListUsersAsync(HttpListenerContext context)
     {
-        string? name = context.Request.QueryString["name"];
+        var name = context.Request.QueryString["name"];
         if (string.IsNullOrEmpty(name))
         {
             await WriteJsonAsync(
@@ -390,7 +390,7 @@ public sealed class BrokerManagementServer : IAsyncDisposable
             return;
         }
 
-        BrokerUser? user = _broker.Accounts.FindUser(name);
+        var user = _broker.Accounts.FindUser(name);
         if (user is null)
         {
             await WriteErrorAsync(
@@ -408,7 +408,7 @@ public sealed class BrokerManagementServer : IAsyncDisposable
     /// credential, so changing permissions also sets the password.</summary>
     private async Task PutUserAsync(HttpListenerContext context)
     {
-        UserRequest? request = await ReadUserAsync(context).ConfigureAwait(false);
+        var request = await ReadUserAsync(context).ConfigureAwait(false);
         if (request is null)
         {
             return;
@@ -424,7 +424,7 @@ public sealed class BrokerManagementServer : IAsyncDisposable
             return;
         }
 
-        string? permissionError = ValidatePermissions(request.Permissions);
+        var permissionError = ValidatePermissions(request.Permissions);
         if (permissionError is not null)
         {
             await WriteErrorAsync(context, 400, "invalid_user", permissionError)
@@ -443,9 +443,9 @@ public sealed class BrokerManagementServer : IAsyncDisposable
         // Note: System.Text.Json deserializes missing string? properties as empty
         // strings rather than null, so normalize empty strings to null before the
         // null checks below.
-        string? password = string.IsNullOrEmpty(request.Password) ? null : request.Password;
-        string? passwordHash = string.IsNullOrEmpty(request.PasswordHash) ? null : request.PasswordHash;
-        BrokerUser? existing = _broker.Accounts.FindUser(request.Name);
+        var password = string.IsNullOrEmpty(request.Password) ? null : request.Password;
+        var passwordHash = string.IsNullOrEmpty(request.PasswordHash) ? null : request.PasswordHash;
+        var existing = _broker.Accounts.FindUser(request.Name);
         if (existing is not null && password is null && passwordHash is null)
         {
             password = existing.Password;
@@ -478,7 +478,7 @@ public sealed class BrokerManagementServer : IAsyncDisposable
     /// <summary>Removes the user named in the <c>name</c> query value.</summary>
     private async Task DeleteUserAsync(HttpListenerContext context)
     {
-        string? name = context.Request.QueryString["name"];
+        var name = context.Request.QueryString["name"];
         if (string.IsNullOrEmpty(name))
         {
             await WriteErrorAsync(
@@ -506,7 +506,7 @@ public sealed class BrokerManagementServer : IAsyncDisposable
     /// or over the configured cap writes its own 400 and returns null.</summary>
     private async Task<UserRequest?> ReadUserAsync(HttpListenerContext context)
     {
-        byte[]? body = await ReadBodyAsync(context).ConfigureAwait(false);
+        var body = await ReadBodyAsync(context).ConfigureAwait(false);
         if (body is null)
         {
             return null;
@@ -514,7 +514,7 @@ public sealed class BrokerManagementServer : IAsyncDisposable
 
         try
         {
-            UserRequest? request = JsonSerializer.Deserialize<UserRequest>(body, Json);
+            var request = JsonSerializer.Deserialize<UserRequest>(body, Json);
             if (request is not null)
             {
                 return request;
@@ -547,9 +547,9 @@ public sealed class BrokerManagementServer : IAsyncDisposable
             return null;
         }
 
-        for (int index = 0; index < permissions.Count; index++)
+        for (var index = 0; index < permissions.Count; index++)
         {
-            BrokerPermission? permission = permissions[index];
+            var permission = permissions[index];
             if (permission is null)
             {
                 return $"Permission {index} must be a JSON object.";
@@ -576,7 +576,7 @@ public sealed class BrokerManagementServer : IAsyncDisposable
     /// returns null.</summary>
     private async Task<string?> ReadNameAsync(HttpListenerContext context, string request)
     {
-        byte[]? body = await ReadBodyAsync(context).ConfigureAwait(false);
+        var body = await ReadBodyAsync(context).ConfigureAwait(false);
         if (body is null)
         {
             return null;
@@ -584,9 +584,9 @@ public sealed class BrokerManagementServer : IAsyncDisposable
 
         try
         {
-            using JsonDocument document = JsonDocument.Parse(body);
+            using var document = JsonDocument.Parse(body);
             if (document.RootElement.ValueKind == JsonValueKind.Object
-                && document.RootElement.TryGetProperty("name", out JsonElement name)
+                && document.RootElement.TryGetProperty("name", out var name)
                 && name.ValueKind == JsonValueKind.String)
             {
                 return name.GetString();
@@ -618,7 +618,7 @@ public sealed class BrokerManagementServer : IAsyncDisposable
         }
 
         using var buffer = new MemoryStream();
-        byte[] chunk = new byte[8192];
+        var chunk = new byte[8192];
         int read;
         while ((read = await context.Request.InputStream
             .ReadAsync(chunk)
@@ -649,20 +649,20 @@ public sealed class BrokerManagementServer : IAsyncDisposable
 
     private bool IsAuthorized(HttpListenerRequest request)
     {
-        string? header = request.Headers["Authorization"];
+        var header = request.Headers["Authorization"];
         if (header is null
             || !header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
 
-        string presented = header["Bearer ".Length..].Trim();
+        var presented = header["Bearer ".Length..].Trim();
         if (presented.Length == 0)
         {
             return false;
         }
 
-        byte[] presentedHash = SHA256.HashData(Encoding.UTF8.GetBytes(presented));
+        var presentedHash = SHA256.HashData(Encoding.UTF8.GetBytes(presented));
         return CryptographicOperations.FixedTimeEquals(_keyHash, presentedHash);
     }
 
@@ -671,9 +671,9 @@ public sealed class BrokerManagementServer : IAsyncDisposable
         int status,
         object payload)
     {
-        byte[] body = JsonSerializer.SerializeToUtf8Bytes(payload, payload.GetType(), Json);
-        bool headOnly = context.Request.HttpMethod == "HEAD";
-        HttpListenerResponse response = context.Response;
+        var body = JsonSerializer.SerializeToUtf8Bytes(payload, payload.GetType(), Json);
+        var headOnly = context.Request.HttpMethod == "HEAD";
+        var response = context.Response;
         response.StatusCode = status;
         response.ContentType = "application/json; charset=utf-8";
         response.AddHeader("Cache-Control", "no-store");

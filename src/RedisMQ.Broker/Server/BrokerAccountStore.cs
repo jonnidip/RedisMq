@@ -29,7 +29,7 @@ public sealed class BrokerAccountStore
 {
     private const int MaxVhostNameBytes = 249; // RabbitMQ's vhost-name limit
 
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private readonly List<string> _vhosts;
     private readonly Dictionary<string, BrokerUser> _users = new(StringComparer.Ordinal);
     private readonly IVhostLifecycle? _lifecycle;
@@ -47,7 +47,7 @@ public sealed class BrokerAccountStore
         _lifecycle = lifecycle;
         _vhosts = [];
 
-        foreach (string vhost in vhosts)
+        foreach (var vhost in vhosts)
         {
             ValidateVhostName(vhost);
             if (!_vhosts.Contains(vhost, StringComparer.Ordinal))
@@ -57,7 +57,7 @@ public sealed class BrokerAccountStore
         }
 
         var names = new HashSet<string>(StringComparer.Ordinal);
-        foreach (BrokerUser user in users)
+        foreach (var user in users)
         {
             ArgumentNullException.ThrowIfNull(user);
             if (!names.Add(user.Name))
@@ -116,7 +116,7 @@ public sealed class BrokerAccountStore
     {
         lock (_gate)
         {
-            return _users.TryGetValue(name, out BrokerUser? user) ? Copy(user) : null;
+            return _users.TryGetValue(name, out var user) ? Copy(user) : null;
         }
     }
 
@@ -125,7 +125,7 @@ public sealed class BrokerAccountStore
     public void SetUser(BrokerUser user)
     {
         BrokerServerOptions.ValidateUser(user);
-        BrokerUser copy = Copy(user);
+        var copy = Copy(user);
         lock (_gate)
         {
             _users[copy.Name] = copy;
@@ -190,7 +190,7 @@ public sealed class BrokerAccountStore
     /// <summary>RabbitMQ-compatible safety rules: a vhost name is non-empty, at most
     /// 249 bytes, contains no control characters, and avoids the braces the Redis
     /// key layout reserves for hash tags.</summary>
-    internal static void ValidateVhostName(string vhost)
+    private static void ValidateVhostName(string vhost)
     {
         if (string.IsNullOrEmpty(vhost))
         {
@@ -203,7 +203,7 @@ public sealed class BrokerAccountStore
                 $"Vhost name '{vhost}' exceeds {MaxVhostNameBytes} bytes");
         }
 
-        foreach (char character in vhost)
+        foreach (var character in vhost)
         {
             if (char.IsControl(character) || character is '{' or '}')
             {

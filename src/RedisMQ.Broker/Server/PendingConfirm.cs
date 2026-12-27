@@ -1,7 +1,7 @@
 namespace RedisMQ.Broker.Server;
 
 using System.Diagnostics;
-using RedisMQ.Broker.Memory;
+using Memory;
 
 /// <summary>
 /// One publish waiting to be confirmed, in the order its sequence number was

@@ -3,7 +3,6 @@ using System.Net.Security;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Security.Authentication;
-using System.Security.Cryptography.X509Certificates;
 using RedisMQ.Broker.Diagnostics;
 using RedisMQ.Broker.Server;
 using RedisMQ.Broker.Transport;
@@ -19,21 +18,21 @@ public sealed class TlsCertificateReloadTests
         using var certs = new TestCertificates();
         await using var listener = new TlsSocketListener(ServerOptions(certs));
 
-        ValueTask<TransportSide?> firstAccept = listener.AcceptAsync(TestContext.Current.CancellationToken);
-        (TcpClient oldTcp, SslStream oldSsl) = await TlsTestClient.ConnectAsync(listener.AnnouncedPort, cancellationToken: TestContext.Current.CancellationToken);
+        var firstAccept = listener.AcceptAsync(TestContext.Current.CancellationToken);
+        var (oldTcp, oldSsl) = await TlsTestClient.ConnectAsync(listener.AnnouncedPort, cancellationToken: TestContext.Current.CancellationToken);
         using (oldTcp)
-        using (oldSsl)
+        await using (oldSsl)
         {
             Assert.Equal("CN=localhost", TlsTestClient.Subject(oldSsl));
-            TransportSide first = Assert.IsType<TransportSide>(await firstAccept);
+            var first = Assert.IsType<TransportSide>(await firstAccept);
 
             certs.ReplaceServerPfx();
             listener.ReloadCertificate();
 
-            ValueTask<TransportSide?> secondAccept = listener.AcceptAsync(TestContext.Current.CancellationToken);
-            (TcpClient newTcp, SslStream newSsl) = await TlsTestClient.ConnectAsync(listener.AnnouncedPort, cancellationToken: TestContext.Current.CancellationToken);
+            var secondAccept = listener.AcceptAsync(TestContext.Current.CancellationToken);
+            var (newTcp, newSsl) = await TlsTestClient.ConnectAsync(listener.AnnouncedPort, cancellationToken: TestContext.Current.CancellationToken);
             using (newTcp)
-            using (newSsl)
+            await using (newSsl)
             {
                 Assert.Equal("CN=localhost-rotated", TlsTestClient.Subject(newSsl));
                 _ = Assert.IsType<TransportSide>(await secondAccept);
@@ -52,15 +51,15 @@ public sealed class TlsCertificateReloadTests
         await using var listener = new TlsSocketListener(ServerOptions(certs));
 
         certs.CorruptServerPfx();
-        BrokerConfigurationException failure = Assert.Throws<BrokerConfigurationException>(
+        var failure = Assert.Throws<BrokerConfigurationException>(
             () => listener.ReloadCertificate());
         Assert.IsType<System.Security.Cryptography.CryptographicException>(
             failure.InnerException);
 
-        ValueTask<TransportSide?> accepted = listener.AcceptAsync(TestContext.Current.CancellationToken);
-        (TcpClient tcp, SslStream ssl) = await TlsTestClient.ConnectAsync(listener.AnnouncedPort, cancellationToken: TestContext.Current.CancellationToken);
+        var accepted = listener.AcceptAsync(TestContext.Current.CancellationToken);
+        var (tcp, ssl) = await TlsTestClient.ConnectAsync(listener.AnnouncedPort, cancellationToken: TestContext.Current.CancellationToken);
         using (tcp)
-        using (ssl)
+        await using (ssl)
         {
             Assert.Equal("CN=localhost", TlsTestClient.Subject(ssl));
             _ = Assert.IsType<TransportSide>(await accepted);
@@ -71,7 +70,7 @@ public sealed class TlsCertificateReloadTests
     public async Task Repeated_mtls_ca_reload_failure_keeps_the_previous_certificate_serving()
     {
         using var certs = new TestCertificates();
-        BrokerTlsOptions options = ServerOptions(certs);
+        var options = ServerOptions(certs);
         options.ClientCertificateRequired = true;
         options.ClientCertificateAuthorityPath = certs.CaPemPath;
         await using var listener = new TlsSocketListener(options);
@@ -81,11 +80,11 @@ public sealed class TlsCertificateReloadTests
         Assert.Throws<BrokerConfigurationException>(() => listener.ReloadCertificate());
 
         using var handshake = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        ValueTask<TransportSide?> accepted = listener.AcceptAsync(handshake.Token);
-        (TcpClient tcp, SslStream ssl) = await TlsTestClient.ConnectAsync(
+        var accepted = listener.AcceptAsync(handshake.Token);
+        var (tcp, ssl) = await TlsTestClient.ConnectAsync(
             listener.AnnouncedPort, certs.ClientCertificate, TestContext.Current.CancellationToken);
         using (tcp)
-        using (ssl)
+        await using (ssl)
         {
             _ = Assert.IsType<TransportSide>(await accepted);
         }
@@ -95,14 +94,14 @@ public sealed class TlsCertificateReloadTests
     public async Task Oversized_reload_interval_does_not_fault_the_poller()
     {
         using var certs = new TestCertificates();
-        BrokerTlsOptions options = ServerOptions(certs);
+        var options = ServerOptions(certs);
         options.CertificateReloadInterval = TimeSpan.MaxValue;
         await using var listener = new TlsSocketListener(options);
 
-        FieldInfo? field = typeof(TlsSocketListener).GetField(
+        var field = typeof(TlsSocketListener).GetField(
             "_reloadTask", BindingFlags.Instance | BindingFlags.NonPublic);
         Assert.NotNull(field);
-        Task poller = Assert.IsAssignableFrom<Task>(field!.GetValue(listener));
+        var poller = Assert.IsAssignableFrom<Task>(field.GetValue(listener));
         Assert.False(poller.IsFaulted);
         Assert.False(poller.IsCompleted);
     }
@@ -114,14 +113,14 @@ public sealed class TlsCertificateReloadTests
         await using var listener = new TlsSocketListener(ServerOptions(certs));
 
         File.Delete(certs.ServerPfxPath);
-        BrokerConfigurationException failure = Assert.Throws<BrokerConfigurationException>(
+        var failure = Assert.Throws<BrokerConfigurationException>(
             () => listener.ReloadCertificate());
         Assert.Contains("does not exist", failure.Message, StringComparison.Ordinal);
 
-        ValueTask<TransportSide?> accepted = listener.AcceptAsync(TestContext.Current.CancellationToken);
-        (TcpClient tcp, SslStream ssl) = await TlsTestClient.ConnectAsync(listener.AnnouncedPort, cancellationToken: TestContext.Current.CancellationToken);
+        var accepted = listener.AcceptAsync(TestContext.Current.CancellationToken);
+        var (tcp, ssl) = await TlsTestClient.ConnectAsync(listener.AnnouncedPort, cancellationToken: TestContext.Current.CancellationToken);
         using (tcp)
-        using (ssl)
+        await using (ssl)
         {
             Assert.Equal("CN=localhost", TlsTestClient.Subject(ssl));
             _ = Assert.IsType<TransportSide>(await accepted);
@@ -132,11 +131,11 @@ public sealed class TlsCertificateReloadTests
     public async Task Reload_during_an_in_flight_handshake_keeps_that_handshake_on_the_old_certificate()
     {
         using var certs = new TestCertificates();
-        BrokerTlsOptions options = ServerOptions(certs);
+        var options = ServerOptions(certs);
         options.HandshakeTimeout = TimeSpan.FromSeconds(10);
         await using var listener = new TlsSocketListener(options);
 
-        ValueTask<TransportSide?> accepted = listener.AcceptAsync(TestContext.Current.CancellationToken);
+        var accepted = listener.AcceptAsync(TestContext.Current.CancellationToken);
 
         using var tcp = new TcpClient();
         await tcp.ConnectAsync(IPAddress.Loopback, listener.AnnouncedPort,
@@ -146,13 +145,13 @@ public sealed class TlsCertificateReloadTests
         certs.ReplaceServerPfx();
         listener.ReloadCertificate();
 
-        using var ssl = new SslStream(tcp.GetStream(), leaveInnerStreamOpen: false, (_, _, _, _) => true);
+        await using var ssl = new SslStream(tcp.GetStream(), leaveInnerStreamOpen: false, (_, _, _, _) => true);
         await ssl.AuthenticateAsClientAsync(
             new SslClientAuthenticationOptions { TargetHost = "localhost" },
             TestContext.Current.CancellationToken);
         Assert.Equal("CN=localhost", TlsTestClient.Subject(ssl));
 
-        TransportSide side = Assert.IsType<TransportSide>(await accepted);
+        var side = Assert.IsType<TransportSide>(await accepted);
         byte[] payload = [4, 5];
         await ssl.WriteAsync(payload, TestContext.Current.CancellationToken);
         Assert.Equal(payload, await TlsTestClient.ReadExactlyAsync(side.Reader, payload.Length));
@@ -174,7 +173,7 @@ public sealed class TlsCertificateReloadTests
         using var certs = new TestCertificates();
         using var diag = new BrokerDiagnostics("reload-poller");
         using var meter = new MeterCollector();
-        BrokerTlsOptions options = ServerOptions(certs);
+        var options = ServerOptions(certs);
         options.CertificateReloadInterval = TimeSpan.FromMilliseconds(50);
         await using var listener = new TlsSocketListener(options, diag);
 
@@ -185,11 +184,11 @@ public sealed class TlsCertificateReloadTests
                     && (string?)r.Tags["result"] == "success"),
             TimeSpan.FromSeconds(5));
 
-        ValueTask<TransportSide?> accepted = listener.AcceptAsync(TestContext.Current.CancellationToken);
-        (TcpClient tcp, SslStream ssl) = await TlsTestClient.ConnectAsync(
+        var accepted = listener.AcceptAsync(TestContext.Current.CancellationToken);
+        var (tcp, ssl) = await TlsTestClient.ConnectAsync(
             listener.AnnouncedPort, cancellationToken: TestContext.Current.CancellationToken);
         using (tcp)
-        using (ssl)
+        await using (ssl)
         {
             Assert.Equal("CN=localhost-rotated", TlsTestClient.Subject(ssl));
             _ = Assert.IsType<TransportSide>(await accepted);
@@ -202,7 +201,7 @@ public sealed class TlsCertificateReloadTests
         using var certs = new TestCertificates();
         using var diag = new BrokerDiagnostics("reload-once");
         using var meter = new MeterCollector();
-        BrokerTlsOptions options = ServerOptions(certs);
+        var options = ServerOptions(certs);
         options.CertificateReloadInterval = TimeSpan.FromMilliseconds(50);
         await using var listener = new TlsSocketListener(options, diag);
 
@@ -226,7 +225,7 @@ public sealed class TlsCertificateReloadTests
         using var certs = new TestCertificates();
         using var diag = new BrokerDiagnostics("reload-dispose");
         using var meter = new MeterCollector();
-        BrokerTlsOptions options = ServerOptions(certs);
+        var options = ServerOptions(certs);
         options.CertificateReloadInterval = TimeSpan.FromMilliseconds(50);
         var listener = new TlsSocketListener(options, diag);
 
@@ -257,11 +256,11 @@ public sealed class TlsCertificateReloadTests
         certs.ReplaceServerPem();
         listener.ReloadCertificate();
 
-        ValueTask<TransportSide?> accepted = listener.AcceptAsync(TestContext.Current.CancellationToken);
-        (TcpClient tcp, SslStream ssl) = await TlsTestClient.ConnectAsync(
+        var accepted = listener.AcceptAsync(TestContext.Current.CancellationToken);
+        var (tcp, ssl) = await TlsTestClient.ConnectAsync(
             listener.AnnouncedPort, cancellationToken: TestContext.Current.CancellationToken);
         using (tcp)
-        using (ssl)
+        await using (ssl)
         {
             Assert.Equal("CN=localhost-rotated", TlsTestClient.Subject(ssl));
             _ = Assert.IsType<TransportSide>(await accepted);
@@ -272,28 +271,28 @@ public sealed class TlsCertificateReloadTests
     public async Task Mutual_tls_ca_bundle_is_reloaded()
     {
         using var certs = new TestCertificates();
-        BrokerTlsOptions options = ServerOptions(certs);
+        var options = ServerOptions(certs);
         options.ClientCertificateRequired = true;
         options.ClientCertificateAuthorityPath = certs.CaPemPath;
         await using var listener = new TlsSocketListener(options);
 
         using var handshake = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        ValueTask<TransportSide?> oldAccept = listener.AcceptAsync(handshake.Token);
-        (TcpClient oldTcp, SslStream oldSsl) = await TlsTestClient.ConnectAsync(
+        var oldAccept = listener.AcceptAsync(handshake.Token);
+        var (oldTcp, oldSsl) = await TlsTestClient.ConnectAsync(
             listener.AnnouncedPort, certs.ClientCertificate, TestContext.Current.CancellationToken);
         using (oldTcp)
-        using (oldSsl)
+        await using (oldSsl)
         {
-            TransportSide oldSide = Assert.IsType<TransportSide>(await oldAccept);
+            var oldSide = Assert.IsType<TransportSide>(await oldAccept);
 
-            using X509Certificate2 newClient = certs.ReplaceClientAuthority();
+            using var newClient = certs.ReplaceClientAuthority();
             listener.ReloadCertificate();
 
-            ValueTask<TransportSide?> newAccept = listener.AcceptAsync(handshake.Token);
-            (TcpClient newTcp, SslStream newSsl) = await TlsTestClient.ConnectAsync(
+            var newAccept = listener.AcceptAsync(handshake.Token);
+            var (newTcp, newSsl) = await TlsTestClient.ConnectAsync(
                 listener.AnnouncedPort, newClient, TestContext.Current.CancellationToken);
             using (newTcp)
-            using (newSsl)
+            await using (newSsl)
             {
                 _ = Assert.IsType<TransportSide>(await newAccept);
             }
@@ -303,13 +302,13 @@ public sealed class TlsCertificateReloadTests
             Assert.Equal(payload, await TlsTestClient.ReadExactlyAsync(oldSide.Reader, payload.Length));
 
             using var refusal = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            ValueTask<TransportSide?> staleAccept = listener.AcceptAsync(refusal.Token);
+            var staleAccept = listener.AcceptAsync(refusal.Token);
             try
             {
-                (TcpClient staleTcp, SslStream staleSsl) = await TlsTestClient.ConnectAsync(
+                var (staleTcp, staleSsl) = await TlsTestClient.ConnectAsync(
                     listener.AnnouncedPort, certs.ClientCertificate, refusal.Token);
                 using (staleTcp)
-                using (staleSsl)
+                await using (staleSsl)
                 {
                     await staleSsl.WriteAsync(new byte[] { 0 }, refusal.Token);
                     await staleSsl.ReadExactlyAsync(new byte[1], refusal.Token);
@@ -325,7 +324,7 @@ public sealed class TlsCertificateReloadTests
             }
             finally
             {
-                refusal.Cancel();
+                await refusal.CancelAsync();
                 _ = await staleAccept;
             }
         }

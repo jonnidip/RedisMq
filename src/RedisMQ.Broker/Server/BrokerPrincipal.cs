@@ -42,7 +42,7 @@ public sealed class BrokerPrincipal
     /// <summary>First matching vhost entry wins; no fallback to a later duplicate.</summary>
     private bool Matches(string vhost, string name, Func<Entry, Regex> select)
     {
-        Entry? entry = Find(vhost);
+        var entry = Find(vhost);
         if (entry is null)
         {
             return false;
@@ -60,7 +60,7 @@ public sealed class BrokerPrincipal
 
     private Entry? Find(string vhost)
     {
-        foreach (Entry entry in _entries)
+        foreach (var entry in _entries)
         {
             if (string.Equals(entry.Vhost, vhost, StringComparison.Ordinal))
             {
@@ -75,7 +75,7 @@ public sealed class BrokerPrincipal
     {
         // An empty pattern is an explicit deny, not "match everything": .NET's empty
         // regex matches at position 0 of any string, so anchor it to the empty name.
-        string effective = pattern.Length == 0 ? "\\A\\z" : pattern;
+        var effective = pattern.Length == 0 ? "\\A\\z" : pattern;
         try
         {
             return new Regex(effective, RegexOptions.CultureInvariant, MatchTimeout);

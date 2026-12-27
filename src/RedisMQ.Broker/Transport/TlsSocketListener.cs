@@ -1,11 +1,9 @@
 using System.Diagnostics;
-using System.Diagnostics.Metrics;
 using System.Globalization;
 using System.IO.Pipelines;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
-using System.Security.Cryptography.X509Certificates;
 using RedisMQ.Broker.Diagnostics;
 using RedisMQ.Broker.Server;
 
@@ -86,20 +84,20 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
         }
         catch
         {
-            CancellationTokenSource? cts = Interlocked.Exchange(ref _reloadCts, null);
+            var cts = Interlocked.Exchange(ref _reloadCts, null);
             if (cts is not null)
             {
                 cts.Cancel();
                 cts.Dispose();
             }
 
-            Socket? socket = Interlocked.Exchange(ref _socket, null);
+            var socket = Interlocked.Exchange(ref _socket, null);
             if (socket is not null)
             {
                 socket.Dispose();
             }
 
-            CertificateState? state = Interlocked.Exchange(ref _state, null);
+            var state = Interlocked.Exchange(ref _state, null);
             state?.Retire();
             throw;
         }
@@ -160,7 +158,7 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
             throw;
         }
 
-        CertificateState? previous = Interlocked.Exchange(ref _state, next);
+        var previous = Interlocked.Exchange(ref _state, next);
         previous?.Retire();
         _stamp = stamp;
         _failedStamp = null;
@@ -170,7 +168,7 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
             new TagList { { "result", "success" } });
         if (_diagnostics.IsLogEnabled(BrokerLogLevel.Information))
         {
-            X509Certificate2 certificate = next.Certificate.Certificate;
+            var certificate = next.Certificate.Certificate;
             _diagnostics.WriteLog(
                 BrokerLogLevel.Information,
                 BrokerLogEvent.TlsCertificateReloaded,
@@ -250,7 +248,7 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
     {
         while (true)
         {
-            Socket? socket = _socket;
+            var socket = _socket;
             if (socket is null)
             {
                 return null;
@@ -278,10 +276,10 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
             // disposing the SslStream on failure closes the peer.
             BrokerSocketTuner.Apply(accepted, _socketOptions ?? BrokerSocketTuner.Default);
             var ssl = new SslStream(new NetworkStream(accepted, ownsSocket: true), leaveInnerStreamOpen: false);
-            CertificateState? state = AcquireState();
+            var state = AcquireState();
             if (state is null)
             {
-                ssl.Dispose();
+                await ssl.DisposeAsync();
                 return null;
             }
 
@@ -289,7 +287,7 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
             {
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 timeout.CancelAfter(_options.HandshakeTimeout);
-                long started = Stopwatch.GetTimestamp();
+                var started = Stopwatch.GetTimestamp();
                 try
                 {
                     await ssl.AuthenticateAsServerAsync(state.Authentication, timeout.Token);
@@ -305,7 +303,7 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
                 catch (Exception exception) when (
                     exception is AuthenticationException or IOException or SocketException or OperationCanceledException)
                 {
-                    ssl.Dispose();
+                    await ssl.DisposeAsync();
                     if (cancellationToken.IsCancellationRequested)
                     {
                         return null;
@@ -340,7 +338,7 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
             }
             catch
             {
-                ssl.Dispose();
+                await ssl.DisposeAsync();
                 throw;
             }
             finally
@@ -354,7 +352,7 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
     {
         while (true)
         {
-            CertificateState? state = Volatile.Read(ref _state);
+            var state = Volatile.Read(ref _state);
             if (state is null)
             {
                 return null;
@@ -372,11 +370,11 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
     /// the current state is retired after its last handshake lease is released.</summary>
     public async ValueTask DisposeAsync()
     {
-        CancellationTokenSource? cts = Interlocked.Exchange(ref _reloadCts, null);
-        Task? poller = _reloadTask;
+        var cts = Interlocked.Exchange(ref _reloadCts, null);
+        var poller = _reloadTask;
         if (cts is not null)
         {
-            cts.Cancel();
+            await cts.CancelAsync();
         }
 
         if (poller is not null)
@@ -393,7 +391,7 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
 
         cts?.Dispose();
 
-        Socket? socket = Interlocked.Exchange(ref _socket, null);
+        var socket = Interlocked.Exchange(ref _socket, null);
         if (socket is not null)
         {
             try
@@ -418,7 +416,7 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
 
     private void StartPoller()
     {
-        TimeSpan interval = _options.CertificateReloadInterval;
+        var interval = _options.CertificateReloadInterval;
         if (interval <= TimeSpan.Zero)
         {
             return;
@@ -469,7 +467,7 @@ public sealed class TlsSocketListener : IListenerTransport, IAsyncDisposable
         lock (_reloadGate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            MaterialStamp stamp = CaptureStamp(_options);
+            var stamp = CaptureStamp(_options);
             if (stamp == _stamp)
             {
                 return;

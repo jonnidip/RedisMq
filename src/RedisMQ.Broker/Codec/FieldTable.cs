@@ -1,5 +1,4 @@
 using System.Collections;
-using System.Collections.Generic;
 using System.Text;
 
 namespace RedisMQ.Broker.Codec;
@@ -18,7 +17,7 @@ public sealed class FieldTable : IReadOnlyDictionary<string, FieldValue>
     public FieldTable()
     {
         _items = new Dictionary<string, FieldValue>(StringComparer.Ordinal);
-        _order = new List<string>();
+        _order = [];
     }
 
     /// <summary>Builds a table from the given key/value pairs.</summary>
@@ -26,7 +25,7 @@ public sealed class FieldTable : IReadOnlyDictionary<string, FieldValue>
         : this()
     {
         ArgumentNullException.ThrowIfNull(items);
-        foreach ((string key, FieldValue value) in items)
+        foreach (var (key, value) in items)
         {
             Add(key, value);
         }
@@ -41,7 +40,7 @@ public sealed class FieldTable : IReadOnlyDictionary<string, FieldValue>
     {
         get
         {
-            foreach (string key in _order)
+            foreach (var key in _order)
             {
                 yield return _items[key];
             }
@@ -56,13 +55,12 @@ public sealed class FieldTable : IReadOnlyDictionary<string, FieldValue>
     public void Add(string key, FieldValue value)
     {
         ArgumentNullException.ThrowIfNull(key);
-        if (_items.ContainsKey(key))
+        if (!_items.TryAdd(key, value))
         {
             _items[key] = value;
             return;
         }
 
-        _items[key] = value;
         _order.Add(key);
     }
 
@@ -79,7 +77,7 @@ public sealed class FieldTable : IReadOnlyDictionary<string, FieldValue>
 
     public IEnumerator<KeyValuePair<string, FieldValue>> GetEnumerator()
     {
-        foreach (string key in _order)
+        foreach (var key in _order)
         {
             yield return new KeyValuePair<string, FieldValue>(key, _items[key]);
         }
@@ -160,7 +158,7 @@ public readonly struct FieldValue : IEquatable<FieldValue>
 
     public override int GetHashCode()
     {
-        var hasher = new System.HashCode();
+        var hasher = new HashCode();
         hasher.Add(TypeLetter);
         switch (Raw)
         {
@@ -182,15 +180,15 @@ public readonly struct FieldValue : IEquatable<FieldValue>
             case DateTimeOffset v: hasher.Add(v.UtcTicks); break;
             case FieldTable v:
                 // Tables are unordered maps: combine entry hashes order-insensitively.
-                int sum = 0;
-                foreach ((string key, FieldValue entry) in v)
+                var sum = 0;
+                foreach (var (key, entry) in v)
                 {
                     sum = unchecked(sum + key.GetHashCode() * 31 + entry.GetHashCode());
                 }
                 hasher.Add(sum);
                 break;
             case FieldValue[] items:
-                foreach (FieldValue item in items)
+                foreach (var item in items)
                 {
                     hasher.Add(item);
                 }
@@ -237,12 +235,12 @@ public readonly struct FieldValue : IEquatable<FieldValue>
             case DateTimeOffset l: return l.UtcTicks == ((DateTimeOffset)right).UtcTicks;
             case FieldTable l: return TablesEqual(l, (FieldTable)right);
             case FieldValue[] items:
-                FieldValue[] other = (FieldValue[])right;
+                var other = (FieldValue[])right;
                 if (items.Length != other.Length)
                 {
                     return false;
                 }
-                for (int i = 0; i < items.Length; i++)
+                for (var i = 0; i < items.Length; i++)
                 {
                     if (!items[i].Equals(other[i]))
                     {
@@ -262,9 +260,9 @@ public readonly struct FieldValue : IEquatable<FieldValue>
             return false;
         }
 
-        foreach ((string key, FieldValue value) in left)
+        foreach (var (key, value) in left)
         {
-            if (!right.TryGetValue(key, out FieldValue other) || !value.Equals(other))
+            if (!right.TryGetValue(key, out var other) || !value.Equals(other))
             {
                 return false;
             }
@@ -301,8 +299,8 @@ internal static class FieldTableCodec
         var table = new FieldTable();
         while (reader.Remaining > 0)
         {
-            string name = reader.ReadShortstr();
-            FieldValue value = ReadValue(ref reader, depth + 1);
+            var name = reader.ReadShortstr();
+            var value = ReadValue(ref reader, depth + 1);
             table.Add(name, value);
         }
         return table;
@@ -313,7 +311,7 @@ internal static class FieldTableCodec
     /// <see cref="ReadTableEntries"/> so consumed offsets propagate.</summary>
     internal static FieldValue[] ReadArrayEntries(ref ByteReader reader, int depth)
     {
-        List<FieldValue> items = new();
+        List<FieldValue> items = [];
         while (reader.Remaining > 0)
         {
             items.Add(ReadValue(ref reader, depth + 1));
@@ -324,9 +322,9 @@ internal static class FieldTableCodec
     /// <summary>Reads one typed value starting at the type letter. The <paramref name="depth"/>
     /// argument is the nesting level at which values nested inside containers parse; the caller's
     /// reader advances in place (by <c>ref</c>).</summary>
-    internal static FieldValue ReadValue(ref ByteReader reader, int depth)
+    private static FieldValue ReadValue(ref ByteReader reader, int depth)
     {
-        byte letter = reader.ReadOctet();
+        var letter = reader.ReadOctet();
         return letter switch
         {
             (byte)'t' => new FieldValue('t', reader.ReadOctet() != 0),
@@ -352,7 +350,7 @@ internal static class FieldTableCodec
 
     private static FieldValue ReadNestedTable(ref ByteReader reader, int depth)
     {
-        if (!reader.TryReadFieldTable(depth, out FieldTable nested))
+        if (!reader.TryReadFieldTable(depth, out var nested))
         {
             throw new AmqpDecodeException("Field table value truncated inside its declared region");
         }
@@ -361,7 +359,7 @@ internal static class FieldTableCodec
 
     private static FieldValue ReadNestedArray(ref ByteReader reader, int depth)
     {
-        if (!reader.TryReadFieldArray(depth, out FieldValue[] items))
+        if (!reader.TryReadFieldArray(depth, out var items))
         {
             throw new AmqpDecodeException("Field array value truncated inside its declared region");
         }
@@ -372,16 +370,16 @@ internal static class FieldTableCodec
     /// the sign (magnitude limited to 31 bits), mirroring the RabbitMQ clients.</summary>
     private static FieldValue ReadDecimalValue(ref ByteReader reader)
     {
-        byte scale = reader.ReadOctet();
+        var scale = reader.ReadOctet();
         if (scale > 28)
         {
             throw new AmqpDecodeException(
                 $"Unrepresentable AMQP decimal scale {scale} (max 28)");
         }
 
-        uint mantissa = unchecked((uint)reader.ReadLong());
-        bool sign = (mantissa & 0x8000_0000u) != 0;
-        int magnitude = (int)(mantissa & 0x7FFF_FFFFu);
+        var mantissa = unchecked((uint)reader.ReadLong());
+        var sign = (mantissa & 0x8000_0000u) != 0;
+        var magnitude = (int)(mantissa & 0x7FFF_FFFFu);
         return new FieldValue('D', new decimal(magnitude, 0, 0, sign, scale));
     }
 }

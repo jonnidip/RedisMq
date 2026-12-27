@@ -3,7 +3,6 @@ using RabbitMQ.Client.Events;
 using RabbitMQ.Client.Exceptions;
 using RedisMQ.Broker.Memory;
 using RedisMQ.Conformance;
-using RedisMQ.Redis;
 using System.Text;
 using Xunit;
 
@@ -61,7 +60,7 @@ public sealed class M0RegressionTests
         };
         await channel.BasicConsumeAsync("fq", true, "c-reg", noLocal: false, exclusive: false, arguments: null, consumer, cancellationToken: TestContext.Current.CancellationToken);
 
-        byte[] body = await received.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        var body = await received.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         Assert.Equal(payload, body);
     }
 
@@ -74,7 +73,7 @@ public sealed class M0RegressionTests
         await using var channel = await NewChannelAsync(connection);
 
         await channel.QueueDeclareAsync("gate-q", durable: false, exclusive: false, autoDelete: false, cancellationToken: TestContext.Current.CancellationToken);
-        for (int i = 0; i < 20; i++)
+        for (var i = 0; i < 20; i++)
         {
             await channel.BasicPublishAsync("", "gate-q", mandatory: false, new BasicProperties(), new byte[] { (byte)i }, cancellationToken: TestContext.Current.CancellationToken);
         }
@@ -101,7 +100,7 @@ public sealed class M0RegressionTests
         Assert.Equal(10, seen.Count);
 
         // Ack exactly half the slots (5 of 10): exactly 5 more flow.
-        foreach (ulong tag in seen.Take(5).ToList())
+        foreach (var tag in seen.Take(5).ToList())
         {
             await channel.BasicAckAsync(tag, multiple: false, cancellationToken: TestContext.Current.CancellationToken);
         }
@@ -125,7 +124,7 @@ public sealed class M0RegressionTests
         var consumer = new AsyncEventingBasicConsumer(channel);
         var first = new TaskCompletionSource<BasicDeliverEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
         var second = new TaskCompletionSource<BasicDeliverEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
-        bool hadFirst = false;
+        var hadFirst = false;
         consumer.ReceivedAsync += async (_, ea) =>
         {
             if (!hadFirst)
@@ -140,9 +139,9 @@ public sealed class M0RegressionTests
         };
         await channel.BasicConsumeAsync("nack-q", false, "c-nack", noLocal: false, exclusive: false, arguments: null, consumer, cancellationToken: TestContext.Current.CancellationToken);
 
-        BasicDeliverEventArgs firstArgs = await first.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        var firstArgs = await first.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         Assert.False(firstArgs.Redelivered);
-        BasicDeliverEventArgs secondArgs = await second.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        var secondArgs = await second.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         Assert.True(secondArgs.Redelivered);
         Assert.Equal("n1", Encoding.UTF8.GetString(secondArgs.Body.Span));
     }
@@ -158,7 +157,7 @@ public sealed class M0RegressionTests
         await channel.QueueDeclareAsync("get-q", durable: false, exclusive: false, autoDelete: false, cancellationToken: TestContext.Current.CancellationToken);
         await channel.BasicPublishAsync("", "get-q", mandatory: false, new BasicProperties { ContentType = "text/plain" }, "g1"u8.ToArray(), cancellationToken: TestContext.Current.CancellationToken);
 
-        BasicGetResult? result = await channel.BasicGetAsync("get-q", autoAck: false, cancellationToken: TestContext.Current.CancellationToken);
+        var result = await channel.BasicGetAsync("get-q", autoAck: false, cancellationToken: TestContext.Current.CancellationToken);
         Assert.NotNull(result);
         Assert.Equal("g1", Encoding.UTF8.GetString(result.Body.ToArray()));
         Assert.False(result.Redelivered);
@@ -182,7 +181,7 @@ public sealed class M0RegressionTests
         // case the client surfaces AlreadyClosedException (a subclass of
         // OperationInterruptedException) instead of interrupting the RPC. Both carry the
         // same peer-initiated 404 shutdown reason, so accept the derived form too.
-        OperationInterruptedException ex = await Assert.ThrowsAnyAsync<OperationInterruptedException>(async () =>
+        var ex = await Assert.ThrowsAnyAsync<OperationInterruptedException>(async () =>
             await channel.QueueDeclareAsync("any-q", durable: false, exclusive: false, autoDelete: false, cancellationToken: TestContext.Current.CancellationToken));
         Assert.Equal(404, ex.ShutdownReason!.ReplyCode);
         Assert.Equal(60, ex.ShutdownReason.ClassId);
@@ -213,7 +212,7 @@ public sealed class M0RegressionTests
         // Publisher confirmations enabled on the channel → confirm.select is sent,
         // server replies confirm.select-ok, channel opens.
         var options = new CreateChannelOptions(true, true);
-        await using IChannel channel = await connection.CreateChannelAsync(options, TestContext.Current.CancellationToken);
+        await using var channel = await connection.CreateChannelAsync(options, TestContext.Current.CancellationToken);
 
         // Channel is open with confirms enabled. basic.publish outcomes ride the
         // connection's ordered confirm loop: the loop awaits the engine's durability
@@ -244,16 +243,16 @@ public sealed class M0RegressionTests
 
         // "a.b": # matches one word and * matches one word, so both bindings fire.
         await channel.BasicPublishAsync("m3-topic", "a.b", mandatory: false, new BasicProperties(), "ab"u8.ToArray(), cancellationToken: TestContext.Current.CancellationToken);
-        BasicGetResult? both = await channel.BasicGetAsync("m3-topic-a", autoAck: true, cancellationToken: TestContext.Current.CancellationToken);
+        var both = await channel.BasicGetAsync("m3-topic-a", autoAck: true, cancellationToken: TestContext.Current.CancellationToken);
         Assert.NotNull(both);
         Assert.Equal("ab", Encoding.UTF8.GetString(both.Body.ToArray()));
-        BasicGetResult? star = await channel.BasicGetAsync("m3-topic-b", autoAck: true, cancellationToken: TestContext.Current.CancellationToken);
+        var star = await channel.BasicGetAsync("m3-topic-b", autoAck: true, cancellationToken: TestContext.Current.CancellationToken);
         Assert.NotNull(star);
         Assert.Equal("ab", Encoding.UTF8.GetString(star.Body.ToArray()));
 
         // "a": a.# matches (the # may match zero words); *.b needs the dot word.
         await channel.BasicPublishAsync("m3-topic", "a", mandatory: false, new BasicProperties(), "a"u8.ToArray(), cancellationToken: TestContext.Current.CancellationToken);
-        BasicGetResult? hashZero = await channel.BasicGetAsync("m3-topic-a", autoAck: true, cancellationToken: TestContext.Current.CancellationToken);
+        var hashZero = await channel.BasicGetAsync("m3-topic-a", autoAck: true, cancellationToken: TestContext.Current.CancellationToken);
         Assert.NotNull(hashZero);
         Assert.Equal("a", Encoding.UTF8.GetString(hashZero.Body.ToArray()));
         Assert.Null(await channel.BasicGetAsync("m3-topic-b", autoAck: true, cancellationToken: TestContext.Current.CancellationToken));
@@ -285,7 +284,7 @@ public sealed class M0RegressionTests
         // Matching header set routes (the routing key is irrelevant for headers).
         var matching = new BasicProperties { Headers = new Dictionary<string, object?> { ["color"] = "red" } };
         await channel.BasicPublishAsync("m3-headers", "ignored", mandatory: false, matching, "red"u8.ToArray(), cancellationToken: TestContext.Current.CancellationToken);
-        BasicGetResult? hit = await channel.BasicGetAsync("m3-headers-q", autoAck: true, cancellationToken: TestContext.Current.CancellationToken);
+        var hit = await channel.BasicGetAsync("m3-headers-q", autoAck: true, cancellationToken: TestContext.Current.CancellationToken);
         Assert.NotNull(hit);
         Assert.Equal("red", Encoding.UTF8.GetString(hit.Body.ToArray()));
 
@@ -316,16 +315,16 @@ public sealed class M0RegressionTests
 
         Assert.Equal(2, engine.GetQueue("/", "m3-bounded")!.MaxLength);
 
-        foreach (string body in new[] { "one", "two", "three" })
+        foreach (var body in new[] { "one", "two", "three" })
         {
             await channel.BasicPublishAsync("", "m3-bounded", mandatory: false, new BasicProperties(), Encoding.UTF8.GetBytes(body), cancellationToken: TestContext.Current.CancellationToken);
         }
 
         // Drop-oldest: the first message is gone, the last two remain in order.
-        BasicGetResult? second = await channel.BasicGetAsync("m3-bounded", autoAck: true, cancellationToken: TestContext.Current.CancellationToken);
+        var second = await channel.BasicGetAsync("m3-bounded", autoAck: true, cancellationToken: TestContext.Current.CancellationToken);
         Assert.NotNull(second);
         Assert.Equal("two", Encoding.UTF8.GetString(second.Body.ToArray()));
-        BasicGetResult? third = await channel.BasicGetAsync("m3-bounded", autoAck: true, cancellationToken: TestContext.Current.CancellationToken);
+        var third = await channel.BasicGetAsync("m3-bounded", autoAck: true, cancellationToken: TestContext.Current.CancellationToken);
         Assert.NotNull(third);
         Assert.Equal("three", Encoding.UTF8.GetString(third.Body.ToArray()));
         Assert.Null(await channel.BasicGetAsync("m3-bounded", autoAck: true, cancellationToken: TestContext.Current.CancellationToken));

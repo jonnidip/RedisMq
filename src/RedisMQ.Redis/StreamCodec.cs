@@ -28,9 +28,9 @@ public static class StreamCodec
     public static (string Field, string Value)[] EncodeEnqueue(EnvelopeRecord record)
     {
         ArgumentNullException.ThrowIfNull(record);
-        byte[] body = record.Body;
+        var body = record.Body;
         ArgumentNullException.ThrowIfNull(body);
-        ContentProperties properties = record.Properties ?? new ContentProperties();
+        var properties = record.Properties ?? new ContentProperties();
 
         var headerWriter = new ByteWriter();
         ContentHeaderCodec.Write(headerWriter, BasicContentClassId, body.LongLength, properties);
@@ -46,7 +46,7 @@ public static class StreamCodec
             (RedisKeys.QueueField.Redelivered, record.Redelivered ? "1" : "0"),
         };
 
-        if (record.ExpiresAt is DateTimeOffset expiresAt)
+        if (record.ExpiresAt is { } expiresAt)
         {
             fields.Add((RedisKeys.QueueField.ExpiresAt, expiresAt.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture)));
         }
@@ -60,7 +60,20 @@ public static class StreamCodec
         ArgumentNullException.ThrowIfNull(fields);
         var dict = fields.ToDictionary(kv => kv.Field, kv => kv.Value, StringComparer.Ordinal);
 
-        ulong envelopeId = ulong.TryParse(
+        var envelopeId = ParseEnvelopeId(dict);
+        var exchange = dict.GetValueOrDefault(RedisKeys.QueueField.Exchange) ?? string.Empty;
+        var routingKey = dict.GetValueOrDefault(RedisKeys.QueueField.RoutingKey) ?? string.Empty;
+        var body = DecodeBody(dict);
+        var properties = DecodeProperties(dict);
+        var expiresAt = DecodeExpiry(dict);
+        var deliveryCount = ParseDeliveryCount(dict);
+        var redelivered = dict.GetValueOrDefault(RedisKeys.QueueField.Redelivered) == "1";
+
+        return new EnvelopeRecord(envelopeId, exchange, routingKey, body, properties, expiresAt, deliveryCount, redelivered);
+    }
+
+    private static ulong ParseEnvelopeId(IReadOnlyDictionary<string, string> dict) =>
+        ulong.TryParse(
             dict.GetValueOrDefault(RedisKeys.QueueField.EnvelopeId),
             NumberStyles.Integer,
             CultureInfo.InvariantCulture,
@@ -68,29 +81,28 @@ public static class StreamCodec
             ? id
             : 0;
 
-        string exchange = dict.GetValueOrDefault(RedisKeys.QueueField.Exchange) ?? string.Empty;
-        string routingKey = dict.GetValueOrDefault(RedisKeys.QueueField.RoutingKey) ?? string.Empty;
-        byte[] body = TryGetBase64(dict, RedisKeys.QueueField.Body, out var bytes)
-            ? bytes ?? []
-            : [];
-        ContentProperties properties = TryDecodeProperties(dict, out var decoded) ? decoded : new ContentProperties();
-        DateTimeOffset? expiresAt = TryDecodeExpiry(dict, out var expiry) ? expiry : null;
-        int deliveryCount = int.TryParse(
+    private static byte[] DecodeBody(IReadOnlyDictionary<string, string> dict) =>
+        TryGetBase64(dict, RedisKeys.QueueField.Body, out var bytes) ? bytes ?? [] : [];
+
+    private static ContentProperties DecodeProperties(IReadOnlyDictionary<string, string> dict) =>
+        TryDecodeProperties(dict, out var decoded) ? decoded : new ContentProperties();
+
+    private static DateTimeOffset? DecodeExpiry(IReadOnlyDictionary<string, string> dict) =>
+        TryDecodeExpiry(dict, out var expiry) ? expiry : null;
+
+    private static int ParseDeliveryCount(IReadOnlyDictionary<string, string> dict) =>
+        int.TryParse(
             dict.GetValueOrDefault(RedisKeys.QueueField.DeliveryCount),
             NumberStyles.Integer,
             CultureInfo.InvariantCulture,
             out var count) && count > 0
             ? count
             : 0;
-        bool redelivered = dict.GetValueOrDefault(RedisKeys.QueueField.Redelivered) == "1";
-
-        return new EnvelopeRecord(envelopeId, exchange, routingKey, body, properties, expiresAt, deliveryCount, redelivered);
-    }
 
     private static bool TryDecodeProperties(IReadOnlyDictionary<string, string> dict, out ContentProperties properties)
     {
         properties = new ContentProperties();
-        if (!TryGetBase64(dict, RedisKeys.QueueField.Properties, out byte[]? encoded) || encoded is null || encoded.Length == 0)
+        if (!TryGetBase64(dict, RedisKeys.QueueField.Properties, out var encoded) || encoded is null || encoded.Length == 0)
         {
             return false;
         }
@@ -117,7 +129,7 @@ public static class StreamCodec
                 dict.GetValueOrDefault(RedisKeys.QueueField.ExpiresAt),
                 NumberStyles.Integer,
                 CultureInfo.InvariantCulture,
-                out long unixMilliseconds))
+                out var unixMilliseconds))
         {
             return false;
         }

@@ -120,11 +120,11 @@ internal static class RedisCapabilityClassifier
     {
         ArgumentNullException.ThrowIfNull(facts);
 
-        string? provider = facts.ProviderHint ?? DetectProvider(facts.Host);
-        RedisDeploymentProfile profile = ResolveProfile(facts, provider, profileOverride);
-        bool experimental = profile is RedisDeploymentProfile.Managed or RedisDeploymentProfile.Serverless
-            || provider is not null;
-        bool? autoClaim = ResolveAutoClaim(facts);
+        var provider = facts.ProviderHint ?? DetectProvider(facts.Host);
+        var profile = ResolveProfile(facts, provider, profileOverride);
+        var experimental = profile is RedisDeploymentProfile.Managed or RedisDeploymentProfile.Serverless
+                           || provider is not null;
+        var autoClaim = ResolveAutoClaim(facts);
 
         return new RedisCapabilities
         {
@@ -221,31 +221,31 @@ internal static class RedisCapabilityClassifier
             return null;
         }
 
-        string value = version.Trim();
+        var value = version.Trim();
         if (value.StartsWith('v') || value.StartsWith('V'))
         {
             value = value[1..];
         }
 
-        int suffix = value.IndexOfAny(['-', '+', ' ']);
+        var suffix = value.IndexOfAny(['-', '+', ' ']);
         if (suffix >= 0)
         {
             value = value[..suffix];
         }
 
         // Accept dotted numeric versions; Version.TryParse requires at least two parts.
-        string[] parts = value.Split('.');
-        if (parts.Length == 1 && int.TryParse(parts[0], out int majorOnly))
+        var parts = value.Split('.');
+        if (parts.Length == 1 && int.TryParse(parts[0], out var majorOnly))
         {
             return new Version(majorOnly, 0);
         }
 
-        return Version.TryParse(value, out Version? parsed) ? parsed : null;
+        return Version.TryParse(value, out var parsed) ? parsed : null;
     }
 
     internal static bool? VersionAtLeast(string? version, int major, int minor = 0)
     {
-        Version? parsed = ParseVersion(version);
+        var parsed = ParseVersion(version);
         if (parsed is null)
         {
             return null;
@@ -261,15 +261,15 @@ internal static class RedisCapabilityClassifier
             return null;
         }
 
-        foreach (string rawLine in info.Split(['\r', '\n'], StringSplitOptions.None))
+        foreach (var rawLine in info.Split(['\r', '\n'], StringSplitOptions.None))
         {
-            string line = rawLine.Trim();
+            var line = rawLine.Trim();
             if (line.Length == 0 || line[0] == '#')
             {
                 continue;
             }
 
-            int colon = line.IndexOf(':');
+            var colon = line.IndexOf(':');
             if (colon <= 0)
             {
                 continue;
@@ -291,7 +291,7 @@ internal static class RedisCapabilityClassifier
             return null;
         }
 
-        string value = host.Trim().TrimEnd('.').ToLowerInvariant();
+        var value = host.Trim().TrimEnd('.').ToLowerInvariant();
         if (value.EndsWith(".upstash.io", StringComparison.Ordinal) || value == "upstash.io")
         {
             return "Upstash";
@@ -330,7 +330,7 @@ internal static class RedisCapabilityClassifier
             return null;
         }
 
-        string value = info.ToLowerInvariant();
+        var value = info.ToLowerInvariant();
         if (value.Contains("upstash", StringComparison.Ordinal))
         {
             return "Upstash";

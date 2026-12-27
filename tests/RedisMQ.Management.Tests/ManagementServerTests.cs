@@ -2,7 +2,6 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using RedisMQ.Broker.Diagnostics;
-using RedisMQ.Management;
 using Xunit;
 
 namespace RedisMQ.Management.Tests;
@@ -14,10 +13,10 @@ public sealed class ManagementServerTests
     [Fact]
     public async Task Requests_without_the_api_key_are_rejected()
     {
-        await using TestManagementHost host = await TestManagementHost.StartAsync();
-        using HttpClient client = host.CreateClient(apiKey: null);
+        await using var host = await TestManagementHost.StartAsync();
+        using var client = host.CreateClient(apiKey: null);
 
-        using HttpResponseMessage response = await client.GetAsync("v1/health", Cancellation);
+        using var response = await client.GetAsync("v1/health", Cancellation);
 
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
         Assert.Contains(
@@ -29,10 +28,10 @@ public sealed class ManagementServerTests
     [Fact]
     public async Task A_wrong_api_key_is_rejected()
     {
-        await using TestManagementHost host = await TestManagementHost.StartAsync();
-        using HttpClient client = host.CreateClient(apiKey: "wrong-key-0123456789");
+        await using var host = await TestManagementHost.StartAsync();
+        using var client = host.CreateClient(apiKey: "wrong-key-0123456789");
 
-        using HttpResponseMessage response = await client.GetAsync("v1/health", Cancellation);
+        using var response = await client.GetAsync("v1/health", Cancellation);
 
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }
@@ -40,11 +39,11 @@ public sealed class ManagementServerTests
     [Fact]
     public async Task Health_reports_live_state_and_counts()
     {
-        await using TestManagementHost host = await TestManagementHost.StartAsync();
-        using HttpClient client = host.CreateClient();
+        await using var host = await TestManagementHost.StartAsync();
+        using var client = host.CreateClient();
 
-        using HttpResponseMessage response = await client.GetAsync("v1/health", Cancellation);
-        using JsonDocument body =
+        using var response = await client.GetAsync("v1/health", Cancellation);
+        using var body =
             await TestManagementHost.ReadJsonAsync(response, Cancellation);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
@@ -56,10 +55,10 @@ public sealed class ManagementServerTests
     [Fact]
     public async Task An_unknown_route_is_not_found()
     {
-        await using TestManagementHost host = await TestManagementHost.StartAsync();
-        using HttpClient client = host.CreateClient();
+        await using var host = await TestManagementHost.StartAsync();
+        using var client = host.CreateClient();
 
-        using HttpResponseMessage response = await client.GetAsync("v1/missing", Cancellation);
+        using var response = await client.GetAsync("v1/missing", Cancellation);
 
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
     }
@@ -67,10 +66,10 @@ public sealed class ManagementServerTests
     [Fact]
     public async Task A_wrong_method_is_refused_with_allow()
     {
-        await using TestManagementHost host = await TestManagementHost.StartAsync();
-        using HttpClient client = host.CreateClient();
+        await using var host = await TestManagementHost.StartAsync();
+        using var client = host.CreateClient();
 
-        using HttpResponseMessage response = await client.PostAsync(
+        using var response = await client.PostAsync(
             "v1/users",
             TestManagementHost.Json("{}"),
             Cancellation);
@@ -85,10 +84,10 @@ public sealed class ManagementServerTests
     [Fact]
     public async Task Head_health_is_served_without_a_body()
     {
-        await using TestManagementHost host = await TestManagementHost.StartAsync();
-        using HttpClient client = host.CreateClient();
+        await using var host = await TestManagementHost.StartAsync();
+        using var client = host.CreateClient();
 
-        using HttpResponseMessage response = await client.SendAsync(
+        using var response = await client.SendAsync(
             new HttpRequestMessage(HttpMethod.Head, "v1/health"),
             Cancellation);
 
@@ -99,10 +98,10 @@ public sealed class ManagementServerTests
     [Fact]
     public async Task A_wrong_key_mutates_nothing()
     {
-        await using TestManagementHost host = await TestManagementHost.StartAsync();
-        using HttpClient client = host.CreateClient(apiKey: "wrong-key-0123456789");
+        await using var host = await TestManagementHost.StartAsync();
+        using var client = host.CreateClient(apiKey: "wrong-key-0123456789");
 
-        using HttpResponseMessage response = await client.PutAsync(
+        using var response = await client.PutAsync(
             "v1/vhosts",
             TestManagementHost.Json("""{"name":"team"}"""),
             Cancellation);
@@ -114,9 +113,9 @@ public sealed class ManagementServerTests
     [Fact]
     public async Task A_chunked_oversized_body_is_refused()
     {
-        await using TestManagementHost host = await TestManagementHost.StartAsync(
+        await using var host = await TestManagementHost.StartAsync(
             options => options.MaxRequestBodyBytes = 32);
-        using HttpClient client = host.CreateClient();
+        using var client = host.CreateClient();
 
         string name = new('t', 64);
         using var request = new HttpRequestMessage(HttpMethod.Put, "v1/vhosts")
@@ -126,7 +125,7 @@ public sealed class ManagementServerTests
         };
         request.Headers.TransferEncodingChunked = true;
 
-        using HttpResponseMessage response = await client.SendAsync(request, Cancellation);
+        using var response = await client.SendAsync(request, Cancellation);
 
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
         Assert.Equal(["/"], host.Broker.Accounts.Vhosts);
@@ -135,12 +134,12 @@ public sealed class ManagementServerTests
     [Fact]
     public async Task Authenticated_responses_are_not_cacheable()
     {
-        await using TestManagementHost host = await TestManagementHost.StartAsync();
-        using HttpClient client = host.CreateClient();
-        using HttpClient anonymous = host.CreateClient(apiKey: null);
+        await using var host = await TestManagementHost.StartAsync();
+        using var client = host.CreateClient();
+        using var anonymous = host.CreateClient(apiKey: null);
 
-        using HttpResponseMessage ok = await client.GetAsync("v1/health", Cancellation);
-        using HttpResponseMessage denied = await anonymous.GetAsync("v1/health", Cancellation);
+        using var ok = await client.GetAsync("v1/health", Cancellation);
+        using var denied = await anonymous.GetAsync("v1/health", Cancellation);
 
         Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
@@ -157,10 +156,10 @@ public sealed class ManagementServerTests
     [Fact]
     public async Task A_wrong_method_on_the_vhost_route_lists_the_real_methods()
     {
-        await using TestManagementHost host = await TestManagementHost.StartAsync();
-        using HttpClient client = host.CreateClient();
+        await using var host = await TestManagementHost.StartAsync();
+        using var client = host.CreateClient();
 
-        using HttpResponseMessage response = await client.SendAsync(
+        using var response = await client.SendAsync(
             new HttpRequestMessage(HttpMethod.Patch, "v1/vhosts"),
             Cancellation);
 
@@ -173,35 +172,35 @@ public sealed class ManagementServerTests
     [Fact]
     public async Task Concurrent_stop_calls_leave_the_server_restartable()
     {
-        await using TestManagementHost host = await TestManagementHost.StartAsync();
+        await using var host = await TestManagementHost.StartAsync();
 
         await Task.WhenAll(
             host.Management.StopAsync(Cancellation),
             host.Management.StopAsync(Cancellation));
 
         await host.Management.StartAsync(Cancellation);
-        using HttpClient client = host.CreateClient();
-        using HttpResponseMessage response = await client.GetAsync("v1/health", Cancellation);
+        using var client = host.CreateClient();
+        using var response = await client.GetAsync("v1/health", Cancellation);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 
     [Fact]
     public async Task A_stopped_server_can_start_again()
     {
-        await using TestManagementHost host = await TestManagementHost.StartAsync();
+        await using var host = await TestManagementHost.StartAsync();
 
         await host.Management.StopAsync(Cancellation);
         await host.Management.StartAsync(Cancellation);
 
-        using HttpClient client = host.CreateClient();
-        using HttpResponseMessage response = await client.GetAsync("v1/health", Cancellation);
+        using var client = host.CreateClient();
+        using var response = await client.GetAsync("v1/health", Cancellation);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 
     [Fact]
     public async Task A_second_start_is_refused()
     {
-        await using TestManagementHost host = await TestManagementHost.StartAsync();
+        await using var host = await TestManagementHost.StartAsync();
 
         await Assert.ThrowsAsync<InvalidOperationException>(
             () => host.Management.StartAsync(Cancellation));
@@ -210,7 +209,7 @@ public sealed class ManagementServerTests
     [Fact]
     public async Task A_disposed_server_cannot_start_again()
     {
-        await using TestManagementHost host = await TestManagementHost.StartAsync();
+        await using var host = await TestManagementHost.StartAsync();
 
         await host.Management.DisposeAsync();
 
@@ -221,11 +220,11 @@ public sealed class ManagementServerTests
     [Fact]
     public async Task An_empty_bearer_token_is_rejected()
     {
-        await using TestManagementHost host = await TestManagementHost.StartAsync();
-        using HttpClient client = host.CreateClient(apiKey: null);
+        await using var host = await TestManagementHost.StartAsync();
+        using var client = host.CreateClient(apiKey: null);
         client.DefaultRequestHeaders.TryAddWithoutValidation("Authorization", "Bearer    ");
 
-        using HttpResponseMessage response = await client.GetAsync("v1/health", Cancellation);
+        using var response = await client.GetAsync("v1/health", Cancellation);
 
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }
@@ -235,14 +234,14 @@ public sealed class ManagementServerTests
     {
         var sink = new ListLogSink();
         using var diagnostics = new BrokerDiagnostics("mgmt-500", sink);
-        await using TestManagementHost host = await TestManagementHost.StartAsync(
+        await using var host = await TestManagementHost.StartAsync(
             engine: new StubRouteEngine(
                 health: () => throw new InvalidOperationException("health secret-token")),
             diagnostics: diagnostics);
-        using HttpClient client = host.CreateClient();
+        using var client = host.CreateClient();
 
-        using HttpResponseMessage response = await client.GetAsync("v1/health", Cancellation);
-        using JsonDocument body = await TestManagementHost.ReadJsonAsync(response, Cancellation);
+        using var response = await client.GetAsync("v1/health", Cancellation);
+        using var body = await TestManagementHost.ReadJsonAsync(response, Cancellation);
 
         Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
         Assert.Equal("server_error", body.RootElement.GetProperty("error").GetString());
@@ -254,7 +253,7 @@ public sealed class ManagementServerTests
         Assert.DoesNotContain(
             "InvalidOperationException", body.RootElement.GetRawText(), StringComparison.Ordinal);
 
-        BrokerLogEntry entry = Assert.Single(
+        var entry = Assert.Single(
             sink.Entries, e => e.Event == BrokerLogEvent.ManagementRequestFailed);
         Assert.Equal(BrokerLogLevel.Error, entry.Level);
         Assert.Equal("management request failed", entry.Message);
@@ -267,13 +266,13 @@ public sealed class ManagementServerTests
     {
         var sink = new ThrowingLogSink();
         using var diagnostics = new BrokerDiagnostics("mgmt-500-throw", sink);
-        await using TestManagementHost host = await TestManagementHost.StartAsync(
+        await using var host = await TestManagementHost.StartAsync(
             engine: new StubRouteEngine(
                 health: () => throw new InvalidOperationException("health boom")),
             diagnostics: diagnostics);
-        using HttpClient client = host.CreateClient();
+        using var client = host.CreateClient();
 
-        using HttpResponseMessage response = await client.GetAsync("v1/health", Cancellation);
+        using var response = await client.GetAsync("v1/health", Cancellation);
 
         Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
         Assert.Equal(1, sink.FailureCalls);
@@ -290,11 +289,11 @@ public sealed class ManagementServerTests
             release.Wait();
             return new EngineHealth("custom", false, null, 0, 0, 0, null, null, null);
         });
-        await using TestManagementHost host = await TestManagementHost.StartAsync(engine: engine);
-        using HttpClient client = host.CreateClient();
+        await using var host = await TestManagementHost.StartAsync(engine: engine);
+        using var client = host.CreateClient();
 
-        Task<HttpResponseMessage> request = client.GetAsync("v1/health", Cancellation);
-        Task stop = Task.CompletedTask;
+        var request = client.GetAsync("v1/health", Cancellation);
+        var stop = Task.CompletedTask;
         try
         {
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
@@ -311,7 +310,7 @@ public sealed class ManagementServerTests
         await stop.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
         try
         {
-            using HttpResponseMessage ignored = await request.WaitAsync(
+            using var ignored = await request.WaitAsync(
                 TimeSpan.FromSeconds(5), Cancellation);
         }
         catch (Exception)
@@ -323,12 +322,12 @@ public sealed class ManagementServerTests
     [Fact]
     public async Task An_oversized_body_is_refused_before_parsing()
     {
-        await using TestManagementHost host = await TestManagementHost.StartAsync(
+        await using var host = await TestManagementHost.StartAsync(
             options => options.MaxRequestBodyBytes = 32);
-        using HttpClient client = host.CreateClient();
+        using var client = host.CreateClient();
 
         string name = new('t', 64);
-        using HttpResponseMessage response = await client.PutAsync(
+        using var response = await client.PutAsync(
             "v1/vhosts",
             TestManagementHost.Json(JsonSerializer.Serialize(new { name })),
             Cancellation);

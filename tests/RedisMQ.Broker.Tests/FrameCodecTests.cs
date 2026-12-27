@@ -22,7 +22,7 @@ public sealed class FrameCodecTests
     {
         var buffer = new ReadOnlySequence<byte>(wire);
         var frames = new List<AmqpFrame>();
-        DecodeMode mode = FrameDecoder.ReadFrames(ref buffer, frames, frameMax);
+        var mode = FrameDecoder.ReadFrames(ref buffer, frames, frameMax);
         Assert.Equal(DecodeMode.NeedMore, mode);
         Assert.Equal(0, buffer.Length); // a fully decodable buffer leaves nothing behind
         return frames;
@@ -34,7 +34,7 @@ public sealed class FrameCodecTests
     {
         Segment? head = null;
         Segment? tail = null;
-        foreach (byte[] part in parts)
+        foreach (var part in parts)
         {
             var next = new Segment(part, tail);
             if (head is null)
@@ -103,7 +103,7 @@ public sealed class FrameCodecTests
     public void WriteMethod_connection_tune_produces_golden_bytes()
     {
         byte[] args = [0x07, 0xFF, 0x00, 0x02, 0x00, 0x00, 0x00, 0x3C];
-        byte[] wire = Encode(w => FrameWriter.WriteMethod(ref w, channel: 0, classId: 10, methodId: 30, args));
+        var wire = Encode(w => FrameWriter.WriteMethod(ref w, channel: 0, classId: 10, methodId: 30, args));
 
         Assert.Equal(ConnectionTuneWire, wire);
     }
@@ -112,7 +112,7 @@ public sealed class FrameCodecTests
     public void WriteMethod_with_empty_args_yields_four_byte_payload()
     {
         // channel.close-ok carries no arguments: the payload is class + method only.
-        byte[] wire = Encode(w => FrameWriter.WriteMethod(ref w, channel: 0x0102, classId: 20, methodId: 51, args: []));
+        var wire = Encode(w => FrameWriter.WriteMethod(ref w, channel: 0x0102, classId: 20, methodId: 51, args: []));
 
         Assert.Equal(
         [
@@ -127,9 +127,9 @@ public sealed class FrameCodecTests
     [Fact]
     public void Decoded_method_frame_carries_type_channel_and_payload()
     {
-        List<AmqpFrame> frames = Decode(ConnectionTuneWire);
+        var frames = Decode(ConnectionTuneWire);
 
-        AmqpFrame frame = Assert.Single(frames);
+        var frame = Assert.Single(frames);
         Assert.Equal(AmqpFrame.FrameMethod, frame.Type);
         Assert.Equal(0, frame.Channel);
         Assert.Equal(12, frame.Payload.Length);
@@ -142,9 +142,9 @@ public sealed class FrameCodecTests
     [Fact]
     public void Heartbeat_frame_is_seven_header_bytes_with_a_frame_end()
     {
-        List<AmqpFrame> frames = Decode(HeartbeatWire);
+        var frames = Decode(HeartbeatWire);
 
-        AmqpFrame frame = Assert.Single(frames);
+        var frame = Assert.Single(frames);
         Assert.Equal(AmqpFrame.FrameHeartbeat, frame.Type);
         Assert.Equal(0, frame.Channel);
         Assert.Empty(frame.Payload.ToArray());
@@ -154,7 +154,7 @@ public sealed class FrameCodecTests
     public void Decoder_produces_consecutive_frames_from_one_buffer()
     {
         byte[] wire = [.. ConnectionTuneWire, .. HeartbeatWire];
-        List<AmqpFrame> frames = Decode(wire);
+        var frames = Decode(wire);
 
         Assert.Equal(2, frames.Count);
         Assert.Equal(AmqpFrame.FrameMethod, frames[0].Type);
@@ -178,7 +178,7 @@ public sealed class FrameCodecTests
             0x08, 0x00, 0x07, 0x00, 0x00, 0x00, 0x00, 0xCE,
         ];
 
-        List<AmqpFrame> frames = Decode(wire);
+        var frames = Decode(wire);
 
         Assert.Equal(4, frames.Count);
         Assert.Equal(AmqpFrame.FrameMethod, frames[0].Type);
@@ -197,14 +197,14 @@ public sealed class FrameCodecTests
     [Fact]
     public void Body_writing_splits_large_messages_at_frame_max_minus_overhead()
     {
-        int bodyLength = 200_000;
-        byte[] body = new byte[bodyLength];
-        for (int i = 0; i < bodyLength; i++)
+        var bodyLength = 200_000;
+        var body = new byte[bodyLength];
+        for (var i = 0; i < bodyLength; i++)
         {
             body[i] = (byte)(i % 251);
         }
 
-        byte[] wire = Encode(w => FrameWriter.WriteBody(ref w, channel: 7, body, TestFrameMax));
+        var wire = Encode(w => FrameWriter.WriteBody(ref w, channel: 7, body, TestFrameMax));
 
         // Payload cap per body frame = frame-max - 8 (the empty-frame overhead), exactly
         // like the RabbitMQ clients: 200000 = 131064 + 68936, so the first frame totals
@@ -221,7 +221,7 @@ public sealed class FrameCodecTests
         Assert.True(wire.AsSpan(7, 131064).SequenceEqual(body.AsSpan(0, 131064)));
         Assert.Equal(0xCE, wire[7 + 131064]);
 
-        int secondStart = 8 + 131064;
+        var secondStart = 8 + 131064;
         Assert.Equal(0x03, wire[secondStart]);
         Assert.Equal(0x00, wire[secondStart + 1]);
         Assert.Equal(0x07, wire[secondStart + 2]);
@@ -237,7 +237,7 @@ public sealed class FrameCodecTests
     public void Body_writing_within_frame_max_is_a_single_frame()
     {
         byte[] body = [0x11, 0x22, 0x33];
-        byte[] wire = Encode(w => FrameWriter.WriteBody(ref w, channel: 1, body, TestFrameMax));
+        var wire = Encode(w => FrameWriter.WriteBody(ref w, channel: 1, body, TestFrameMax));
 
         Assert.Equal([0x03, 0x00, 0x01, 0x00, 0x00, 0x00, 0x03, 0x11, 0x22, 0x33, 0xCE], wire);
     }
@@ -245,7 +245,7 @@ public sealed class FrameCodecTests
     [Fact]
     public void Empty_body_writes_no_body_frames()
     {
-        byte[] wire = Encode(w => FrameWriter.WriteBody(ref w, channel: 0, body: [], TestFrameMax));
+        var wire = Encode(w => FrameWriter.WriteBody(ref w, channel: 0, body: [], TestFrameMax));
 
         Assert.Empty(wire); // an empty body is carried by the content header alone
     }
@@ -253,19 +253,19 @@ public sealed class FrameCodecTests
     [Fact]
     public void Decoded_body_frames_reassemble_the_original_body()
     {
-        byte[] body = new byte[300];
-        for (int i = 0; i < body.Length; i++)
+        var body = new byte[300];
+        for (var i = 0; i < body.Length; i++)
         {
             body[i] = (byte)(i * 7);
         }
 
-        byte[] wire = Encode(w => FrameWriter.WriteBody(ref w, channel: 0, body, frameMax: 64));
+        var wire = Encode(w => FrameWriter.WriteBody(ref w, channel: 0, body, frameMax: 64));
 
         // payload cap = 64 - 8 = 56: 300 bytes split into 5 full frames plus a 20-byte tail
-        List<AmqpFrame> frames = Decode(wire, frameMax: 64);
+        var frames = Decode(wire, frameMax: 64);
 
         Assert.Equal(6, frames.Count);
-        for (int i = 0; i < frames.Count; i++)
+        for (var i = 0; i < frames.Count; i++)
         {
             Assert.Equal(AmqpFrame.FrameBody, frames[i].Type);
             Assert.Equal(0, frames[i].Channel);
@@ -273,7 +273,7 @@ public sealed class FrameCodecTests
         }
 
         var reassembled = new List<byte>();
-        foreach (AmqpFrame frame in frames)
+        foreach (var frame in frames)
         {
             reassembled.AddRange(frame.Payload.ToArray());
         }
@@ -287,9 +287,9 @@ public sealed class FrameCodecTests
     public void Content_header_encode_uses_the_headers_bit_when_content_type_is_null()
     {
         var headers = new FieldTable([new KeyValuePair<string, FieldValue>("a", FieldValue.From(5))]);
-        byte[] tableWire = Encode(w => w.WriteFieldTable(headers));
+        var tableWire = Encode(w => w.WriteFieldTable(headers));
 
-        byte[] content = Encode(w => ContentHeaderCodec.Write(w, classId: 60, bodySize: 8, new ContentProperties(Headers: headers)));
+        var content = Encode(w => ContentHeaderCodec.Write(w, classId: 60, bodySize: 8, new ContentProperties(Headers: headers)));
 
         Assert.Equal(
         [
@@ -306,7 +306,7 @@ public sealed class FrameCodecTests
     {
         // A single-property list terminates the flag list: the low bit of the only
         // flag word is the continuation/stop marker and must stay clear.
-        byte[] content = Encode(w => ContentHeaderCodec.Write(w, classId: 60, bodySize: 0, new ContentProperties(ContentType: "text/plain")));
+        var content = Encode(w => ContentHeaderCodec.Write(w, classId: 60, bodySize: 0, new ContentProperties(ContentType: "text/plain")));
 
         Assert.Equal(0x80, content[12]); // flag word high byte: contentType (bit 15)
         Assert.Equal(0x00, content[13]); // low byte zero: no continuation flag word follows
@@ -335,14 +335,14 @@ public sealed class FrameCodecTests
             AppId: "redis-mq",
             ClusterId: "rabbit@cluster");
 
-        byte[] content = Encode(w => ContentHeaderCodec.Write(w, classId: 60, bodySize: 0x1234, source));
+        var content = Encode(w => ContentHeaderCodec.Write(w, classId: 60, bodySize: 0x1234, source));
 
         // every one of the 14 standard flags is set: bits 15..2 => 0xFFFC
         Assert.Equal(0xFF, content[12]);
         Assert.Equal(0xFC, content[13]);
 
         var reader = new ByteReader(content);
-        ContentHeader decoded = ContentHeaderCodec.Read(ref reader);
+        var decoded = ContentHeaderCodec.Read(ref reader);
 
         Assert.Equal(60, decoded.ClassId);
         Assert.Equal(0, decoded.Weight);
@@ -364,7 +364,7 @@ public sealed class FrameCodecTests
         Assert.Equal(content.Length, reader.Offset);
 
         // re-encoding the decoded header is byte-identical (flags and field order hold)
-        byte[] reencoded = Encode(w => ContentHeaderCodec.Write(w, decoded.ClassId, decoded.BodySize, decoded.Properties));
+        var reencoded = Encode(w => ContentHeaderCodec.Write(w, decoded.ClassId, decoded.BodySize, decoded.Properties));
         Assert.Equal(content, reencoded);
     }
 
@@ -382,7 +382,7 @@ public sealed class FrameCodecTests
         ];
 
         var reader = new ByteReader(content);
-        ContentHeader decoded = ContentHeaderCodec.Read(ref reader);
+        var decoded = ContentHeaderCodec.Read(ref reader);
 
         Assert.Equal(60, decoded.ClassId);
         Assert.Null(decoded.Properties.ContentType);
@@ -434,7 +434,7 @@ public sealed class FrameCodecTests
     public void WriteContentHeader_wraps_the_header_payload_in_a_frame()
     {
         var headers = new FieldTable([new KeyValuePair<string, FieldValue>("a", FieldValue.From(5))]);
-        byte[] tableWire = Encode(w => w.WriteFieldTable(headers));
+        var tableWire = Encode(w => w.WriteFieldTable(headers));
         byte[] content =
         [
             0x00, 0x3C,                                     // class 60
@@ -444,13 +444,13 @@ public sealed class FrameCodecTests
             .. tableWire,
         ];
 
-        byte[] wire = Encode(w => FrameWriter.WriteContentHeader(ref w, channel: 0, classId: 60, bodySize: 8, new ContentProperties(Headers: headers)));
+        var wire = Encode(w => FrameWriter.WriteContentHeader(ref w, channel: 0, classId: 60, bodySize: 8, new ContentProperties(Headers: headers)));
 
         Assert.Equal([0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x19, .. content, 0xCE], wire);
         Assert.Equal(content.Length, wire.Length - 8); // size field counts the payload only
 
-        List<AmqpFrame> frames = Decode(wire);
-        AmqpFrame frame = Assert.Single(frames);
+        var frames = Decode(wire);
+        var frame = Assert.Single(frames);
         Assert.Equal(AmqpFrame.FrameHeader, frame.Type);
     }
 
@@ -461,18 +461,18 @@ public sealed class FrameCodecTests
     {
         var buffered = new List<byte>();
         var frames = new List<AmqpFrame>();
-        int chunkWithFirstFrame = -1;
+        var chunkWithFirstFrame = -1;
 
-        for (int chunkStart = 0; chunkStart < ConnectionTuneWire.Length; chunkStart += 3)
+        for (var chunkStart = 0; chunkStart < ConnectionTuneWire.Length; chunkStart += 3)
         {
-            int take = Math.Min(3, ConnectionTuneWire.Length - chunkStart);
-            for (int j = 0; j < take; j++)
+            var take = Math.Min(3, ConnectionTuneWire.Length - chunkStart);
+            for (var j = 0; j < take; j++)
             {
                 buffered.Add(ConnectionTuneWire[chunkStart + j]);
             }
 
             var buffer = new ReadOnlySequence<byte>(buffered.ToArray());
-            DecodeMode mode = FrameDecoder.ReadFrames(ref buffer, frames, TestFrameMax);
+            var mode = FrameDecoder.ReadFrames(ref buffer, frames, TestFrameMax);
 
             buffered.Clear();
             buffered.AddRange(buffer.ToArray());
@@ -496,9 +496,9 @@ public sealed class FrameCodecTests
     {
         var frames = new List<AmqpFrame>();
 
-        byte[] head = HeartbeatWire[..^1]; // everything but the frame-end byte
+        var head = HeartbeatWire[..^1]; // everything but the frame-end byte
         var buffer = new ReadOnlySequence<byte>(head);
-        DecodeMode mode = FrameDecoder.ReadFrames(ref buffer, frames, TestFrameMax);
+        var mode = FrameDecoder.ReadFrames(ref buffer, frames, TestFrameMax);
 
         Assert.Equal(DecodeMode.NeedMore, mode);
         Assert.Empty(frames);
@@ -526,7 +526,7 @@ public sealed class FrameCodecTests
             methodAndHeartbeat[15..24],
             methodAndHeartbeat[24..]);
         var frames = new List<AmqpFrame>();
-        DecodeMode mode = FrameDecoder.ReadFrames(ref buffer, frames, TestFrameMax);
+        var mode = FrameDecoder.ReadFrames(ref buffer, frames, TestFrameMax);
 
         Assert.Equal(DecodeMode.NeedMore, mode);
         Assert.Equal(2, frames.Count);
@@ -550,10 +550,10 @@ public sealed class FrameCodecTests
 
         // feed the remaining 5 bytes as a third segment
         var remainder = buffer.ToArray();
-        byte[] tail = wire[23..];
+        var tail = wire[23..];
         byte[] merged = [.. remainder, .. tail];
         buffer = new ReadOnlySequence<byte>(merged);
-        DecodeMode mode = FrameDecoder.ReadFrames(ref buffer, frames, TestFrameMax);
+        var mode = FrameDecoder.ReadFrames(ref buffer, frames, TestFrameMax);
 
         Assert.Equal(DecodeMode.NeedMore, mode);
         Assert.Equal(2, frames.Count);
@@ -565,7 +565,7 @@ public sealed class FrameCodecTests
     [Fact]
     public void Wrong_frame_end_byte_throws_the_hard_error()
     {
-        byte[] wire = [.. HeartbeatWire[..^1], (byte)0x00];
+        byte[] wire = [.. HeartbeatWire[..^1], 0x00];
 
         Assert.Throws<AmqpProtocolException>(() => Decode(wire));
     }

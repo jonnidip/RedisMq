@@ -15,10 +15,10 @@ public sealed class BrokerListenersTests
     [Fact]
     public async Task Factory_returns_plain_only_when_tls_is_disabled()
     {
-        IReadOnlyList<IListenerTransport> listeners = BrokerListeners.Create(PlainOptions());
+        var listeners = BrokerListeners.Create(PlainOptions());
         try
         {
-            IListenerTransport listener = Assert.Single(listeners);
+            var listener = Assert.Single(listeners);
             Assert.IsType<SocketListener>(listener);
             Assert.True(listener.AnnouncedPort > 0);
         }
@@ -32,10 +32,10 @@ public sealed class BrokerListenersTests
     public async Task Factory_returns_both_when_tls_is_enabled()
     {
         using var certs = new TestCertificates();
-        BrokerServerOptions options = PlainOptions();
+        var options = PlainOptions();
         options.Tls = TlsOptions(certs);
 
-        IReadOnlyList<IListenerTransport> listeners = BrokerListeners.Create(options);
+        var listeners = BrokerListeners.Create(options);
         try
         {
             Assert.Equal(2, listeners.Count);
@@ -54,10 +54,10 @@ public sealed class BrokerListenersTests
     [Fact]
     public async Task Factory_returns_no_plaintext_when_port_is_minus_one()
     {
-        BrokerServerOptions options = PlainOptions();
+        var options = PlainOptions();
         options.Port = -1;
 
-        IReadOnlyList<IListenerTransport> listeners = BrokerListeners.Create(options);
+        var listeners = BrokerListeners.Create(options);
         try
         {
             Assert.Empty(listeners);
@@ -79,7 +79,7 @@ public sealed class BrokerListenersTests
             port = ((IPEndPoint)probe.LocalEndpoint).Port;
         }
 
-        BrokerServerOptions options = PlainOptions();
+        var options = PlainOptions();
         options.Port = port;
         options.Tls = TlsOptions(certs);
         options.Tls.Port = port;
@@ -87,7 +87,7 @@ public sealed class BrokerListenersTests
         Assert.Throws<SocketException>(() => BrokerListeners.Create(options));
 
         options.Tls.Enabled = false;
-        IReadOnlyList<IListenerTransport> listeners = BrokerListeners.Create(options);
+        var listeners = BrokerListeners.Create(options);
         try
         {
             Assert.Equal(port, Assert.Single(listeners).AnnouncedPort);
@@ -102,23 +102,23 @@ public sealed class BrokerListenersTests
     public async Task Multi_listener_server_accepts_on_both_ports()
     {
         using var certs = new TestCertificates();
-        BrokerServerOptions options = PlainOptions();
+        var options = PlainOptions();
         options.Tls = TlsOptions(certs);
 
-        IReadOnlyList<IListenerTransport> listeners = BrokerListeners.Create(options);
+        var listeners = BrokerListeners.Create(options);
         var server = new AmqpBrokerServer(options, new InMemoryEngine(options.Vhosts), listeners);
         await server.StartAsync();
         try
         {
-            int plainPort = listeners.OfType<SocketListener>().Single().AnnouncedPort;
-            int tlsPort = listeners.OfType<TlsSocketListener>().Single().AnnouncedPort;
+            var plainPort = listeners.OfType<SocketListener>().Single().AnnouncedPort;
+            var tlsPort = listeners.OfType<TlsSocketListener>().Single().AnnouncedPort;
 
             using (var plain = new TcpClient())
             {
                 await plain.ConnectAsync(
                     IPAddress.Loopback, plainPort, TestContext.Current.CancellationToken);
                 await SendProtocolHeaderAsync(plain.GetStream());
-                (byte type, byte[] payload) = await ReadFrameAsync(plain.GetStream());
+                var (type, payload) = await ReadFrameAsync(plain.GetStream());
                 AssertConnectionStart(type, payload);
             }
 
@@ -126,12 +126,12 @@ public sealed class BrokerListenersTests
             {
                 await tcp.ConnectAsync(
                     IPAddress.Loopback, tlsPort, TestContext.Current.CancellationToken);
-                using var ssl = new SslStream(tcp.GetStream(), leaveInnerStreamOpen: false, (_, _, _, _) => true);
+                await using var ssl = new SslStream(tcp.GetStream(), leaveInnerStreamOpen: false, (_, _, _, _) => true);
                 await ssl.AuthenticateAsClientAsync(
                     new SslClientAuthenticationOptions { TargetHost = "localhost" },
                     TestContext.Current.CancellationToken);
                 await SendProtocolHeaderAsync(ssl);
-                (byte type, byte[] payload) = await ReadFrameAsync(ssl);
+                var (type, payload) = await ReadFrameAsync(ssl);
                 AssertConnectionStart(type, payload);
             }
         }
@@ -145,12 +145,12 @@ public sealed class BrokerListenersTests
     [Fact]
     public async Task Starting_the_server_twice_is_refused()
     {
-        BrokerServerOptions options = PlainOptions();
+        var options = PlainOptions();
         var server = new AmqpBrokerServer(options, new InMemoryEngine(options.Vhosts));
         await server.StartAsync();
         try
         {
-            InvalidOperationException error = await Assert.ThrowsAsync<InvalidOperationException>(
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(
                 () => server.StartAsync());
             Assert.Equal("The server is already started", error.Message);
             Assert.True(server.GetHealth().Live);
@@ -164,7 +164,7 @@ public sealed class BrokerListenersTests
     [Fact]
     public async Task Single_listener_constructor_still_starts_one_loop()
     {
-        BrokerServerOptions options = PlainOptions();
+        var options = PlainOptions();
         var listener = new SocketListener(options.Port);
         var server = new AmqpBrokerServer(options, new InMemoryEngine(options.Vhosts), listener);
         await server.StartAsync();
@@ -174,7 +174,7 @@ public sealed class BrokerListenersTests
             await tcp.ConnectAsync(
                 IPAddress.Loopback, listener.AnnouncedPort, TestContext.Current.CancellationToken);
             await SendProtocolHeaderAsync(tcp.GetStream());
-            (byte type, byte[] payload) = await ReadFrameAsync(tcp.GetStream());
+            var (type, payload) = await ReadFrameAsync(tcp.GetStream());
             AssertConnectionStart(type, payload);
         }
         finally
@@ -204,7 +204,7 @@ public sealed class BrokerListenersTests
 
     private static async Task DisposeAsync(IEnumerable<IListenerTransport> listeners)
     {
-        foreach (IListenerTransport listener in listeners)
+        foreach (var listener in listeners)
         {
             if (listener is IAsyncDisposable disposable)
             {
@@ -219,10 +219,10 @@ public sealed class BrokerListenersTests
 
     private static async Task<(byte Type, byte[] Payload)> ReadFrameAsync(Stream stream)
     {
-        byte[] header = new byte[7];
+        var header = new byte[7];
         await stream.ReadExactlyAsync(header, TestContext.Current.CancellationToken);
-        int size = (header[3] << 24) | (header[4] << 16) | (header[5] << 8) | header[6];
-        byte[] payload = new byte[size + 1]; // payload plus the frame-end octet
+        var size = (header[3] << 24) | (header[4] << 16) | (header[5] << 8) | header[6];
+        var payload = new byte[size + 1]; // payload plus the frame-end octet
         await stream.ReadExactlyAsync(payload, TestContext.Current.CancellationToken);
         Assert.Equal(0xCE, payload[^1]);
         return (header[0], payload[..size]);

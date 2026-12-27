@@ -89,8 +89,8 @@ public sealed partial class RedisStreamRouteEngine
     private async Task EnsureConsumerGroupAsync(string vhost, string queue)
     {
         ArgumentNullException.ThrowIfNull(_redis);
-        string streamKey = RedisKeys.QueueKey(vhost, queue);
-        string groupName = ConsumerGroupName(vhost, queue);
+        var streamKey = RedisKeys.QueueKey(vhost, queue);
+        var groupName = ConsumerGroupName(vhost, queue);
         try
         {
             await _redis.ExecuteAsync(
@@ -145,10 +145,10 @@ public sealed partial class RedisStreamRouteEngine
             return;
         }
 
-        foreach (string vhost in VhostsSnapshot())
+        foreach (var vhost in VhostsSnapshot())
         {
             string[] queues = [.. _memory.QueueNamesOfVhost(vhost)];
-            foreach (string queueName in queues)
+            foreach (var queueName in queues)
             {
                 ct.ThrowIfCancellationRequested();
                 try
@@ -175,7 +175,7 @@ public sealed partial class RedisStreamRouteEngine
     private void RecordReclaimFailure(string vhost, string queue, Exception ex)
     {
         Interlocked.Increment(ref _reclaimFailures);
-        string error = SanitizeMirrorError(ex);
+        var error = SanitizeMirrorError(ex);
         lock (_healthLock)
         {
             _lastReclaimFailureUtc = DateTimeOffset.UtcNow;
@@ -203,11 +203,11 @@ public sealed partial class RedisStreamRouteEngine
     private async Task ReclaimQueueAsync(string vhost, string queue, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(_redis);
-        string streamKey = RedisKeys.QueueKey(vhost, queue);
-        string groupName = ConsumerGroupName(vhost, queue);
+        var streamKey = RedisKeys.QueueKey(vhost, queue);
+        var groupName = ConsumerGroupName(vhost, queue);
 
         const int readBatch = 64;
-        for (int page = 0; page < 8; page++)
+        for (var page = 0; page < 8; page++)
         {
             ct.ThrowIfCancellationRequested();
             RedisResult? read;
@@ -228,7 +228,7 @@ public sealed partial class RedisStreamRouteEngine
                 break;
             }
 
-            int processed = ReplayReadEntries(vhost, queue, read);
+            var processed = ReplayReadEntries(vhost, queue, read);
             if (processed < readBatch)
             {
                 break;
@@ -240,10 +240,10 @@ public sealed partial class RedisStreamRouteEngine
 
     private int ReplayReadEntries(string vhost, string queue, RedisResult result)
     {
-        int processed = 0;
-        for (int i = 0; i < result.Length; i++)
+        var processed = 0;
+        for (var i = 0; i < result.Length; i++)
         {
-            RedisResult streamReply = result[i];
+            var streamReply = result[i];
             if (streamReply.IsNull || streamReply.Length < 2)
             {
                 continue;
@@ -264,31 +264,31 @@ public sealed partial class RedisStreamRouteEngine
             return 0;
         }
 
-        int processed = 0;
-        for (int i = 0; i < entries.Length; i++)
+        var processed = 0;
+        for (var i = 0; i < entries.Length; i++)
         {
-            RedisResult entry = entries[i];
+            var entry = entries[i];
             if (entry.IsNull || entry.Length < 2)
             {
                 continue;
             }
 
-            string? id = entry[0].ToString();
-            RedisResult fieldsResult = entry[1];
+            var id = entry[0].ToString();
+            var fieldsResult = entry[1];
             if (string.IsNullOrEmpty(id) || fieldsResult.IsNull)
             {
                 continue;
             }
 
-            int fieldCount = fieldsResult.Length;
+            var fieldCount = fieldsResult.Length;
             var dict = new Dictionary<string, string>(StringComparer.Ordinal);
-            for (int k = 0; k + 1 < fieldCount; k += 2)
+            for (var k = 0; k + 1 < fieldCount; k += 2)
             {
                 dict[fieldsResult[k].ToString() ?? string.Empty] =
                     fieldsResult[k + 1].ToString() ?? string.Empty;
             }
 
-            EnvelopeRecord record = StreamCodec.DecodeEnqueue(
+            var record = StreamCodec.DecodeEnqueue(
                 dict.Select(kv => (kv.Key, kv.Value)).ToList());
             if (_memory.ContainsEnvelope(vhost, queue, record.EnvelopeId))
             {
@@ -327,66 +327,52 @@ public sealed partial class RedisStreamRouteEngine
         string vhost, string queue, string groupName, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(_redis);
-        string streamKey = RedisKeys.QueueKey(vhost, queue);
-        long minIdleMs = Math.Max(1, (long)_mirrorPolicy.ReclaimInterval.TotalMilliseconds);
-        string minIdle = minIdleMs.ToString(CultureInfo.InvariantCulture);
+        var redis = _redis;
+        var streamKey = RedisKeys.QueueKey(vhost, queue);
+        var minIdleMs = Math.Max(1, (long)_mirrorPolicy.ReclaimInterval.TotalMilliseconds);
+        var minIdle = minIdleMs.ToString(CultureInfo.InvariantCulture);
 
-        bool useAutoClaim = string.Equals(
+        var useAutoClaim = string.Equals(
             _capabilities?.ReclaimCommand, "XAUTOCLAIM", StringComparison.OrdinalIgnoreCase);
         if (useAutoClaim)
         {
-            string cursor = "0-0";
-            for (int page = 0; page < 10; page++)
-            {
-                ct.ThrowIfCancellationRequested();
-                RedisResult? claimed;
-                try
-                {
-                    claimed = await _redis.ExecuteAsync(
-                        "XAUTOCLAIM", streamKey, groupName, _reclaimConsumerName,
-                        minIdle, cursor, "COUNT", 100);
-                }
-                catch (RedisServerException ex) when (IsNoGroup(ex))
-                {
-                    RequestConsumerGroup(vhost, queue);
-                    return;
-                }
-
-                if (claimed is null || claimed.IsNull || claimed.Length < 2)
-                {
-                    break;
-                }
-
-                ReplayEntries(vhost, queue, claimed[1]);
-                string next = claimed[0].ToString() ?? string.Empty;
-                if (string.IsNullOrEmpty(next) || next == "0-0")
-                {
-                    break;
-                }
-
-                cursor = next;
-            }
+            await ReclaimWithAutoClaimAsync(redis, vhost, queue, groupName, ct, streamKey, minIdle);
 
             return;
         }
 
+        var idleIds = await GetIdlePendingStreamIdsAsync(
+            redis, vhost, queue, groupName, minIdleMs, ct);
+        if (idleIds is null)
+        {
+            return;
+        }
+
+        const int claimChunkSize = 100;
+        await ClaimIdleStreamIdsAsync(
+            redis, vhost, queue, groupName, ct, idleIds, claimChunkSize, streamKey, minIdle);
+    }
+
+    private async Task<List<RedisValue>?> GetIdlePendingStreamIdsAsync(
+        IDatabase redis, string vhost, string queue, string groupName, long minIdleMs, CancellationToken ct)
+    {
         List<RedisValue> idleIds = [];
         const int pendingPageSize = 100;
-        string pendingCursor = "-";
-        for (int page = 0; page < 8; page++)
+        var pendingCursor = "-";
+        for (var page = 0; page < 8; page++)
         {
             ct.ThrowIfCancellationRequested();
-            string start = pendingCursor == "-" ? "-" : $"({pendingCursor}";
+            var start = pendingCursor == "-" ? "-" : $"({pendingCursor}";
             RedisResult? pending;
             try
             {
-                pending = await _redis.ExecuteAsync(
-                    "XPENDING", streamKey, groupName, start, "+", pendingPageSize);
+                pending = await redis.ExecuteAsync(
+                    "XPENDING", RedisKeys.QueueKey(vhost, queue), groupName, start, "+", pendingPageSize);
             }
             catch (RedisServerException ex) when (IsNoGroup(ex))
             {
                 RequestConsumerGroup(vhost, queue);
-                return;
+                return null;
             }
 
             if (pending is null || pending.IsNull)
@@ -394,34 +380,7 @@ public sealed partial class RedisStreamRouteEngine
                 break;
             }
 
-            int entriesOnPage = 0;
-            string lastId = string.Empty;
-            for (int i = 0; i < pending.Length; i++)
-            {
-                RedisResult entry = pending[i];
-                if (entry.IsNull || entry.Length < 3)
-                {
-                    continue;
-                }
-
-                string id = entry[0].ToString();
-                if (string.IsNullOrEmpty(id))
-                {
-                    continue;
-                }
-
-                entriesOnPage++;
-                lastId = id;
-                if (long.TryParse(
-                        entry[2].ToString(),
-                        NumberStyles.Integer,
-                        CultureInfo.InvariantCulture,
-                        out long idleMs)
-                    && idleMs >= minIdleMs)
-                {
-                    idleIds.Add((RedisValue)id);
-                }
-            }
+            var entriesOnPage = CollectIdlePendingEntries(minIdleMs, pending, idleIds, out var lastId);
 
             if (entriesOnPage < pendingPageSize
                 || string.IsNullOrEmpty(lastId)
@@ -433,17 +392,56 @@ public sealed partial class RedisStreamRouteEngine
             pendingCursor = lastId;
         }
 
-        const int claimChunkSize = 100;
-        for (int offset = 0; offset < idleIds.Count; offset += claimChunkSize)
+        return idleIds;
+    }
+
+    private static int CollectIdlePendingEntries(long minIdleMs, RedisResult pending, List<RedisValue> idleIds, out string lastId)
+    {
+        var entriesOnPage = 0;
+        lastId = string.Empty;
+        for (var i = 0; i < pending.Length; i++)
+        {
+            var entry = pending[i];
+            if (entry.IsNull || entry.Length < 3)
+            {
+                continue;
+            }
+
+            var id = entry[0].ToString();
+            if (string.IsNullOrEmpty(id))
+            {
+                continue;
+            }
+
+            entriesOnPage++;
+            lastId = id;
+            if (long.TryParse(
+                    entry[2].ToString(),
+                    NumberStyles.Integer,
+                    CultureInfo.InvariantCulture,
+                    out var idleMs)
+                && idleMs >= minIdleMs)
+            {
+                idleIds.Add((RedisValue)id);
+            }
+        }
+
+        return entriesOnPage;
+    }
+
+    private async Task ClaimIdleStreamIdsAsync(IDatabase redis, string vhost, string queue, string groupName, CancellationToken ct,
+        List<RedisValue> idleIds, int claimChunkSize, string streamKey, string minIdle)
+    {
+        for (var offset = 0; offset < idleIds.Count; offset += claimChunkSize)
         {
             ct.ThrowIfCancellationRequested();
-            int count = Math.Min(claimChunkSize, idleIds.Count - offset);
-            object[] args = new object[4 + count];
+            var count = Math.Min(claimChunkSize, idleIds.Count - offset);
+            var args = new object[4 + count];
             args[0] = streamKey;
             args[1] = groupName;
             args[2] = _reclaimConsumerName;
             args[3] = minIdle;
-            for (int i = 0; i < count; i++)
+            for (var i = 0; i < count; i++)
             {
                 args[4 + i] = idleIds[offset + i].ToString();
             }
@@ -451,7 +449,7 @@ public sealed partial class RedisStreamRouteEngine
             RedisResult? claimed;
             try
             {
-                claimed = await _redis.ExecuteAsync("XCLAIM", args);
+                claimed = await redis.ExecuteAsync("XCLAIM", args);
             }
             catch (RedisServerException ex) when (IsNoGroup(ex))
             {
@@ -466,6 +464,42 @@ public sealed partial class RedisStreamRouteEngine
         }
     }
 
+    private async Task ReclaimWithAutoClaimAsync(IDatabase redis, string vhost, string queue, string groupName, CancellationToken ct,
+        string streamKey, string minIdle)
+    {
+        var cursor = "0-0";
+        for (var page = 0; page < 10; page++)
+        {
+            ct.ThrowIfCancellationRequested();
+            RedisResult? claimed;
+            try
+            {
+                claimed = await redis.ExecuteAsync(
+                    "XAUTOCLAIM", streamKey, groupName, _reclaimConsumerName,
+                    minIdle, cursor, "COUNT", 100);
+            }
+            catch (RedisServerException ex) when (IsNoGroup(ex))
+            {
+                RequestConsumerGroup(vhost, queue);
+                return;
+            }
+
+            if (claimed is null || claimed.IsNull || claimed.Length < 2)
+            {
+                break;
+            }
+
+            ReplayEntries(vhost, queue, claimed[1]);
+            var next = claimed[0].ToString() ?? string.Empty;
+            if (string.IsNullOrEmpty(next) || next == "0-0")
+            {
+                break;
+            }
+
+            cursor = next;
+        }
+    }
+
     /// <summary>Issues XCLAIM for the explicit stream ids carried by a
     /// <see cref="WriteCommandKind.XClaim"/> command, transferring them to this
     /// engine's reclaim consumer. NOGROUP re-queues consumer-group creation.</summary>
@@ -477,16 +511,16 @@ public sealed partial class RedisStreamRouteEngine
             return;
         }
 
-        string vhost = command.Vhost ?? string.Empty;
-        string queue = command.Queue ?? string.Empty;
-        string streamKey = RedisKeys.QueueKey(vhost, queue);
-        string groupName = ConsumerGroupName(vhost, queue);
-        object[] args = new object[4 + streamIds.Length];
+        var vhost = command.Vhost ?? string.Empty;
+        var queue = command.Queue ?? string.Empty;
+        var streamKey = RedisKeys.QueueKey(vhost, queue);
+        var groupName = ConsumerGroupName(vhost, queue);
+        var args = new object[4 + streamIds.Length];
         args[0] = streamKey;
         args[1] = groupName;
         args[2] = _reclaimConsumerName;
         args[3] = "0";
-        for (int i = 0; i < streamIds.Length; i++)
+        for (var i = 0; i < streamIds.Length; i++)
         {
             args[4 + i] = streamIds[i];
         }
@@ -517,7 +551,7 @@ public sealed partial class RedisStreamRouteEngine
                     continue;
                 }
 
-                long next = Interlocked.Read(ref _nextResyncTicks);
+                var next = Interlocked.Read(ref _nextResyncTicks);
                 if (next != 0 && DateTimeOffset.UtcNow.UtcTicks < next)
                 {
                     continue;
@@ -575,7 +609,7 @@ public sealed partial class RedisStreamRouteEngine
         }
         else if (command.Kind == WriteCommandKind.Delta && command.Batch is not null)
         {
-            foreach (WriteCommand child in command.Batch)
+            foreach (var child in command.Batch)
             {
                 RecordDeletedQueues(child);
             }
@@ -588,7 +622,7 @@ public sealed partial class RedisStreamRouteEngine
     /// replays the untouched topology stream.</summary>
     private async Task ProcessResyncAsync(CancellationToken ct)
     {
-        long version = Interlocked.Read(ref _topologyVersion);
+        var version = Interlocked.Read(ref _topologyVersion);
         try
         {
             if (ResyncOverrideForTest is { } resync)
@@ -630,11 +664,11 @@ public sealed partial class RedisStreamRouteEngine
         }
         catch (Exception ex)
         {
-            int attempts = Interlocked.Increment(ref _resyncAttempts);
+            var attempts = Interlocked.Increment(ref _resyncAttempts);
             Interlocked.Exchange(
                 ref _nextResyncTicks,
                 DateTimeOffset.UtcNow.Add(ResyncBackoff(attempts)).UtcTicks);
-            string error = SanitizeMirrorError(ex);
+            var error = SanitizeMirrorError(ex);
             lock (_healthLock)
             {
                 _lastError = error;
@@ -668,50 +702,50 @@ public sealed partial class RedisStreamRouteEngine
     {
         ArgumentNullException.ThrowIfNull(_redis);
         ct.ThrowIfCancellationRequested();
-        TopologySnapshot snapshot = _memory.SnapshotTopology();
+        var snapshot = _memory.SnapshotTopology();
 
-        foreach (string vhost in VhostsSnapshot())
+        foreach (var vhost in VhostsSnapshot())
         {
             ct.ThrowIfCancellationRequested();
-            string tempKey = RedisKeys.TopologyResyncKey(vhost);
-            string liveKey = RedisKeys.TopologyKey(vhost);
+            var tempKey = RedisKeys.TopologyResyncKey(vhost);
+            var liveKey = RedisKeys.TopologyKey(vhost);
             await _redis.KeyDeleteAsync(tempKey);
 
-            int written = 0;
-            foreach (ExchangeInfo exchange in snapshot.Exchanges)
+            var written = 0;
+            foreach (var exchange in snapshot.Exchanges)
             {
                 if (exchange.Vhost != vhost)
                 {
                     continue;
                 }
 
-                WriteCommand command = WriteCommand.DeclareExchange(
+                var command = WriteCommand.DeclareExchange(
                     exchange.Vhost, exchange.Name, exchange.Type,
                     exchange.Durable, exchange.AutoDelete, exchange.Internal);
                 await _redis.StreamAddAsync(tempKey, ToEntries(command.ToStreamFields()));
                 written++;
             }
 
-            foreach (QueueInfo queue in snapshot.Queues)
+            foreach (var queue in snapshot.Queues)
             {
                 if (queue.Vhost != vhost)
                 {
                     continue;
                 }
 
-                WriteCommand command = ToDeclareQueueCommand(queue);
+                var command = ToDeclareQueueCommand(queue);
                 await _redis.StreamAddAsync(tempKey, ToEntries(command.ToStreamFields()));
                 written++;
             }
 
-            foreach (BindingSnapshot binding in snapshot.Bindings)
+            foreach (var binding in snapshot.Bindings)
             {
                 if (binding.Vhost != vhost)
                 {
                     continue;
                 }
 
-                WriteCommand command = WriteCommand.Bind(
+                var command = WriteCommand.Bind(
                     binding.Vhost, binding.Exchange, binding.Queue, binding.RoutingKey, binding.Arguments);
                 await _redis.StreamAddAsync(tempKey, ToEntries(command.ToStreamFields()));
                 written++;
@@ -734,7 +768,7 @@ public sealed partial class RedisStreamRouteEngine
             deleted = [.. _deletedQueues];
         }
 
-        foreach ((string vhost, string queue) in deleted)
+        foreach (var (vhost, queue) in deleted)
         {
             ct.ThrowIfCancellationRequested();
             if (snapshot.Queues.Any(candidate =>
@@ -756,7 +790,7 @@ public sealed partial class RedisStreamRouteEngine
             queue.Exclusive,
             queue.AutoDelete,
             queue.MaxLength,
-            queue.Expiration is TimeSpan idle
+            queue.Expiration is { } idle
                 ? (int)Math.Clamp(idle.TotalMilliseconds, 0, int.MaxValue)
                 : null,
             queue.DeadLetterExchange,

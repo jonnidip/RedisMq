@@ -1,5 +1,3 @@
-using System;
-using System.Linq;
 using RedisMQ.Broker.Codec;
 using RedisMQ.Broker.Diagnostics;
 using RedisMQ.Broker.Memory;
@@ -21,7 +19,7 @@ public sealed class EngineObservabilityTests
         engine.Enqueue("/", "q", new ContentProperties(), [1], "", "q");
         engine.Enqueue("/", "q", new ContentProperties(), [2], "", "q");
 
-        MeasurementRecord dropped = Assert.Single(
+        var dropped = Assert.Single(
             meter.For("redismq.messages.dropped"),
             r => r.Tags["broker.instance"] is "eng1");
         Assert.Equal("max_length", dropped.Tags["reason"]);
@@ -63,7 +61,7 @@ public sealed class EngineObservabilityTests
 
         engine.Requeue("/", "q", message);
 
-        MeasurementRecord dead = Assert.Single(
+        var dead = Assert.Single(
             meter.For("redismq.messages.deadlettered"),
             r => r.Tags["broker.instance"] is "eng3");
         Assert.Equal("delivery_limit", dead.Tags["reason"]);
@@ -117,7 +115,7 @@ public sealed class EngineObservabilityTests
                 FieldValue.From(Death("source", "rejected", 1, DateTimeOffset.UtcNow.AddSeconds(-1), "ex")))),
         ]);
         engine.Enqueue("/", "source", new ContentProperties(Headers: headers), [1], "ex", "rk");
-        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "source", out InMemoryMessage? claimed, out _));
+        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "source", out var claimed, out _));
 
         engine.Reject("/", "source", claimed!);
 

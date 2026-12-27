@@ -33,9 +33,9 @@ public static class FrameDecoder
         while (buffer.Length >= AmqpFrame.FrameOverhead - 1) // the 7-byte fixed header
         {
             buffer.Slice(0, header.Length).CopyTo(header);
-            byte type = header[0];
-            ushort channel = BinaryPrimitives.ReadUInt16BigEndian(header[1..]);
-            uint size = BinaryPrimitives.ReadUInt32BigEndian(header[3..]);
+            var type = header[0];
+            var channel = BinaryPrimitives.ReadUInt16BigEndian(header[1..]);
+            var size = BinaryPrimitives.ReadUInt32BigEndian(header[3..]);
 
             // Decide hard errors from the header alone: this never waits for more bytes.
             if (!IsKnownFrameType(type))
@@ -56,14 +56,14 @@ public static class FrameDecoder
                 return DecodeMode.NeedMore; // wait for the rest of this frame
             }
 
-            byte frameEnd = ByteAt(buffer, frameLength - 1);
+            var frameEnd = ByteAt(buffer, frameLength - 1);
             if (frameEnd != AmqpFrame.FrameEnd)
             {
                 throw new AmqpProtocolException(
                     $"Frame ends with byte 0x{frameEnd:X2} instead of the frame-end marker 0x{AmqpFrame.FrameEnd:X2}");
             }
 
-            byte[] payload = new byte[size];
+            var payload = new byte[size];
             buffer.Slice(AmqpFrame.FrameOverhead - 1, size).CopyTo(payload);
             frames.Add(new AmqpFrame(type, channel, payload));
             buffer = buffer.Slice(frameLength);

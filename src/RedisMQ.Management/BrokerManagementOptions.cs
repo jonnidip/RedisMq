@@ -39,7 +39,7 @@ public sealed class BrokerManagementOptions
                 $"Management:ApiKey must be at least {MinApiKeyLength} characters");
         }
 
-        if (!Uri.TryCreate(Prefix, UriKind.Absolute, out Uri? prefix)
+        if (!Uri.TryCreate(Prefix, UriKind.Absolute, out var prefix)
             || (prefix.Scheme != Uri.UriSchemeHttp && prefix.Scheme != Uri.UriSchemeHttps)
             || prefix.AbsolutePath != "/"
             || prefix.UserInfo.Length != 0

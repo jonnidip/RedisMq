@@ -44,7 +44,7 @@ public static class RedisCapabilityProbe
         ProbeServerInfo(redis, facts, ref probeError);
         ProbeClusterInfo(redis, facts, ref probeError);
 
-        bool? configAccessible = ProbeConfig(redis, facts, ref probeError);
+        var configAccessible = ProbeConfig(redis, facts, ref probeError);
         facts.ConfigAccessible = configAccessible;
         ProbeInfoFallbacks(redis, facts, ref probeError);
         ProbeCommands(redis, facts, ref probeError);
@@ -75,8 +75,8 @@ public static class RedisCapabilityProbe
     {
         try
         {
-            EndPoint[] endpoints = redis.Multiplexer.GetEndPoints(configuredOnly: true);
-            foreach (EndPoint endpoint in endpoints)
+            var endpoints = redis.Multiplexer.GetEndPoints(configuredOnly: true);
+            foreach (var endpoint in endpoints)
             {
                 if (endpoint is DnsEndPoint dns)
                 {
@@ -99,7 +99,7 @@ public static class RedisCapabilityProbe
 
     private static void ProbeServerInfo(IDatabase redis, RedisProbeFacts facts, ref string? probeError)
     {
-        string? infoServer = TryInfoSection(redis, "server", ref probeError);
+        var infoServer = TryInfoSection(redis, "server", ref probeError);
         if (infoServer is null)
         {
             return;
@@ -111,7 +111,7 @@ public static class RedisCapabilityProbe
         facts.VersionAtLeast7 = RedisCapabilityClassifier.VersionAtLeast(facts.RedisVersion, 7);
         facts.VersionAtLeast62 = RedisCapabilityClassifier.VersionAtLeast(facts.RedisVersion, 6, 2);
 
-        string? mode = RedisCapabilityClassifier.TryParseInfo(infoServer, "redis_mode");
+        var mode = RedisCapabilityClassifier.TryParseInfo(infoServer, "redis_mode");
         if (mode is not null && string.Equals(mode, "cluster", StringComparison.OrdinalIgnoreCase))
         {
             facts.ClusterEnabled = true;
@@ -121,7 +121,7 @@ public static class RedisCapabilityProbe
     private static void ProbeClusterInfo(IDatabase redis, RedisProbeFacts facts, ref string? probeError)
     {
         string? clusterInfo = null;
-        RedisResult? result = TryExecute(redis, "CLUSTER", out Exception? error, "INFO");
+        var result = TryExecute(redis, "CLUSTER", out var error, "INFO");
         if (error is null && result is not null && !result.IsNull)
         {
             clusterInfo = result.ToString();
@@ -137,13 +137,13 @@ public static class RedisCapabilityProbe
             return;
         }
 
-        bool? enabled = ParseEnabled(RedisCapabilityClassifier.TryParseInfo(clusterInfo, "cluster_enabled"));
+        var enabled = ParseEnabled(RedisCapabilityClassifier.TryParseInfo(clusterInfo, "cluster_enabled"));
         if (enabled is not null)
         {
             facts.ClusterEnabled = enabled;
         }
 
-        string? state = RedisCapabilityClassifier.TryParseInfo(clusterInfo, "cluster_state");
+        var state = RedisCapabilityClassifier.TryParseInfo(clusterInfo, "cluster_state");
         if (!string.IsNullOrWhiteSpace(state))
         {
             facts.ClusterState = state.Trim().ToLowerInvariant();
@@ -152,7 +152,7 @@ public static class RedisCapabilityProbe
 
     private static bool? ProbeConfig(IDatabase redis, RedisProbeFacts facts, ref string? probeError)
     {
-        RedisResult? policy = TryExecute(redis, "CONFIG", out Exception? error, "GET", "maxmemory-policy");
+        var policy = TryExecute(redis, "CONFIG", out var error, "GET", "maxmemory-policy");
         if (error is not null)
         {
             if (IsConnectionFailure(error))
@@ -173,7 +173,7 @@ public static class RedisCapabilityProbe
             facts.MaxMemoryPolicy = facts.MaxMemoryPolicy.Trim().ToLowerInvariant();
         }
 
-        RedisResult? appendonly = TryExecute(redis, "CONFIG", out Exception? appendonlyError, "GET", "appendonly");
+        var appendonly = TryExecute(redis, "CONFIG", out var appendonlyError, "GET", "appendonly");
         if (appendonlyError is null)
         {
             facts.AofEnabled = ParseYesNo(ReadConfigValue(appendonly));
@@ -188,11 +188,11 @@ public static class RedisCapabilityProbe
             accessible = false;
         }
 
-        RedisResult? appendfsync = TryExecute(
-            redis, "CONFIG", out Exception? fsyncError, "GET", "appendfsync");
+        var appendfsync = TryExecute(
+            redis, "CONFIG", out var fsyncError, "GET", "appendfsync");
         if (fsyncError is null)
         {
-            string? fsync = ReadConfigValue(appendfsync);
+            var fsync = ReadConfigValue(appendfsync);
             facts.AofFsync = string.IsNullOrWhiteSpace(fsync) ? null : fsync.Trim().ToLowerInvariant();
         }
         else if (IsConnectionFailure(fsyncError))
@@ -215,8 +215,8 @@ public static class RedisCapabilityProbe
     {
         if (facts.MaxMemoryPolicy is null)
         {
-            string? memory = TryInfoSection(redis, "memory", ref probeError);
-            string? policy = RedisCapabilityClassifier.TryParseInfo(memory, "maxmemory_policy");
+            var memory = TryInfoSection(redis, "memory", ref probeError);
+            var policy = RedisCapabilityClassifier.TryParseInfo(memory, "maxmemory_policy");
             if (!string.IsNullOrWhiteSpace(policy))
             {
                 facts.MaxMemoryPolicy = policy.Trim().ToLowerInvariant();
@@ -225,8 +225,8 @@ public static class RedisCapabilityProbe
 
         if (facts.AofEnabled is null)
         {
-            string? persistence = TryInfoSection(redis, "persistence", ref probeError);
-            string? enabled = RedisCapabilityClassifier.TryParseInfo(persistence, "aof_enabled");
+            var persistence = TryInfoSection(redis, "persistence", ref probeError);
+            var enabled = RedisCapabilityClassifier.TryParseInfo(persistence, "aof_enabled");
             facts.AofEnabled = ParseEnabled(enabled);
         }
     }
@@ -235,7 +235,7 @@ public static class RedisCapabilityProbe
     {
         facts.BlockingCommandsSupported = ProbeCommand(redis, "BLPOP", ref probeError);
         facts.LuaSupported = ProbeCommand(redis, "EVAL", ref probeError);
-        bool? autoClaimCommand = ProbeCommand(redis, "XAUTOCLAIM", ref probeError);
+        var autoClaimCommand = ProbeCommand(redis, "XAUTOCLAIM", ref probeError);
         facts.AutoClaimSupported = autoClaimCommand == true
             || facts.VersionAtLeast62 == true
             ? true
@@ -246,7 +246,7 @@ public static class RedisCapabilityProbe
 
     private static bool? ProbeCommand(IDatabase redis, string command, ref string? probeError)
     {
-        RedisResult? result = TryExecute(redis, "COMMAND", out Exception? error, "INFO", command);
+        var result = TryExecute(redis, "COMMAND", out var error, "INFO", command);
         if (error is not null)
         {
             if (IsConnectionFailure(error))
@@ -279,7 +279,7 @@ public static class RedisCapabilityProbe
 
     private static string? TryInfoSection(IDatabase redis, string section, ref string? probeError)
     {
-        RedisResult? result = TryExecute(redis, "INFO", out Exception? error, section);
+        var result = TryExecute(redis, "INFO", out var error, section);
         if (error is not null)
         {
             if (IsConnectionFailure(error))
@@ -327,7 +327,7 @@ public static class RedisCapabilityProbe
         {
             if (result.Length >= 2)
             {
-                RedisResult value = result[1];
+                var value = result[1];
                 return value.IsNull ? null : value.ToString();
             }
         }
@@ -366,7 +366,7 @@ public static class RedisCapabilityProbe
             return null;
         }
 
-        string trimmed = value.Trim();
+        var trimmed = value.Trim();
         if (trimmed == "1" || string.Equals(trimmed, "yes", StringComparison.OrdinalIgnoreCase))
         {
             return true;
@@ -385,7 +385,7 @@ public static class RedisCapabilityProbe
 
     private static string Sanitize(Exception ex)
     {
-        string message = ex.Message;
+        var message = ex.Message;
         message = Regex.Replace(
             message,
             @"(?i)(password|passwd|pwd|secret|token)\s*=\s*[^,;\s]+",
