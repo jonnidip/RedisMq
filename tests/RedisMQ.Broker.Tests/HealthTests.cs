@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using RedisMQ.Broker.Codec;
 using RedisMQ.Broker.Diagnostics;
 using RedisMQ.Broker.Memory;
 using RedisMQ.Broker.Server;
+using RedisMQ.Broker.Transport;
 using Xunit;
 
 namespace RedisMQ.Broker.Tests;
@@ -81,6 +83,78 @@ public sealed class HealthTests
     }
 
     [Fact]
+    public async Task Listener_accept_failure_marks_health_not_live_and_logs_the_fault()
+    {
+        var sink = new RecordingLogSink();
+        using var diag = new BrokerDiagnostics("health-accept", sink);
+        var options = new BrokerServerOptions
+        {
+            Vhosts = ["/"],
+            Users = [BrokerUser.FullAccess("guest", "guest", "/")],
+        };
+        var server = new AmqpBrokerServer(
+            options,
+            new InMemoryEngine(options.Vhosts, diag),
+            [new FailingListener()],
+            diag);
+        await server.StartAsync();
+        try
+        {
+            await WaitUntilAsync(
+                () =>
+                {
+                    BrokerHealth snapshot = server.GetHealth();
+                    return !snapshot.Live && snapshot.Detail == "listener failed";
+                },
+                "the listener accept failure was not reflected in health");
+
+            BrokerHealth health = server.GetHealth();
+            Assert.False(health.Live);
+            Assert.False(health.Ready);
+            Assert.Equal("listener failed", health.Detail);
+
+            BrokerLogEntry entry = Assert.Single(
+                sink.Entries, e => e.Event == BrokerLogEvent.ListenerFailed);
+            Assert.Equal(BrokerLogLevel.Error, entry.Level);
+            Assert.Equal("listener accept failed", entry.Message);
+            IOException exception = Assert.IsType<IOException>(entry.Exception);
+            Assert.Equal("accept failed", exception.Message);
+        }
+        finally
+        {
+            await server.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Health_prunes_unacked_for_a_queue_deleted_while_a_delivery_is_outstanding()
+    {
+        using var diag = new BrokerDiagnostics("health-prune");
+        BrokerServerOptions options = DiagnosticsWireHarness.NewOptions();
+        var engine = new InMemoryEngine(options.Vhosts, diag);
+        await using var harness = DiagnosticsWireHarness.Start(
+            options: options,
+            engine: engine,
+            diagnostics: diag);
+        await harness.HandshakeAsync();
+        await harness.OpenChannelAsync();
+        await harness.DeclareQueueAsync(1, "q");
+        await harness.PublishAsync(1, "", "q");
+        _ = await harness.BasicGetAsync(1, "q", noAck: false);
+
+        BrokerHealth before = harness.Server.GetHealth();
+        Assert.Equal(1, Assert.Single(before.Queues).Unacked);
+
+        engine.DeleteQueue("/", "q");
+
+        BrokerHealth after = harness.Server.GetHealth();
+        Assert.Empty(after.Queues);
+        Assert.Empty(harness.Server.RuntimeState.UnackedSnapshot());
+
+        await harness.CloseChannelAsync(1);
+    }
+
+    [Fact]
     public async Task Custom_engine_reports_custom_kind_and_stays_ready()
     {
         using var diag = new BrokerDiagnostics("health4");
@@ -116,6 +190,16 @@ public sealed class HealthTests
         }
 
         Assert.Fail(description);
+    }
+
+    private sealed class FailingListener : IListenerTransport
+    {
+        public async ValueTask<TransportSide?> AcceptAsync(
+            CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(10, cancellationToken);
+            throw new IOException("accept failed");
+        }
     }
 
     /// <summary>A Redis-shaped engine double: all routing delegates to memory, while

@@ -275,6 +275,36 @@ public sealed class ConnectionFsmTests
         }
     }
 
+    [Theory]
+    [InlineData((short)-1, 131072, (short)60)]
+    [InlineData((short)2047, -1, (short)60)]
+    [InlineData((short)2047, 131072, (short)-1)]
+    public async Task TuneOk_negative_values_close_with_syntax_error(
+        short channelMax,
+        int frameMax,
+        short heartbeat)
+    {
+        (AmqpBrokerServer server, WireClient client) = SpawnServer(NewOptions());
+        try
+        {
+            await SendHeaderAsync(client);
+            _ = await client.ReadMethodAsync(10, 10);
+            await client.SendAsync(StartOkFrame(PlainResponse("guest", "guest")));
+            _ = await client.ReadMethodAsync(10, 30);
+            await client.SendAsync(TuneOkFrameRaw(channelMax, frameMax, heartbeat));
+
+            (ushort code, string text) = await ReadConnectionCloseAsync(client);
+            Assert.Equal(AmqpConstants.SyntaxError, code);
+            Assert.Equal(
+                "SYNTAX_ERROR - connection.tune-ok values must be non-negative",
+                text);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
     // ---------- (h) client connection.close → close-ok and drain ----------
 
     // ---------- channel-max negotiation (RabbitMQ validate_negotiated_integer_value) ----------
@@ -825,12 +855,15 @@ public sealed class ConnectionFsmTests
         return MethodFrame(method);
     }
 
-    private static byte[] TuneOkFrame(ushort channelMax, uint frameMax, ushort heartbeat)
+    private static byte[] TuneOkFrame(ushort channelMax, uint frameMax, ushort heartbeat) =>
+        TuneOkFrameRaw((short)channelMax, (int)frameMax, (short)heartbeat);
+
+    private static byte[] TuneOkFrameRaw(short channelMax, int frameMax, short heartbeat)
     {
         AmqpMethod method = NewMethod("connection.tune-ok");
-        method.Set("channel-max", (short)channelMax);
-        method.Set("frame-max", (int)frameMax);
-        method.Set("heartbeat", (short)heartbeat);
+        method.Set("channel-max", channelMax);
+        method.Set("frame-max", frameMax);
+        method.Set("heartbeat", heartbeat);
         return MethodFrame(method);
     }
 

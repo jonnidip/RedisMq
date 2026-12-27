@@ -144,6 +144,62 @@ public sealed class PublishDiagnosticsTests
     }
 
     [Fact]
+    public async Task Confirm_nack_emits_warning_log_with_sequence_and_channel()
+    {
+        var sink = new RecordingLogSink();
+        using var diag = new BrokerDiagnostics("pub-nack-log", sink);
+        var engine = new RecordingEngine(["/"]);
+        engine.EnqueueOverride = (_, _, _, _, _, _) =>
+            new EnqueueReceipt(0, ValueTask.FromResult(false), []);
+        await using var harness = DiagnosticsWireHarness.Start(engine: engine, diagnostics: diag);
+        await harness.HandshakeAsync();
+        await harness.OpenConfirmChannelAsync();
+        await harness.DeclareQueueAsync(1, "q");
+
+        await harness.PublishAsync(1, "", "q");
+        _ = await harness.ReadMethodOnChannelAsync(1, 60, 120); // basic.nack (publisher confirm)
+
+        BrokerLogEntry entry = Assert.Single(
+            sink.Entries, e => e.Event == BrokerLogEvent.ConfirmNack);
+        Assert.Equal(BrokerLogLevel.Warning, entry.Level);
+        Assert.Equal("publish confirm refused", entry.Message);
+        Assert.Contains(
+            entry.Data!, pair => pair.Key == "sequence" && pair.Value is long sequence && sequence == 1);
+        Assert.Contains(
+            entry.Data!, pair => pair.Key == "channel" && pair.Value is ushort channel && channel == 1);
+    }
+
+    [Fact]
+    public async Task Confirm_timeout_emits_warning_log_with_sequence_and_channel()
+    {
+        var sink = new RecordingLogSink();
+        using var diag = new BrokerDiagnostics("pub-timeout-log", sink);
+        var engine = new RecordingEngine(["/"]);
+        var never = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        engine.EnqueueOverride = (_, _, _, _, _, _) =>
+            new EnqueueReceipt(1, new ValueTask<bool>(never.Task), []);
+        BrokerServerOptions options = DiagnosticsWireHarness.NewOptions();
+        options.ConfirmTimeout = TimeSpan.FromMilliseconds(50);
+        await using var harness = DiagnosticsWireHarness.Start(
+            options: options, engine: engine, diagnostics: diag);
+        await harness.HandshakeAsync();
+        await harness.OpenConfirmChannelAsync();
+        await harness.DeclareQueueAsync(1, "q");
+
+        await harness.PublishAsync(1, "", "q");
+        _ = await harness.ReadMethodOnChannelAsync(1, 60, 120); // basic.nack (publisher confirm) (timeout)
+
+        BrokerLogEntry entry = Assert.Single(
+            sink.Entries, e => e.Event == BrokerLogEvent.ConfirmTimeout);
+        Assert.Equal(BrokerLogLevel.Warning, entry.Level);
+        Assert.Equal("publish confirm timed out", entry.Message);
+        Assert.Contains(
+            entry.Data!, pair => pair.Key == "sequence" && pair.Value is long sequence && sequence == 1);
+        Assert.Contains(
+            entry.Data!, pair => pair.Key == "channel" && pair.Value is ushort channel && channel == 1);
+    }
+
+    [Fact]
     public async Task Confirm_span_stops_when_channel_retires_before_the_outcome()
     {
         using var diag = new BrokerDiagnostics("pub5");

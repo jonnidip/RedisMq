@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using RedisMQ.Broker.Diagnostics;
 using RedisMQ.Management;
 using Xunit;
 
@@ -218,6 +219,108 @@ public sealed class ManagementServerTests
     }
 
     [Fact]
+    public async Task An_empty_bearer_token_is_rejected()
+    {
+        await using TestManagementHost host = await TestManagementHost.StartAsync();
+        using HttpClient client = host.CreateClient(apiKey: null);
+        client.DefaultRequestHeaders.TryAddWithoutValidation("Authorization", "Bearer    ");
+
+        using HttpResponseMessage response = await client.GetAsync("v1/health", Cancellation);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Handler_failure_returns_generic_500_and_logs_the_exception()
+    {
+        var sink = new ListLogSink();
+        using var diagnostics = new BrokerDiagnostics("mgmt-500", sink);
+        await using TestManagementHost host = await TestManagementHost.StartAsync(
+            engine: new StubRouteEngine(
+                health: () => throw new InvalidOperationException("health secret-token")),
+            diagnostics: diagnostics);
+        using HttpClient client = host.CreateClient();
+
+        using HttpResponseMessage response = await client.GetAsync("v1/health", Cancellation);
+        using JsonDocument body = await TestManagementHost.ReadJsonAsync(response, Cancellation);
+
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+        Assert.Equal("server_error", body.RootElement.GetProperty("error").GetString());
+        Assert.Equal(
+            "The management request failed.",
+            body.RootElement.GetProperty("message").GetString());
+        Assert.DoesNotContain(
+            "health secret-token", body.RootElement.GetRawText(), StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            "InvalidOperationException", body.RootElement.GetRawText(), StringComparison.Ordinal);
+
+        BrokerLogEntry entry = Assert.Single(
+            sink.Entries, e => e.Event == BrokerLogEvent.ManagementRequestFailed);
+        Assert.Equal(BrokerLogLevel.Error, entry.Level);
+        Assert.Equal("management request failed", entry.Message);
+        Assert.IsType<InvalidOperationException>(entry.Exception);
+        Assert.Equal("health secret-token", entry.Exception!.Message);
+    }
+
+    [Fact]
+    public async Task Handler_failure_returns_500_when_the_log_sink_throws()
+    {
+        var sink = new ThrowingLogSink();
+        using var diagnostics = new BrokerDiagnostics("mgmt-500-throw", sink);
+        await using TestManagementHost host = await TestManagementHost.StartAsync(
+            engine: new StubRouteEngine(
+                health: () => throw new InvalidOperationException("health boom")),
+            diagnostics: diagnostics);
+        using HttpClient client = host.CreateClient();
+
+        using HttpResponseMessage response = await client.GetAsync("v1/health", Cancellation);
+
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+        Assert.Equal(1, sink.FailureCalls);
+    }
+
+    [Fact]
+    public async Task Stop_waits_for_an_in_flight_handler_to_unwind()
+    {
+        var entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim(false);
+        var engine = new StubRouteEngine(health: () =>
+        {
+            entered.TrySetResult(true);
+            release.Wait();
+            return new EngineHealth("custom", false, null, 0, 0, 0, null, null, null);
+        });
+        await using TestManagementHost host = await TestManagementHost.StartAsync(engine: engine);
+        using HttpClient client = host.CreateClient();
+
+        Task<HttpResponseMessage> request = client.GetAsync("v1/health", Cancellation);
+        Task stop = Task.CompletedTask;
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            stop = host.Management.StopAsync(Cancellation);
+
+            await Task.Delay(150, Cancellation);
+            Assert.False(stop.IsCompleted, "StopAsync returned before the in-flight handler finished");
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        await stop.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        try
+        {
+            using HttpResponseMessage ignored = await request.WaitAsync(
+                TimeSpan.FromSeconds(5), Cancellation);
+        }
+        catch (Exception)
+        {
+            // The stopped listener may abort the request while its handler unwinds.
+        }
+    }
+
+    [Fact]
     public async Task An_oversized_body_is_refused_before_parsing()
     {
         await using TestManagementHost host = await TestManagementHost.StartAsync(
@@ -232,5 +335,48 @@ public sealed class ManagementServerTests
 
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
         Assert.Equal(["/"], host.Broker.Accounts.Vhosts);
+    }
+
+    private sealed class ListLogSink : IBrokerLogSink
+    {
+        private readonly object _lock = new();
+        private readonly List<BrokerLogEntry> _entries = [];
+
+        public IReadOnlyList<BrokerLogEntry> Entries
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return [.. _entries];
+                }
+            }
+        }
+
+        public bool IsEnabled(BrokerLogLevel level) => true;
+
+        public void Log(in BrokerLogEntry entry)
+        {
+            lock (_lock)
+            {
+                _entries.Add(entry);
+            }
+        }
+    }
+
+    private sealed class ThrowingLogSink : IBrokerLogSink
+    {
+        public int FailureCalls { get; private set; }
+
+        public bool IsEnabled(BrokerLogLevel level) => true;
+
+        public void Log(in BrokerLogEntry entry)
+        {
+            if (entry.Event == BrokerLogEvent.ManagementRequestFailed)
+            {
+                FailureCalls++;
+                throw new InvalidOperationException("sink failed");
+            }
+        }
     }
 }

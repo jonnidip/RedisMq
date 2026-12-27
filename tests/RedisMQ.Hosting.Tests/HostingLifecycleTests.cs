@@ -12,6 +12,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using RedisMQ.Broker.Memory;
 using RedisMQ.Broker.Server;
+using RedisMQ.Broker.Transport;
 using RedisMQ.Hosting;
 using RedisMQ.Management;
 using RedisMQ.Redis;
@@ -207,6 +208,116 @@ public sealed class HostingLifecycleTests
         Assert.Contains(logProvider.Entries, entry =>
             entry.Level == LogLevel.Warning && entry.Message.Contains("no broker users"));
         await host.StopAsync(TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task Starting_the_broker_hosted_service_twice_is_a_no_op()
+    {
+        var options = new RedisMqOptions
+        {
+            Broker = new BrokerServerOptions
+            {
+                Port = 0,
+                Vhosts = ["/"],
+                Users = [BrokerUser.FullAccess("guest", "guest", "/")],
+            },
+        };
+        var server = new AmqpBrokerServer(
+            options.Broker, new InMemoryEngine(options.Broker.Vhosts));
+        var service = new BrokerServerHostedService(options, server, []);
+
+        await service.StartAsync(TestContext.Current.CancellationToken);
+        await service.StartAsync(TestContext.Current.CancellationToken);
+
+        Assert.True(server.GetHealth().Live);
+        await service.DisposeAsync();
+        Assert.False(server.GetHealth().Live);
+    }
+
+    [Fact]
+    public async Task Synchronous_dispose_stops_the_broker_and_disposes_an_IDisposable_only_listener()
+    {
+        var options = new RedisMqOptions
+        {
+            Broker = new BrokerServerOptions
+            {
+                Port = 0,
+                Vhosts = ["/"],
+                Users = [BrokerUser.FullAccess("guest", "guest", "/")],
+            },
+        };
+        var listener = new DisposableListener();
+        var server = new AmqpBrokerServer(
+            options.Broker, new InMemoryEngine(options.Broker.Vhosts), listener);
+        var service = new BrokerServerHostedService(options, server, [listener]);
+
+        await service.StartAsync(TestContext.Current.CancellationToken);
+        service.Dispose();
+
+        Assert.Equal(1, listener.DisposeCount);
+        Assert.False(server.GetHealth().Live);
+    }
+
+    private sealed class DisposableListener : IListenerTransport, IDisposable
+    {
+        public int DisposeCount { get; private set; }
+
+        public async ValueTask<TransportSide?> AcceptAsync(
+            CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return null;
+        }
+
+        public void Dispose() => DisposeCount++;
+    }
+
+    [Fact]
+    public async Task Management_hosted_service_starts_once_and_repeats_stop_safely()
+    {
+        var options = new RedisMqOptions
+        {
+            Broker = new BrokerServerOptions
+            {
+                Port = -1,
+                Vhosts = ["/"],
+                Users = [BrokerUser.FullAccess("guest", "guest", "/")],
+            },
+        };
+        var broker = new AmqpBrokerServer(
+            options.Broker, new InMemoryEngine(options.Broker.Vhosts));
+        await broker.StartAsync();
+        int port = FreePort();
+        var management = new BrokerManagementServer(
+            broker,
+            new BrokerManagementOptions
+            {
+                Prefix = $"http://127.0.0.1:{port}/",
+                ApiKey = ManagementKey,
+            });
+        var service = new BrokerManagementHostedService(management);
+        try
+        {
+            await service.StartAsync(TestContext.Current.CancellationToken);
+            using (var client = new HttpClient { BaseAddress = new Uri(management.Prefix) })
+            {
+                client.DefaultRequestHeaders.Authorization =
+                    new AuthenticationHeaderValue("Bearer", ManagementKey);
+                using HttpResponseMessage response =
+                    await client.GetAsync("v1/health", TestContext.Current.CancellationToken);
+                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            }
+
+            await service.StopAsync(TestContext.Current.CancellationToken);
+            Assert.False(CanConnect(port));
+
+            await service.StopAsync(TestContext.Current.CancellationToken);
+        }
+        finally
+        {
+            await service.DisposeAsync();
+            await broker.StopAsync();
+        }
     }
 
     [Fact]

@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
+using RedisMQ.Broker.Diagnostics;
 using RedisMQ.Broker.Memory;
 using RedisMQ.Broker.Server;
 using RedisMQ.Management;
@@ -19,7 +20,7 @@ internal sealed class TestManagementHost : IAsyncDisposable
     private TestManagementHost(
         AmqpBrokerServer broker,
         BrokerManagementServer management,
-        InMemoryEngine engine,
+        IRouteEngine engine,
         string prefix)
     {
         _broker = broker;
@@ -28,7 +29,7 @@ internal sealed class TestManagementHost : IAsyncDisposable
         Prefix = prefix;
     }
 
-    public InMemoryEngine Engine { get; }
+    public IRouteEngine Engine { get; }
 
     public string Prefix { get; }
 
@@ -37,15 +38,17 @@ internal sealed class TestManagementHost : IAsyncDisposable
     public BrokerManagementServer Management => _management;
 
     public static async Task<TestManagementHost> StartAsync(
-        Action<BrokerManagementOptions>? configure = null)
+        Action<BrokerManagementOptions>? configure = null,
+        IRouteEngine? engine = null,
+        BrokerDiagnostics? diagnostics = null)
     {
         var brokerOptions = new BrokerServerOptions
         {
             Vhosts = ["/"],
             Users = [BrokerUser.FullAccess("guest", "guest", "/")],
         };
-        var engine = new InMemoryEngine(brokerOptions.Vhosts);
-        var broker = new AmqpBrokerServer(brokerOptions, engine);
+        engine ??= new InMemoryEngine(brokerOptions.Vhosts);
+        var broker = new AmqpBrokerServer(brokerOptions, engine, diagnostics: diagnostics);
         await broker.StartAsync();
 
         try

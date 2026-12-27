@@ -38,6 +38,27 @@ public sealed class LogSinkTests
         Assert.False(sink.IsEnabled(BrokerLogLevel.Trace));
     }
 
+    [Theory]
+    [InlineData(BrokerLogLevel.Trace, LogLevel.Trace)]
+    [InlineData(BrokerLogLevel.Debug, LogLevel.Debug)]
+    [InlineData(BrokerLogLevel.Information, LogLevel.Information)]
+    [InlineData(BrokerLogLevel.Warning, LogLevel.Warning)]
+    [InlineData(BrokerLogLevel.Error, LogLevel.Error)]
+    [InlineData(BrokerLogLevel.Critical, LogLevel.Critical)]
+    [InlineData((BrokerLogLevel)99, LogLevel.None)]
+    public void Log_sink_maps_every_broker_level_to_the_matching_host_level(
+        BrokerLogLevel brokerLevel,
+        LogLevel expected)
+    {
+        var factory = new CapturingLoggerFactory();
+        var sink = new LoggerBrokerLogSink(factory);
+
+        sink.Log(new BrokerLogEntry(brokerLevel, BrokerLogEvent.ServerStarted, "mapped"));
+
+        CapturedLog entry = Assert.Single(factory.Logger.Entries);
+        Assert.Equal(expected, entry.Level);
+    }
+
     private sealed class CapturingLoggerFactory : ILoggerFactory
     {
         public CapturingLogger Logger { get; } = new();

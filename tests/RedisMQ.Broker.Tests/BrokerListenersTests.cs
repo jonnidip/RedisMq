@@ -143,6 +143,25 @@ public sealed class BrokerListenersTests
     }
 
     [Fact]
+    public async Task Starting_the_server_twice_is_refused()
+    {
+        BrokerServerOptions options = PlainOptions();
+        var server = new AmqpBrokerServer(options, new InMemoryEngine(options.Vhosts));
+        await server.StartAsync();
+        try
+        {
+            InvalidOperationException error = await Assert.ThrowsAsync<InvalidOperationException>(
+                () => server.StartAsync());
+            Assert.Equal("The server is already started", error.Message);
+            Assert.True(server.GetHealth().Live);
+        }
+        finally
+        {
+            await server.StopAsync();
+        }
+    }
+
+    [Fact]
     public async Task Single_listener_constructor_still_starts_one_loop()
     {
         BrokerServerOptions options = PlainOptions();

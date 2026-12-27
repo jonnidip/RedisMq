@@ -93,11 +93,11 @@ Expected results as of 2026-12-27:
 | Suite | Result |
 |---|---|
 | Build (Debug/Release) | 0 warnings, 0 errors |
-| `RedisMQ.Broker.Tests` | 521 passed |
+| `RedisMQ.Broker.Tests` | 534 passed |
 | `RedisMQ.Conformance` | 22 passed |
 | `RedisMQ.Redis.Tests` | 180 (130 passed + 50 skipped without Redis on `127.0.0.1:6379`; CI runs all 180 against `redis:7` and fails if any skip) |
-| `RedisMQ.Hosting.Tests` | 16 passed |
-| `RedisMQ.Management.Tests` | 52 passed |
+| `RedisMQ.Hosting.Tests` | 26 passed |
+| `RedisMQ.Management.Tests` | 56 passed |
 
 Useful filtered run:
 
