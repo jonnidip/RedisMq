@@ -307,7 +307,10 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
 
         // Confirm loop: stop admitting, unblock a pump parked in EnqueueConfirm, then
         // let the loop observe cancellation before the transport goes away.
-        await _confirmCts?.CancelAsync();
+        if (_confirmCts is { } confirmCts)
+        {
+            await confirmCts.CancelAsync();
+        }
         _confirmQueue?.Writer.TryComplete();
         try
         {

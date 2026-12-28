@@ -110,7 +110,10 @@ public sealed class BrokerManagementServer : IAsyncDisposable
             _started = false;
             stopping = _stopping;
             _stopping = null;
-            await stopping?.CancelAsync();
+            if (stopping is not null)
+            {
+                await stopping.CancelAsync().ConfigureAwait(false);
+            }
 
             try
             {
