@@ -1258,6 +1258,93 @@ public sealed class CapabilityProfileTests
         Assert.Null(capabilities.ProbeError);
     }
 
+    [Fact]
+    public void Probe_treats_a_throwing_multiplexer_connection_state_as_disconnected()
+    {
+        var db = ScriptedRedis.Create(HealthyHandler);
+        ((IScriptedMultiplexer)db.Multiplexer).ThrowOnIsConnected = true;
+
+        var capabilities = RedisCapabilityProbe.Probe(db);
+
+        Assert.Equal(
+            "RedisConnectionException: Redis endpoint is not connected",
+            capabilities.ProbeError);
+        Assert.Null(capabilities.ConfigAccessible);
+        Assert.Null(capabilities.MaxMemoryPolicy);
+    }
+
+    [Fact]
+    public void Probe_tolerates_endpoint_enumeration_failure_and_still_classifies()
+    {
+        var db = ScriptedRedis.Create(HealthyHandler, host: "eu1.upstash.io");
+        ((IScriptedMultiplexer)db.Multiplexer).ThrowOnGetEndPoints = true;
+
+        var capabilities = RedisCapabilityProbe.Probe(db);
+
+        Assert.Null(capabilities.Provider);
+        Assert.Equal(RedisDeploymentProfile.Standard, capabilities.Profile);
+        Assert.Null(capabilities.ProbeError);
+        Assert.Equal("7.4.12", capabilities.RedisVersion);
+    }
+
+    [Fact]
+    public void Probe_partial_config_denial_marks_config_inaccessible_and_keeps_fallbacks()
+    {
+        var db = ScriptedRedis.Create((command, args) =>
+        {
+            if (command.Equals("CONFIG", StringComparison.OrdinalIgnoreCase)
+                && args.Length > 1 && args[1]?.ToString() == "maxmemory-policy")
+            {
+                return ConfigPair("maxmemory-policy", "noeviction");
+            }
+
+            if (command.Equals("CONFIG", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new RedisServerException("NOPERM this user cannot run CONFIG");
+            }
+
+            return HealthyHandler(command, args);
+        });
+
+        var capabilities = RedisCapabilityProbe.Probe(db);
+
+        Assert.Equal(RedisDeploymentProfile.Managed, capabilities.Profile);
+        Assert.False(capabilities.ConfigAccessible);
+        Assert.Equal("noeviction", capabilities.MaxMemoryPolicy);
+        Assert.True(capabilities.AofEnabled);
+        Assert.Null(capabilities.AofFsync);
+        Assert.Null(capabilities.AofAckWindow);
+        Assert.Null(capabilities.ProbeError);
+    }
+
+    [Fact]
+    public void Probe_null_config_pair_value_is_unknown_and_falls_back_to_info_memory()
+    {
+        var db = ScriptedRedis.Create((command, args) =>
+        {
+            if (command.Equals("CONFIG", StringComparison.OrdinalIgnoreCase)
+                && args.Length > 1 && args[1]?.ToString() == "maxmemory-policy")
+            {
+                return RedisResult.Create([(RedisValue)"maxmemory-policy", RedisValue.Null]);
+            }
+
+            if (command.Equals("INFO", StringComparison.OrdinalIgnoreCase)
+                && args.Length > 0 && args[0]?.ToString() == "memory")
+            {
+                return Text("maxmemory_policy:allkeys-lru\r\n");
+            }
+
+            return HealthyHandler(command, args);
+        });
+
+        var capabilities = RedisCapabilityProbe.Probe(db);
+
+        Assert.Equal(RedisDeploymentProfile.Standard, capabilities.Profile);
+        Assert.True(capabilities.ConfigAccessible);
+        Assert.Equal("allkeys-lru", capabilities.MaxMemoryPolicy);
+        Assert.Null(capabilities.ProbeError);
+    }
+
     private static RedisResult? HealthyHandler(string command, object[] args) =>
         command.ToUpperInvariant() switch
         {

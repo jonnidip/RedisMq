@@ -84,6 +84,45 @@ public sealed class EngineObservabilityTests
     }
 
     [Fact]
+    public void Ttl_expiry_writes_a_debug_log_with_vhost_and_queue()
+    {
+        var sink = new RecordingLogSink();
+        using var diag = new BrokerDiagnostics("eng-expiry-log", sink);
+        using var engine = new InMemoryEngine(["/"], diag);
+        engine.DeclareQueue(new QueueInfo("/", "expiring"));
+        engine.Enqueue(
+            "/", "expiring", new ContentProperties(Expiration: "0"), [1], "", "expiring");
+
+        engine.Reap(DateTimeOffset.UtcNow.AddSeconds(1));
+
+        var entry = Assert.Single(sink.Entries, e => e.Event == BrokerLogEvent.MessageExpired);
+        Assert.Equal(BrokerLogLevel.Debug, entry.Level);
+        Assert.NotNull(entry.Data);
+        Assert.Contains(entry.Data!, pair => pair.Key == "vhost" && pair.Value as string == "/");
+        Assert.Contains(entry.Data!, pair => pair.Key == "queue" && pair.Value as string == "expiring");
+    }
+
+    [Fact]
+    public void Default_exchange_dlx_with_a_missing_target_queue_counts_unroutable()
+    {
+        using var diag = new BrokerDiagnostics("eng-unroutable");
+        using var meter = new MeterCollector();
+        using var engine = new InMemoryEngine(["/"], diag);
+        engine.DeclareQueue(new QueueInfo(
+            "/", "source", DeadLetterExchange: "", DeadLetterRoutingKey: "missing-target"));
+        engine.Enqueue("/", "source", new ContentProperties(), [1], "ex", "rk");
+        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "source", out var claimed, out _));
+
+        var delta = engine.Reject("/", "source", claimed!);
+
+        Assert.Empty(engine.PeekQueue("source"));
+        Assert.Empty(delta.Enqueued);
+        Assert.Equal("unroutable", Assert.Single(
+            meter.For("redismq.deadletters.dropped"),
+            r => r.Tags["broker.instance"] is "eng-unroutable").Tags["reason"]);
+    }
+
+    [Fact]
     public void Queue_expiry_is_counted_and_logged()
     {
         var sink = new RecordingLogSink();

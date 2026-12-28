@@ -94,15 +94,15 @@ Expected results:
 
 | Suite | Total | Failed | Warnings |
 |-------|-------|--------|----------|
-| `RedisMQ.Broker.Tests` | 534 | 0 | 0 |
+| `RedisMQ.Broker.Tests` | 551 | 0 | 0 |
 | `RedisMQ.Conformance` | 22 | 0 | 0 |
-| `RedisMQ.Redis.Tests` | 180 | 0 | 0 |
+| `RedisMQ.Redis.Tests` | 185 | 0 | 0 |
 | `RedisMQ.Hosting.Tests` | 26 | 0 | 0 |
 | `RedisMQ.Management.Tests` | 56 | 0 | 0 |
 | `dotnet build RedisMQ.sln` | — | 0 | 0 |
 
 Without a local Redis at `127.0.0.1:6379`, `RedisMQ.Redis.Tests` reports the 50
-live-Redis tests as skipped (130 pass); CI requires all 180 to pass with zero skips.
+live-Redis tests as skipped (135 pass); CI requires all 185 to pass with zero skips.
 
 ### Run in Docker
 
@@ -669,7 +669,7 @@ dotnet exec tests\RedisMQ.Broker.Tests\bin\Debug\net10.0\RedisMQ.Broker.Tests.dl
 # Conformance suite (22 expected)
 dotnet exec tests\RedisMQ.Conformance\bin\Debug\net10.0\RedisMQ.Conformance.dll
 
-# Redis mirror/replay/profile tests (180 expected; needs Redis on localhost:6379)
+# Redis mirror/replay/profile tests (185 expected; needs Redis on localhost:6379)
 dotnet exec tests\RedisMQ.Redis.Tests\bin\Debug\net10.0\RedisMQ.Redis.Tests.dll
 
 # Hosting/configuration tests (26 expected)

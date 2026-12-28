@@ -22,6 +22,10 @@ public interface IScriptedMultiplexer : IConnectionMultiplexer
     bool Connected { get; set; }
 
     string? Host { get; set; }
+
+    bool ThrowOnIsConnected { get; set; }
+
+    bool ThrowOnGetEndPoints { get; set; }
 }
 
 internal static class ScriptedRedis
@@ -146,6 +150,8 @@ public class ScriptedMultiplexerProxy : DispatchProxy
 {
     private bool _connected = true;
     private string? _host = "127.0.0.1";
+    private bool _throwOnIsConnected;
+    private bool _throwOnGetEndPoints;
 
     public static IConnectionMultiplexer Create(bool connected, string? host)
     {
@@ -175,9 +181,29 @@ public class ScriptedMultiplexerProxy : DispatchProxy
             case "set_Host":
                 _host = args![0] as string;
                 return null;
+            case "get_ThrowOnIsConnected":
+                return _throwOnIsConnected;
+            case "set_ThrowOnIsConnected":
+                _throwOnIsConnected = (bool)args![0]!;
+                return null;
+            case "get_ThrowOnGetEndPoints":
+                return _throwOnGetEndPoints;
+            case "set_ThrowOnGetEndPoints":
+                _throwOnGetEndPoints = (bool)args![0]!;
+                return null;
             case "get_IsConnected":
+                if (_throwOnIsConnected)
+                {
+                    throw new InvalidOperationException("connection state unavailable");
+                }
+
                 return _connected;
             case "GetEndPoints":
+                if (_throwOnGetEndPoints)
+                {
+                    throw new InvalidOperationException("endpoint enumeration unavailable");
+                }
+
                 return Endpoints();
         }
 

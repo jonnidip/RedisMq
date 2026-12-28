@@ -198,6 +198,89 @@ public sealed class DeadLetterTests
     }
 
     [Fact]
+    public void Loop_guard_ignores_unrelated_and_malformed_x_death_entries()
+    {
+        var engine = new InMemoryEngine(["/"]);
+        engine.DeclareQueue(new QueueInfo("/", "source", DeadLetterExchange: "", DeadLetterRoutingKey: "target"));
+        engine.DeclareQueue(new QueueInfo("/", "target"));
+        var earlier = DateTimeOffset.UtcNow.AddSeconds(-1);
+        var headers = new FieldTable([
+            new("x-death", FieldValue.List(
+                FieldValue.From(42L),
+                FieldValue.From(new FieldTable([new("reason", FieldValue.From("rejected"))])),
+                FieldValue.From(Death("other-queue", "rejected", 1, earlier, "ex")),
+                FieldValue.From(Death("source", "expired", 1, earlier, "ex")))),
+        ]);
+        engine.Enqueue("/", "source", new ContentProperties(Headers: headers), [1], "ex", "rk");
+        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "source", out var claimed, out _));
+
+        var delta = engine.Reject("/", "source", claimed!);
+
+        var copy = Assert.Single(engine.PeekQueue("target"));
+        var rawDeaths = (FieldValue[])copy.Props.Headers!["x-death"].Raw!;
+        Assert.Equal(5, rawDeaths.Length);
+        var first = Assert.IsType<FieldTable>(rawDeaths[0].Raw);
+        Assert.Equal(("source", "rejected"), (Field(first, "queue"), Field(first, "reason")));
+        Assert.Single(delta.Enqueued);
+    }
+
+    [Fact]
+    public void Loop_guard_finds_a_matching_death_after_malformed_entries()
+    {
+        var engine = new InMemoryEngine(["/"]);
+        engine.DeclareQueue(new QueueInfo("/", "source", DeadLetterExchange: "", DeadLetterRoutingKey: "target"));
+        engine.DeclareQueue(new QueueInfo("/", "target"));
+        var earlier = DateTimeOffset.UtcNow.AddSeconds(-1);
+        var headers = new FieldTable([
+            new("x-death", FieldValue.List(
+                FieldValue.From(7L),
+                FieldValue.From(new FieldTable([new("queue", FieldValue.From("source"))])),
+                FieldValue.From(Death("source", "rejected", 1, earlier, "ex")))),
+        ]);
+        engine.Enqueue("/", "source", new ContentProperties(Headers: headers), [1], "ex", "rk");
+        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "source", out var claimed, out _));
+
+        var delta = engine.Reject("/", "source", claimed!);
+
+        Assert.Empty(engine.PeekQueue("target"));
+        Assert.Empty(delta.Enqueued);
+        Assert.Single(delta.Removed);
+    }
+
+    [Fact]
+    public void X_death_matching_entry_without_a_valid_count_falls_back_to_two()
+    {
+        var earlier = DateTimeOffset.UtcNow.AddSeconds(-5);
+        var missingCount = new ContentProperties(
+            Headers: new FieldTable([
+                new("x-death", FieldValue.List(FieldValue.From(new FieldTable([
+                    new("queue", FieldValue.From("a")),
+                    new("reason", FieldValue.From("rejected")),
+                    new("time", FieldValue.From(earlier)),
+                    new("exchange", FieldValue.From("ex-a")),
+                ])))),
+            ]));
+        var nonNumericCount = new ContentProperties(
+            Headers: new FieldTable([
+                new("x-death", FieldValue.List(FieldValue.From(new FieldTable([
+                    new("queue", FieldValue.From("a")),
+                    new("reason", FieldValue.From("rejected")),
+                    new("count", FieldValue.From("not-a-number")),
+                    new("time", FieldValue.From(earlier)),
+                    new("exchange", FieldValue.From("ex-a")),
+                ])))),
+            ]));
+
+        var fromMissing = InMemoryEngine.WithDeath(
+            missingCount, "a", "ex-a", "rejected", DateTimeOffset.UtcNow);
+        var fromNonNumeric = InMemoryEngine.WithDeath(
+            nonNumericCount, "a", "ex-a", "rejected", DateTimeOffset.UtcNow);
+
+        Assert.Equal(2L, Assert.Single(Deaths(fromMissing))["count"].Raw);
+        Assert.Equal(2L, Assert.Single(Deaths(fromNonNumeric))["count"].Raw);
+    }
+
+    [Fact]
     public void Loop_guard_drops_a_second_death_for_the_same_queue_and_reason()
     {
         var engine = new InMemoryEngine(["/"]);

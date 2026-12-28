@@ -666,6 +666,104 @@ public sealed class MethodRegistryTests
     }
 
     [Fact]
+    public void Method_codec_round_trips_a_timestamp_field_to_whole_seconds()
+    {
+        var schema = new MethodSchema(
+            99, 1, "test.timestamp", Direction.ClientToServer,
+            [new AmqpField("when", WireType.Timestamp)]);
+        var instant = new DateTimeOffset(2024, 5, 6, 7, 8, 9, TimeSpan.FromHours(2))
+            .AddMilliseconds(250);
+        var method = NewMethod(schema);
+        method.Set("when", instant);
+
+        var wire = Reencoded(method);
+        var decoded = DecodeMethodPayload(wire, schema);
+
+        Assert.Equal(12, wire.Length); // class/method header + 8-byte timestamp
+        Assert.Equal(
+            DateTimeOffset.FromUnixTimeSeconds(instant.ToUnixTimeSeconds()),
+            Assert.IsType<DateTimeOffset>(decoded.Get("when")));
+        Assert.Equal(wire, Reencoded(decoded));
+    }
+
+    [Fact]
+    public void Method_codec_encodes_unset_fields_as_the_zero_form_for_every_wire_type()
+    {
+        var schema = new MethodSchema(
+            99, 2, "test.zeros", Direction.ClientToServer,
+            [
+                new AmqpField("octet", WireType.Octet),
+                new AmqpField("short", WireType.Short),
+                new AmqpField("long", WireType.Long),
+                new AmqpField("longlong", WireType.LongLong),
+                new AmqpField("shortstr", WireType.Shortstr),
+                new AmqpField("longstr", WireType.Longstr),
+                new AmqpField("table", WireType.Table),
+                new AmqpField("timestamp", WireType.Timestamp),
+                new AmqpField("bit", WireType.Bit),
+            ]);
+        var method = NewMethod(schema);
+
+        var wire = Reencoded(method);
+        var decoded = DecodeMethodPayload(wire, schema);
+
+        Assert.Equal(37, wire.Length);
+        Assert.Equal((byte)0, decoded.Get("octet"));
+        Assert.Equal((short)0, decoded.Get("short"));
+        Assert.Equal(0, decoded.Get("long"));
+        Assert.Equal(0L, decoded.Get("longlong"));
+        Assert.Equal(string.Empty, decoded.Get("shortstr"));
+        Assert.Empty(Assert.IsType<byte[]>(decoded.Get("longstr")));
+        Assert.Empty(Assert.IsType<FieldTable>(decoded.Get("table")));
+        Assert.Equal(default(DateTimeOffset), Assert.IsType<DateTimeOffset>(decoded.Get("timestamp")));
+        Assert.Equal(false, decoded.Get("bit"));
+        Assert.Equal(wire, Reencoded(decoded));
+    }
+
+    [Theory]
+    [InlineData(WireType.Octet, "wrong", "wants a byte")]
+    [InlineData(WireType.Short, "wrong", "wants a short")]
+    [InlineData(WireType.Long, "wrong", "wants an int")]
+    [InlineData(WireType.LongLong, "wrong", "wants a long")]
+    [InlineData(WireType.Shortstr, 42, "wants a string")]
+    [InlineData(WireType.Longstr, "wrong", "wants a byte[]")]
+    [InlineData(WireType.Table, "wrong", "wants a FieldTable")]
+    [InlineData(WireType.Timestamp, "wrong", "wants a DateTimeOffset")]
+    [InlineData(WireType.Bit, "wrong", "wants a bool")]
+    public void Method_codec_rejects_a_wrong_clr_type_for_a_field(
+        WireType type, object wrongValue, string expectedMessage)
+    {
+        var schema = new MethodSchema(
+            99, 3, "test.wrong", Direction.ClientToServer, [new AmqpField("value", type)]);
+        var method = NewMethod(schema);
+        method.Set("value", wrongValue);
+
+        var ex = Assert.Throws<AmqpEncodeException>(() => Reencoded(method));
+
+        Assert.Contains("Field 'value'", ex.Message);
+        Assert.Contains(expectedMessage, ex.Message);
+    }
+
+    [Fact]
+    public void Method_codec_rejects_a_wire_type_with_no_reader_or_writer()
+    {
+        var schema = new MethodSchema(
+            99, 4, "test.unsupported", Direction.ClientToServer,
+            [new AmqpField("value", (WireType)999)]);
+        var method = NewMethod(schema);
+
+        var encode = Assert.Throws<AmqpEncodeException>(() => Reencoded(method));
+        Assert.Contains("No writer for", encode.Message);
+
+        var decode = Assert.Throws<AmqpDecodeException>(() =>
+        {
+            var reader = new ByteReader(Array.Empty<byte>());
+            _ = MethodCodec.ReadMethod(ref reader, schema);
+        });
+        Assert.Contains("No reader for", decode.Message);
+    }
+
+    [Fact]
     public void AmqpMethod_get_set_throws_for_unknown_fields()
     {
         var schema = MethodRegistry.Schema(10, 30)!;
