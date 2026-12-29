@@ -42,6 +42,28 @@ public sealed class BrokerDiagnosticsTests
     }
 
     [Fact]
+    public void Failing_gauge_callback_is_isolated_and_instance_tag_cannot_be_spoofed()
+    {
+        using var diag = new BrokerDiagnostics("inst-fault");
+        using var meter = new MeterCollector();
+        using var broken = diag.RegisterObservableGauge(
+            "test.fault", "{item}", "test",
+            () => throw new InvalidOperationException("bad gauge source"));
+        using var healthy = diag.RegisterObservableGauge(
+            "test.fault", "{item}", "test", () => [new Measurement<long>(7,
+                new TagList
+                {
+                    { "queue", "q" },
+                    { "broker.instance", "spoofed" },
+                })]);
+
+        var record = Assert.Single(meter.ObserveGauges("test.fault"));
+        Assert.Equal(7, record.LongValue);
+        Assert.Equal("inst-fault", record.Tags["broker.instance"]);
+        Assert.Equal("q", record.Tags["queue"]);
+    }
+
+    [Fact]
     public void Disabled_sink_receives_no_entries()
     {
         var sink = new RecordingLogSink { Enabled = false };

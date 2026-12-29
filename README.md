@@ -94,7 +94,7 @@ Expected results:
 
 | Suite | Total | Failed | Warnings |
 |-------|-------|--------|----------|
-| `RedisMQ.Broker.Tests` | 551 | 0 | 0 |
+| `RedisMQ.Broker.Tests` | 565 | 0 | 0 |
 | `RedisMQ.Conformance` | 22 | 0 | 0 |
 | `RedisMQ.Redis.Tests` | 185 | 0 | 0 |
 | `RedisMQ.Hosting.Tests` | 26 | 0 | 0 |

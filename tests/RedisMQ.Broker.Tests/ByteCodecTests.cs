@@ -384,6 +384,23 @@ public sealed class ByteCodecTests
         Assert.Equal(DateTimeOffset.UnixEpoch, new ByteReader(wire).ReadTimestamp());
     }
 
+    [Theory]
+    [InlineData(long.MaxValue)]
+    [InlineData(long.MinValue)]
+    public void ReadTimestamp_outside_the_representable_range_throws_amqp_decode_exception(long seconds)
+    {
+        var wire = Encode(w => w.WriteLongLong(seconds));
+
+        var failure = Assert.Throws<AmqpDecodeException>(
+            () => new ByteReader(wire).ReadTimestamp());
+
+        Assert.Contains(
+            $"Timestamp {seconds} is outside the representable date range",
+            failure.Message,
+            StringComparison.Ordinal);
+        Assert.IsType<ArgumentOutOfRangeException>(failure.InnerException);
+    }
+
     // ---------- truncation: one theory over every read type ----------
 
     public enum PrimKind { Octet, UShort, Short, Long, LongLong, Shortstr, Longstr, Bit, Timestamp }
@@ -869,6 +886,42 @@ public sealed class ByteCodecTests
             w.WriteLong(16);
         });
         Assert.Throws<AmqpDecodeException>(() => new ByteReader(wire).TryReadFieldTable(out _));
+    }
+
+    [Fact]
+    public void Nested_array_without_its_length_prefix_throws()
+    {
+        var wire = Encode(w =>
+        {
+            // name(2) + 'A'(1) + one byte = 4 real bytes, too short for the
+            // nested array's own 4-byte content-length word.
+            w.WriteLong(4);
+            w.WriteShortstr("k");
+            w.WriteOctet((byte)'A');
+            w.WriteOctet(0x01);
+        });
+
+        var failure = Assert.Throws<AmqpDecodeException>(
+            () => new ByteReader(wire).TryReadFieldTable(out _));
+        Assert.Contains("Field array value truncated", failure.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Nested_table_without_its_length_prefix_throws()
+    {
+        var wire = Encode(w =>
+        {
+            // name(2) + 'F'(1) + one byte = 4 real bytes, too short for the
+            // nested table's own 4-byte content-length word.
+            w.WriteLong(4);
+            w.WriteShortstr("k");
+            w.WriteOctet((byte)'F');
+            w.WriteOctet(0x01);
+        });
+
+        var failure = Assert.Throws<AmqpDecodeException>(
+            () => new ByteReader(wire).TryReadFieldTable(out _));
+        Assert.Contains("Field table value truncated", failure.Message, StringComparison.Ordinal);
     }
 
     [Fact]

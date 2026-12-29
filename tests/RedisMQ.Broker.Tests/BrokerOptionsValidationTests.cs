@@ -63,6 +63,16 @@ public sealed class BrokerOptionsValidationTests
     }
 
     [Fact]
+    public void Null_socket_options_are_rejected()
+    {
+        var options = new BrokerServerOptions { Socket = null! };
+
+        var failure = Assert.Throws<BrokerConfigurationException>(
+            () => options.Validate());
+        Assert.Contains("Socket", failure.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Valid_tune_values_pass()
     {
         new BrokerServerOptions { FrameMax = 4096, ChannelMax = 32767 }.Validate();

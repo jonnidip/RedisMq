@@ -583,4 +583,21 @@ public sealed class FrameCodecTests
             FrameDecoder.ReadFrames(ref buffer, frames, TestFrameMax);
         });
     }
+
+    [Fact]
+    public void Unknown_frame_type_throws_the_hard_error_before_consuming_the_header()
+    {
+        // Frame type 9 is not method/header/body/heartbeat. The hard error is
+        // decided from the 7-byte header alone, leaving the bytes unconsumed.
+        byte[] header = [0x09, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00];
+        var buffer = new ReadOnlySequence<byte>(header);
+        var frames = new List<AmqpFrame>();
+
+        var failure = Assert.Throws<AmqpProtocolException>(() =>
+            FrameDecoder.ReadFrames(ref buffer, frames, TestFrameMax));
+
+        Assert.Contains("Unknown AMQP frame type 9 (0x09)", failure.Message, StringComparison.Ordinal);
+        Assert.Empty(frames);
+        Assert.Equal(header.Length, buffer.Length);
+    }
 }

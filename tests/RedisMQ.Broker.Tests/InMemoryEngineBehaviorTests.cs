@@ -137,6 +137,22 @@ public sealed class InMemoryEngineBehaviorTests
     }
 
     [Fact]
+    public void Unknown_unregister_tag_on_a_live_queue_keeps_other_consumers()
+    {
+        var engine = new InMemoryEngine(["/"]);
+        engine.DeclareQueue(new QueueInfo("/", "q"));
+        Assert.Equal(
+            ConsumeRegisterOutcome.Registered,
+            engine.RegisterConsumer("/", "q", new TestConsumer("known")));
+
+        engine.UnregisterConsumer("/", "q", "missing");
+
+        Assert.Equal(1, engine.ConsumerCountOf("/", "q"));
+        engine.UnregisterConsumer("/", "q", "known");
+        Assert.Equal(0, engine.ConsumerCountOf("/", "q"));
+    }
+
+    [Fact]
     public void Exclusive_consumer_blocks_other_consumers_and_basic_get()
     {
         var engine = new InMemoryEngine(["/"]);

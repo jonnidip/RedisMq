@@ -184,6 +184,20 @@ public sealed class BrokerListenersTests
         }
     }
 
+    [Fact]
+    public async Task Disposed_listener_ends_pending_and_future_accepts_with_null()
+    {
+        await using var listener = new SocketListener(0);
+        var pending = listener.AcceptAsync(TestContext.Current.CancellationToken).AsTask();
+
+        await listener.DisposeAsync();
+
+        Assert.Null(await pending.WaitAsync(
+            TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+        await listener.DisposeAsync(); // idempotent
+        Assert.Null(await listener.AcceptAsync(TestContext.Current.CancellationToken));
+    }
+
     // ---------- harness ----------
 
     private static BrokerServerOptions PlainOptions() => new()
