@@ -252,6 +252,30 @@ public sealed class HostingLifecycleTests
         Assert.False(server.GetHealth().Live);
     }
 
+    [Fact]
+    public async Task IDisposable_dispose_stops_the_broker_synchronously()
+    {
+        var options = new RedisMqOptions
+        {
+            Broker = new BrokerServerOptions
+            {
+                Port = 0,
+                Vhosts = ["/"],
+                Users = [BrokerUser.FullAccess("guest", "guest", "/")],
+            },
+        };
+        var listener = new DisposableListener();
+        var server = new AmqpBrokerServer(
+            options.Broker, new InMemoryEngine(options.Broker.Vhosts), listener);
+        var service = new BrokerServerHostedService(options, server, [listener]);
+
+        await service.StartAsync(TestContext.Current.CancellationToken);
+        service.Dispose();
+
+        Assert.Equal(1, listener.DisposeCount);
+        Assert.False(server.GetHealth().Live);
+    }
+
     private sealed class DisposableListener : IListenerTransport, IDisposable
     {
         public int DisposeCount { get; private set; }

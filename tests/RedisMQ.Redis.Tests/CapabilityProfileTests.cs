@@ -643,6 +643,42 @@ public sealed class CapabilityProfileTests
     }
 
     [Fact]
+    public void Probe_treats_unexpected_config_replies_and_endpoint_failures_as_unknown()
+    {
+        var db = ScriptedRedis.Create((command, args) => command.ToUpperInvariant() switch
+        {
+            "PING" => Text("PONG"),
+            "INFO" => InfoReply(args),
+            "CLUSTER" => Text("cluster_enabled:0"),
+            "CONFIG" => Text("unexpected-scalar-reply"),
+            "COMMAND" => CommandPresent(),
+            _ => null,
+        });
+        ((IScriptedMultiplexer)db.Multiplexer).ThrowOnGetEndPoints = true;
+
+        var capabilities = RedisCapabilityProbe.Probe(db);
+
+        Assert.True(capabilities.ConfigAccessible);
+        Assert.Equal("noeviction", capabilities.MaxMemoryPolicy);
+        Assert.True(capabilities.AofEnabled);
+        Assert.Null(capabilities.AofFsync);
+
+        var hostless = ScriptedRedis.Create((command, args) => command.ToUpperInvariant() switch
+        {
+            "PING" => Text("PONG"),
+            "INFO" => InfoReply(args),
+            "CLUSTER" => Text("cluster_enabled:0"),
+            "CONFIG" => ConfigReply(args),
+            "COMMAND" => CommandPresent(),
+            _ => null,
+        }, host: null);
+        var hostlessCapabilities = RedisCapabilityProbe.Probe(hostless);
+
+        Assert.True(hostlessCapabilities.ConfigAccessible);
+        Assert.Equal("noeviction", hostlessCapabilities.MaxMemoryPolicy);
+    }
+
+    [Fact]
     public void Restricted_config_on_self_managed_cluster_skips_aof_gate()
     {
         var capabilities = RedisCapabilityClassifier.Classify(

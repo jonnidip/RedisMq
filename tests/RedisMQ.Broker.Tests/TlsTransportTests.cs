@@ -255,6 +255,27 @@ public sealed class TlsTransportTests
     }
 
     [Fact]
+    public async Task Cancelling_during_the_handshake_ends_the_accept_with_null()
+    {
+        using var certs = new TestCertificates();
+        var options = ServerOptions(certs);
+        options.CertificateReloadInterval = TimeSpan.Zero;
+        await using var listener = new TlsSocketListener(options);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(
+            TestContext.Current.CancellationToken);
+
+        var accepted = listener.AcceptAsync(cts.Token);
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync(
+            IPAddress.Loopback, listener.AnnouncedPort, TestContext.Current.CancellationToken);
+        await Task.Delay(100, TestContext.Current.CancellationToken);
+        await cts.CancelAsync();
+
+        Assert.Null(await accepted.AsTask().WaitAsync(
+            TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
     public async Task Poller_recovers_after_a_failed_reload()
     {
         using var certs = new TestCertificates();

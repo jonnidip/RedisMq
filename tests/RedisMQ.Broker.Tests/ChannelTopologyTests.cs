@@ -424,6 +424,36 @@ public sealed class ChannelTopologyTests
     }
 
     [Fact]
+    public async Task Queue_bind_with_nowait_answers_nothing_but_still_binds()
+    {
+        var (server, client, engine) = SpawnServer(NewOptions());
+        try
+        {
+            await HandshakeAsync(client);
+            _ = await client.ReadMethodAsync(10, 41);
+            await client.SendAsync(MethodFrameOn(1, ChannelOpenFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 20, 11);
+
+            await client.SendAsync(MethodFrameOn(1, ExchangeDeclareFrame(1, "ex", durable: true)));
+            _ = await client.ReadMethodOnChannelAsync(1, 40, 11);
+            await client.SendAsync(MethodFrameOn(1, QueueDeclareFrame(1, "q", durable: true)));
+            _ = await client.ReadMethodOnChannelAsync(1, 50, 11);
+
+            await client.SendAsync(MethodFrameOn(1, QueueBindFrame(1, "q", "ex", "rk", nowait: true)));
+            // The next non-nowait call answers promptly with no stray bind-ok ahead of it.
+            await client.SendAsync(MethodFrameOn(1, QueueDeclareFrame(1, "q", durable: true, passive: true)));
+            _ = await client.ReadMethodOnChannelAsync(1, 50, 11);
+
+            var exchange = engine.GetExchange("/", "ex")!;
+            Assert.Equal(["q"], engine.RouteTo(exchange, new ContentProperties(), "rk"));
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
     public async Task Bind_to_a_missing_exchange_or_queue_is_not_found()
     {
         var (server, client, _) = SpawnServer(NewOptions());
@@ -884,6 +914,51 @@ public sealed class ChannelTopologyTests
             Assert.Equal(
                 "UNEXPECTED_FRAME - expected method frame, got non method frame instead",
                 close.text);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Malformed_content_header_class_closes_the_connection_with_syntax_error()
+    {
+        var (server, client, _) = SpawnServer(NewOptions());
+        try
+        {
+            await HandshakeAsync(client);
+            _ = await client.ReadMethodAsync(10, 41);
+            await client.SendAsync(MethodFrameOn(1, ChannelOpenFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 20, 11);
+
+            var publish = NewMethod("basic.publish");
+            publish.Set("ticket", (short)0);
+            publish.Set("exchange", "");
+            publish.Set("routing-key", "q");
+            publish.Set("mandatory", false);
+            publish.Set("immediate", false);
+            await client.SendAsync(MethodFrameOn(1, publish));
+
+            // The content header claims class 50: ContentHeaderCodec.Read throws
+            // AmqpDecodeException, which the connection's run loop turns into a
+            // syntax-error connection close. The frame is built by hand because the
+            // frame writer itself refuses a non-basic content class.
+            var header = new ByteWriter();
+            header.WriteOctet(AmqpFrame.FrameHeader);
+            header.WriteUShort(1);
+            header.WriteLong(4);
+            header.WriteUShort(50); // class-id
+            header.WriteUShort(0);  // weight
+            header.WriteOctet(AmqpFrame.FrameEnd);
+            await client.SendAsync(header.ToArray());
+
+            (ushort code, string text, ushort classId, ushort methodId) close =
+                await ReadConnectionCloseAsync(client);
+            Assert.Equal(AmqpConstants.SyntaxError, close.code);
+            Assert.StartsWith("SYNTAX_ERROR - Content class 50 is not supported", close.text);
+            Assert.Equal(0, close.classId);
+            Assert.Equal(0, close.methodId);
         }
         finally
         {

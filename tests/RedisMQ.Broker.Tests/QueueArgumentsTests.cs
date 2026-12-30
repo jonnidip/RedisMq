@@ -47,6 +47,57 @@ public sealed class QueueArgumentsTests
     }
 
     [Fact]
+    public async Task Declare_accepts_every_integral_wire_encoding_for_queue_limits()
+    {
+        var (server, client, engine) = SpawnServer();
+        try
+        {
+            await OpenChannelAsync(client);
+
+            (string Queue, FieldValue Value, int Expected)[] cases =
+            [
+                ("q-sbyte", FieldValue.From((sbyte)7), 7),
+                ("q-byte", FieldValue.From((byte)8), 8),
+                ("q-short", FieldValue.From((short)9), 9),
+                ("q-ushort", FieldValue.From((ushort)10), 10),
+                ("q-int", FieldValue.From(11), 11),
+                ("q-ulong", new FieldValue('L', 12UL), 12),
+            ];
+
+            foreach (var (queue, value, expected) in cases)
+            {
+                var arguments = new FieldTable([new("x-max-length", value)]);
+                await client.SendAsync(MethodFrameOn(1, QueueDeclareFrame(1, queue, arguments)));
+                _ = await client.ReadMethodOnChannelAsync(1, 50, 11);
+                Assert.Equal(expected, engine.GetQueue("/", queue)!.MaxLength);
+            }
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Exclusive_queue_declare_is_accepted_and_recorded()
+    {
+        var (server, client, engine) = SpawnServer();
+        try
+        {
+            await OpenChannelAsync(client);
+
+            await client.SendAsync(MethodFrameOn(1, QueueDeclareFrame(1, "exclusive-q", exclusive: true)));
+            _ = await client.ReadMethodOnChannelAsync(1, 50, 11);
+
+            Assert.True(engine.GetQueue("/", "exclusive-q")!.Exclusive);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
     public async Task Unknown_queue_argument_still_returns_not_implemented()
     {
         var (server, client, _) = SpawnServer();
@@ -147,6 +198,32 @@ public sealed class QueueArgumentsTests
             var (code, text) = await ReadChannelCloseAsync(client, 1);
             Assert.Equal(AmqpConstants.PreconditionFailed, code);
             Assert.Contains("inequivalent arg 'x-dead-letter-exchange'", text);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Redeclare_without_a_previously_set_argument_reports_undefined()
+    {
+        var (server, client, _) = SpawnServer();
+        try
+        {
+            await OpenChannelAsync(client);
+
+            await client.SendAsync(MethodFrameOn(1, QueueDeclareFrame(
+                1, "q", new FieldTable([new("x-max-length", FieldValue.From(5L))]))));
+            _ = await client.ReadMethodOnChannelAsync(1, 50, 11);
+
+            await client.SendAsync(MethodFrameOn(1, QueueDeclareFrame(1, "q")));
+
+            var (code, text) = await ReadChannelCloseAsync(client, 1);
+            Assert.Equal(AmqpConstants.PreconditionFailed, code);
+            Assert.Contains(
+                "inequivalent arg 'x-max-length' for queue 'q' in vhost '/': received 'undefined' but current is '5'",
+                text);
         }
         finally
         {
@@ -348,14 +425,15 @@ public sealed class QueueArgumentsTests
         string queue,
         FieldTable? arguments = null,
         bool durable = false,
-        bool passive = false)
+        bool passive = false,
+        bool exclusive = false)
     {
         var method = NewMethod("queue.declare");
         method.Set("ticket", (short)0);
         method.Set("queue", queue);
         method.Set("passive", passive);
         method.Set("durable", durable);
-        method.Set("exclusive", false);
+        method.Set("exclusive", exclusive);
         method.Set("auto-delete", false);
         method.Set("nowait", false);
         method.Set("arguments", arguments ?? new FieldTable());

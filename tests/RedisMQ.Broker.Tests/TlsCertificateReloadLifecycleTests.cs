@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Security.Cryptography;
 using RedisMQ.Broker.Server;
 using RedisMQ.Broker.Transport;
@@ -67,6 +68,24 @@ public sealed class TlsCertificateReloadLifecycleTests
 
         await listener.DisposeAsync();
         AssertDisposed(certificate);
+    }
+
+    [Fact]
+    public async Task A_retired_certificate_state_refuses_new_leases_and_retire_is_idempotent()
+    {
+        using var certs = new TestCertificates();
+        var options = ServerOptions(certs);
+        var listener = new TlsSocketListener(options);
+        var stateField = typeof(TlsSocketListener).GetField(
+            "_state", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var state = stateField.GetValue(listener)!;
+
+        await listener.DisposeAsync();
+
+        var tryAcquire = state.GetType().GetMethod("TryAcquire")!;
+        Assert.False((bool)tryAcquire.Invoke(state, null)!);
+        var retire = state.GetType().GetMethod("Retire")!;
+        retire.Invoke(state, null); // already retired and disposed: no second dispose
     }
 
     private static void AssertDisposed(BrokerCertificate certificate) =>

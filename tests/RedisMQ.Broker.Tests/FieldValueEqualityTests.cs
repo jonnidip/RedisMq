@@ -76,6 +76,22 @@ public sealed class FieldValueEqualityTests
     }
 
     [Fact]
+    public void Same_letter_with_different_raw_types_or_unknown_payload_is_not_equal()
+    {
+        // Same wire letter but the CLR payload types differ: never equal.
+        var intValue = new FieldValue('I', 1);
+        var longValue = new FieldValue('I', 1L);
+        Assert.NotEqual(intValue, longValue);
+        Assert.False(intValue.Equals(longValue));
+
+        // Same letter and same unknown CLR payload type: falls through the switch.
+        var unknownLeft = new FieldValue('I', new object());
+        var unknownRight = new FieldValue('I', new object());
+        Assert.NotEqual(unknownLeft, unknownRight);
+        Assert.False(unknownLeft.Equals(unknownRight));
+    }
+
+    [Fact]
     public void To_string_formats_null_bytes_arrays_and_scalar_values()
     {
         Assert.Equal("('V', null)", FieldValue.Null.ToString());

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using RedisMQ.Broker.Codec;
 using RedisMQ.Broker.Diagnostics;
 using RedisMQ.Broker.Memory;
@@ -206,6 +207,318 @@ public sealed class ChannelContextTests
         Assert.Equal([0x55], requeued.Body);
     }
 
+    [Fact]
+    public void Basic_cancel_with_nowait_returns_silent()
+    {
+        using var diag = new BrokerDiagnostics("ctx-cancel-nowait");
+        using var engine = new InMemoryEngine(["/"], diag);
+        var host = new FakeDeliveryHost();
+        var channel = Open(engine, host, diag, new BrokerRuntimeState());
+
+        var method = NewMethod("basic.cancel");
+        method.Set("consumer-tag", "unknown");
+        method.Set("nowait", true);
+
+        Assert.IsType<ChannelOutcomeSilent>(channel.OnMethod(method));
+    }
+
+    [Fact]
+    public void Basic_get_missing_queue_and_exclusive_held_return_soft_errors()
+    {
+        using var diag = new BrokerDiagnostics("ctx-get-soft");
+        using var engine = new InMemoryEngine(["/"], diag);
+        var host = new FakeDeliveryHost();
+        var channel = Open(engine, host, diag, new BrokerRuntimeState());
+
+        var missing = Assert.IsType<ChannelOutcomeSoftError>(
+            channel.OnMethod(BasicGet("missing", noAck: false)));
+        Assert.Equal(AmqpConstants.NotFound, missing.Code);
+        Assert.Contains("no queue 'missing'", missing.Text, StringComparison.Ordinal);
+
+        engine.DeclareQueue(new QueueInfo("/", "q"));
+        Assert.Equal(
+            ConsumeRegisterOutcome.Registered,
+            engine.RegisterConsumer("/", "q", new ExclusiveConsumer()));
+
+        var locked = Assert.IsType<ChannelOutcomeSoftError>(
+            channel.OnMethod(BasicGet("q", noAck: false)));
+        Assert.Equal(AmqpConstants.ResourceLocked, locked.Code);
+        Assert.Contains("RESOURCE_LOCKED", locked.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Consumer_timeout_claim_waits_for_an_aged_unacked_delivery_and_fires_once()
+    {
+        using var diag = new BrokerDiagnostics("ctx-timeout");
+        using var engine = new InMemoryEngine(["/"], diag);
+        engine.DeclareQueue(new QueueInfo("/", "q"));
+        engine.Enqueue("/", "q", new ContentProperties(), [0x61], "", "q");
+        var host = new FakeDeliveryHost();
+        var channel = Open(engine, host, diag, new BrokerRuntimeState());
+
+        // No unacknowledged delivery yet: nothing to claim.
+        Assert.False(channel.TryClaimConsumerTimeout(TimeSpan.FromHours(1), out _));
+
+        Assert.Same(ChannelOutcomeChain.Instance, channel.OnMethod(BasicGet("q", noAck: false)));
+
+        // The delivery is younger than the timeout, so the claim is refused without consuming it.
+        Assert.False(channel.TryClaimConsumerTimeout(TimeSpan.FromHours(1), out var age));
+        Assert.True(age >= TimeSpan.Zero);
+
+        // Zero timeout claims it once; a second claim is refused because the claim is sticky.
+        Assert.True(channel.TryClaimConsumerTimeout(TimeSpan.Zero, out _));
+        Assert.False(channel.TryClaimConsumerTimeout(TimeSpan.Zero, out _));
+    }
+
+    [Fact]
+    public void Publish_route_failure_counts_error_outcome_stops_span_and_rethrows()
+    {
+        var sink = new RecordingLogSink();
+        using var activities = new ActivityCollector();
+        using var meter = new MeterCollector();
+        using var diag = new BrokerDiagnostics("ctx-pub-error", sink);
+        using var engine = new InMemoryEngine(["/"], diag);
+        engine.DeclareExchange(new ExchangeInfo("/", "ex", "direct"));
+        var failing = new ConsumerCapturingEngine(
+            engine,
+            routeTo: (_, _, _) => throw new InvalidOperationException("route failed"));
+        var host = new FakeDeliveryHost();
+        var channel = Open(failing, host, diag, new BrokerRuntimeState());
+
+        var publish = NewMethod("basic.publish");
+        publish.Set("ticket", (short)0);
+        publish.Set("exchange", "ex");
+        publish.Set("routing-key", "rk");
+        publish.Set("mandatory", false);
+        publish.Set("immediate", false);
+        Assert.IsType<ChannelOutcomeSilent>(channel.OnMethod(publish));
+
+        var headerWriter = new ByteWriter();
+        ContentHeaderCodec.Write(headerWriter, classId: 60, bodySize: 0, new ContentProperties());
+        var header = new AmqpFrame(AmqpFrame.FrameHeader, 1, headerWriter.ToArray());
+
+        var thrown = Assert.Throws<InvalidOperationException>(() => channel.OnContent(header));
+        Assert.Equal("route failed", thrown.Message);
+
+        var publishRecord = Assert.Single(
+            meter.For("redismq.publishes"),
+            r => r.Tags["broker.instance"] is "ctx-pub-error");
+        Assert.Equal("error", publishRecord.Tags["outcome"]);
+        var span = Assert.Single(
+            activities.Stopped,
+            a => a.OperationName == "amqp.publish"
+                && Equals(a.GetTagItem("broker.instance"), "ctx-pub-error"));
+        Assert.Equal("error", span.GetTagItem("redismq.publish.outcome"));
+        Assert.Equal(ActivityStatusCode.Error, span.Status);
+    }
+
+    [Fact]
+    public void Exchange_declare_losing_creation_race_compares_against_the_winner()
+    {
+        using var diag = new BrokerDiagnostics("ctx-ex-race");
+        using var engine = new InMemoryEngine(["/"], diag);
+        var winner = new ExchangeInfo("/", "ex", "direct", Durable: true);
+        var racing = new ConsumerCapturingEngine(
+            engine,
+            getExchange: (vhost, name) => name == "ex" ? null : engine.GetExchange(vhost, name),
+            declareExchange: exchange => exchange.Name == "ex" ? winner : engine.DeclareExchange(exchange));
+        var host = new FakeDeliveryHost();
+        var channel = Open(racing, host, diag, new BrokerRuntimeState());
+
+        var method = NewMethod("exchange.declare");
+        method.Set("ticket", (short)0);
+        method.Set("exchange", "ex");
+        method.Set("type", "direct");
+        method.Set("passive", false);
+        method.Set("durable", false); // the winner said durable:true
+        method.Set("auto-delete", false);
+        method.Set("internal", false);
+        method.Set("nowait", false);
+        method.Set("arguments", new FieldTable());
+
+        var outcome = Assert.IsType<ChannelOutcomeSoftError>(channel.OnMethod(method));
+        Assert.Equal(AmqpConstants.PreconditionFailed, outcome.Code);
+        Assert.Contains("inequivalent arg 'durable' for exchange 'ex'", outcome.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Queue_declare_losing_creation_race_compares_against_the_winner()
+    {
+        using var diag = new BrokerDiagnostics("ctx-q-race");
+        using var engine = new InMemoryEngine(["/"], diag);
+        var winner = new QueueInfo("/", "q", Durable: true);
+        var racing = new ConsumerCapturingEngine(
+            engine,
+            getQueue: (vhost, name) => name == "q" ? null : engine.GetQueue(vhost, name),
+            declareQueue: queue => queue.Name == "q" ? winner : engine.DeclareQueue(queue));
+        var host = new FakeDeliveryHost();
+        var channel = Open(racing, host, diag, new BrokerRuntimeState());
+
+        var method = NewMethod("queue.declare");
+        method.Set("ticket", (short)0);
+        method.Set("queue", "q");
+        method.Set("passive", false);
+        method.Set("durable", false); // the winner said durable:true
+        method.Set("exclusive", false);
+        method.Set("auto-delete", false);
+        method.Set("nowait", false);
+        method.Set("arguments", new FieldTable());
+
+        var outcome = Assert.IsType<ChannelOutcomeSoftError>(channel.OnMethod(method));
+        Assert.Equal(AmqpConstants.PreconditionFailed, outcome.Code);
+        Assert.Contains("inequivalent arg 'durable' for queue 'q'", outcome.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Basic_consume_disappearing_before_registration_returns_not_found()
+    {
+        using var diag = new BrokerDiagnostics("ctx-consume-race");
+        using var engine = new InMemoryEngine(["/"], diag);
+        engine.DeclareQueue(new QueueInfo("/", "q"));
+        var racing = new ConsumerCapturingEngine(
+            engine,
+            registerConsumer: (_, _, _) => ConsumeRegisterOutcome.QueueNotFound);
+        var host = new FakeDeliveryHost();
+        var channel = Open(racing, host, diag, new BrokerRuntimeState());
+
+        var outcome = Assert.IsType<ChannelOutcomeSoftError>(
+            channel.OnMethod(BasicConsume("q", "ct", noAck: false, nowait: false)));
+        Assert.Equal(AmqpConstants.NotFound, outcome.Code);
+        Assert.Contains("no queue 'q'", outcome.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Unimplemented_methods_in_class_and_queue_and_tx_ranges_return_not_implemented()
+    {
+        using var diag = new BrokerDiagnostics("ctx-unimplemented");
+        using var engine = new InMemoryEngine(["/"], diag);
+        var host = new FakeDeliveryHost();
+        var channel = Open(engine, host, diag, new BrokerRuntimeState());
+
+        foreach (var name in new[] { "connection.tune-ok", "channel.flow-ok", "queue.purge", "tx.select-ok" })
+        {
+            var outcome = Assert.IsType<ChannelOutcomeHardError>(channel.OnMethod(NewMethod(name)));
+            Assert.Equal(AmqpConstants.NotImplemented, outcome.Code);
+            Assert.Contains("NOT_IMPLEMENTED", outcome.Text, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void Tx_publish_target_removed_before_commit_returns_partial_completion()
+    {
+        using var activities = new ActivityCollector();
+        using var meter = new MeterCollector();
+        using var diag = new BrokerDiagnostics("ctx-tx-missing-queue");
+        using var engine = new InMemoryEngine(["/"], diag);
+        engine.DeclareQueue(new QueueInfo("/", "q"));
+        var removed = false;
+        var hook = new ConsumerCapturingEngine(
+            engine,
+            getQueue: (vhost, name) => removed && name == "q" ? null : engine.GetQueue(vhost, name));
+        var host = new FakeDeliveryHost();
+        var channel = Open(hook, host, diag, new BrokerRuntimeState());
+
+        Assert.IsAssignableFrom<ChannelOutcomeChain>(channel.OnMethod(NewMethod("tx.select")));
+        Assert.IsAssignableFrom<ChannelOutcomeSilent>(
+            Publish(channel, exchange: "", routingKey: "q", body: "gone"));
+        removed = true;
+
+        var commit = Assert.IsType<ChannelOutcomeSoftError>(
+            channel.OnMethod(NewMethod("tx.commit")));
+        Assert.Equal(AmqpConstants.PreconditionFailed, commit.Code);
+        Assert.Contains("partial tx completion", commit.Text, StringComparison.Ordinal);
+
+        var publishRecord = Assert.Single(
+            meter.For("redismq.publishes"),
+            record => record.Tags["broker.instance"] is "ctx-tx-missing-queue");
+        Assert.Equal("refused", publishRecord.Tags["outcome"]);
+        var span = Assert.Single(
+            activities.Stopped,
+            activity => activity.OperationName == "amqp.publish"
+                && Equals(activity.GetTagItem("broker.instance"), "ctx-tx-missing-queue"));
+        Assert.Equal("refused", span.GetTagItem("redismq.publish.outcome"));
+        Assert.Equal(ActivityStatusCode.Error, span.Status);
+    }
+
+    [Fact]
+    public void MarkClosed_is_idempotent()
+    {
+        using var diag = new BrokerDiagnostics("ctx-mark-closed");
+        using var engine = new InMemoryEngine(["/"], diag);
+        var host = new FakeDeliveryHost();
+        var runtime = new BrokerRuntimeState();
+        var channel = Open(engine, host, diag, runtime);
+        Assert.Equal(1, runtime.ActiveChannels);
+
+        channel.MarkClosed("first");
+        channel.MarkClosed("second");
+
+        Assert.Equal(0, runtime.ActiveChannels);
+    }
+
+    [Fact]
+    public void Publish_tracks_content_phase_from_header_through_body()
+    {
+        using var diag = new BrokerDiagnostics("ctx-content-phase");
+        using var engine = new InMemoryEngine(["/"], diag);
+        engine.DeclareQueue(new QueueInfo("/", "q"));
+        var host = new FakeDeliveryHost();
+        var channel = Open(engine, host, diag, new BrokerRuntimeState());
+
+        var publish = NewMethod("basic.publish");
+        publish.Set("ticket", (short)0);
+        publish.Set("exchange", "");
+        publish.Set("routing-key", "q");
+        publish.Set("mandatory", false);
+        publish.Set("immediate", false);
+        Assert.IsAssignableFrom<ChannelOutcomeSilent>(channel.OnMethod(publish));
+        Assert.Equal(ChannelContext.ContentPhase.ExpectHeader, channel.PendingContentPhase);
+
+        var headerWriter = new ByteWriter();
+        ContentHeaderCodec.Write(headerWriter, classId: 60, bodySize: 2, new ContentProperties());
+        Assert.IsAssignableFrom<ChannelOutcomeSilent>(
+            channel.OnContent(new AmqpFrame(AmqpFrame.FrameHeader, 1, headerWriter.ToArray())));
+        Assert.Equal(ChannelContext.ContentPhase.ExpectBody, channel.PendingContentPhase);
+
+        Assert.IsAssignableFrom<ChannelOutcomeSilent>(
+            channel.OnContent(new AmqpFrame(AmqpFrame.FrameBody, 1, Encoding.UTF8.GetBytes("hi"))));
+        Assert.Equal(ChannelContext.ContentPhase.ExpectMethod, channel.PendingContentPhase);
+    }
+
+    private static ChannelOutcome Publish(
+        ChannelContext channel,
+        string exchange,
+        string routingKey,
+        string body,
+        bool mandatory = false)
+    {
+        var publish = NewMethod("basic.publish");
+        publish.Set("ticket", (short)0);
+        publish.Set("exchange", exchange);
+        publish.Set("routing-key", routingKey);
+        publish.Set("mandatory", mandatory);
+        publish.Set("immediate", false);
+        var outcome = channel.OnMethod(publish);
+        if (outcome is not ChannelOutcomeSilent)
+        {
+            return outcome;
+        }
+
+        var headerWriter = new ByteWriter();
+        ContentHeaderCodec.Write(
+            headerWriter,
+            classId: 60,
+            bodySize: Encoding.UTF8.GetByteCount(body),
+            new ContentProperties(ContentType: "text/plain"));
+        outcome = channel.OnContent(new AmqpFrame(AmqpFrame.FrameHeader, 1, headerWriter.ToArray()));
+        if (outcome is not ChannelOutcomeSilent)
+        {
+            return outcome;
+        }
+
+        return channel.OnContent(new AmqpFrame(AmqpFrame.FrameBody, 1, Encoding.UTF8.GetBytes(body)));
+    }
+
     private static ChannelContext Open(
         IRouteEngine engine,
         IChannelDeliveryHost host,
@@ -395,19 +708,28 @@ public sealed class ChannelContextTests
             CancellationToken ct) => ValueTask.CompletedTask;
     }
 
-    private sealed class ConsumerCapturingEngine(InMemoryEngine inner) : IRouteEngine
+    private sealed class ConsumerCapturingEngine(
+        InMemoryEngine inner,
+        Func<ExchangeInfo, ContentProperties, string, IReadOnlyList<string>>? routeTo = null,
+        Func<string, string, ExchangeInfo?>? getExchange = null,
+        Func<ExchangeInfo, ExchangeInfo?>? declareExchange = null,
+        Func<string, string, QueueInfo?>? getQueue = null,
+        Func<QueueInfo, QueueInfo?>? declareQueue = null,
+        Func<string, string, IQueueConsumer, ConsumeRegisterOutcome>? registerConsumer = null) : IRouteEngine
     {
         public IQueueConsumer? RegisteredConsumer { get; private set; }
 
         public ExchangeInfo? GetExchange(string vhost, string name) =>
-            inner.GetExchange(vhost, name);
+            getExchange is null ? inner.GetExchange(vhost, name) : getExchange(vhost, name);
 
         public ExchangeInfo? DeclareExchange(ExchangeInfo exchange) =>
-            inner.DeclareExchange(exchange);
+            declareExchange is null ? inner.DeclareExchange(exchange) : declareExchange(exchange);
 
-        public QueueInfo? GetQueue(string vhost, string name) => inner.GetQueue(vhost, name);
+        public QueueInfo? GetQueue(string vhost, string name) =>
+            getQueue is null ? inner.GetQueue(vhost, name) : getQueue(vhost, name);
 
-        public QueueInfo? DeclareQueue(QueueInfo queue) => inner.DeclareQueue(queue);
+        public QueueInfo? DeclareQueue(QueueInfo queue) =>
+            declareQueue is null ? inner.DeclareQueue(queue) : declareQueue(queue);
 
         public void Bind(
             string vhost,
@@ -423,7 +745,10 @@ public sealed class ChannelContextTests
         public IReadOnlyList<string> RouteTo(
             ExchangeInfo exchange,
             in ContentProperties properties,
-            string routingKey) => inner.RouteTo(exchange, properties, routingKey);
+            string routingKey) =>
+            routeTo is null
+                ? inner.RouteTo(exchange, properties, routingKey)
+                : routeTo(exchange, properties, routingKey);
 
         public EnqueueReceipt Enqueue(
             string vhost,
@@ -440,7 +765,9 @@ public sealed class ChannelContextTests
             IQueueConsumer consumer)
         {
             RegisteredConsumer = consumer;
-            return inner.RegisterConsumer(vhost, queue, consumer);
+            return registerConsumer is null
+                ? inner.RegisterConsumer(vhost, queue, consumer)
+                : registerConsumer(vhost, queue, consumer);
         }
 
         public void UnregisterConsumer(string vhost, string queue, string consumerTag) =>
@@ -470,5 +797,16 @@ public sealed class ChannelContextTests
 
         public void RegisterExclusiveQueueOwner(string vhost, string queue, string connectionId) =>
             inner.RegisterExclusiveQueueOwner(vhost, queue, connectionId);
+    }
+
+    private sealed class ExclusiveConsumer : IQueueConsumer
+    {
+        public string ConsumerTag => "exclusive";
+
+        public bool IsExclusive => true;
+
+        public bool TryAdmitForDelivery(InMemoryMessage message) => false;
+
+        public Task DrainDeliveryWritesAsync() => Task.CompletedTask;
     }
 }

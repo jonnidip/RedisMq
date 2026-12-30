@@ -411,6 +411,27 @@ public sealed class FrameCodecTests
     }
 
     [Fact]
+    public void Content_header_read_rejects_a_truncated_headers_table()
+    {
+        byte[] content =
+        [
+            0x00, 0x3C,                                     // class 60 (basic)
+            0x00, 0x00,                                     // weight 0
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // body size 0
+            0x20, 0x00,                                     // property flags: headers only
+            0x00, 0x00, 0x00, 0x04,                         // declares a 4-byte table with no bytes
+        ];
+
+        var failure = Assert.Throws<AmqpDecodeException>(() =>
+        {
+            var reader = new ByteReader(content);
+            return ContentHeaderCodec.Read(ref reader);
+        });
+
+        Assert.Contains("Content header table value is truncated", failure.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Content_header_write_rejects_non_basic_classes()
     {
         Assert.Throws<AmqpEncodeException>(

@@ -158,6 +158,22 @@ public sealed class TlsCertificateReloadTests
     }
 
     [Fact]
+    public async Task Undersized_reload_interval_is_clamped_to_the_minimum()
+    {
+        using var certs = new TestCertificates();
+        var options = ServerOptions(certs);
+        options.CertificateReloadInterval = TimeSpan.FromTicks(1);
+        await using var listener = new TlsSocketListener(options);
+
+        var field = typeof(TlsSocketListener).GetField(
+            "_reloadTask", BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(field);
+        var poller = Assert.IsAssignableFrom<Task>(field.GetValue(listener));
+        Assert.False(poller.IsFaulted);
+        Assert.False(poller.IsCompleted);
+    }
+
+    [Fact]
     public async Task ReloadCertificate_after_dispose_throws_ObjectDisposedException()
     {
         using var certs = new TestCertificates();

@@ -1,6 +1,10 @@
 using System.Buffers;
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.IO.Pipelines;
+using System.Reflection;
 using System.Text;
+using System.Threading.Channels;
 using RedisMQ.Broker.Codec;
 using RedisMQ.Broker.Diagnostics;
 using RedisMQ.Broker.Memory;
@@ -528,6 +532,35 @@ public sealed class ConnectionFsmTests
     }
 
     [Fact]
+    public async Task Disposing_a_wire_connection_ends_its_run_with_the_error_reason()
+    {
+        var options = NewOptions();
+        var engine = new InMemoryEngine(options.Vhosts);
+        var pair = TransportPair.Create();
+        var connection = new WireConnection(
+            options, engine, pair.TransportServer, connectionId: "dispose-conn");
+        var client = new WireClient(pair.TransportClient);
+        try
+        {
+            var run = connection.RunAsync(TestContext.Current.CancellationToken);
+            await HandshakeAsync(client, heartbeatTuneOk: 60);
+            _ = await client.ReadMethodAsync(10, 41);
+
+            // Disposing stops the connection without the caller's token being cancelled.
+            await connection.DisposeAsync();
+            await run.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            Assert.True(
+                await client.WaitForEofAsync(TimeSpan.FromSeconds(3)),
+                "disposing the connection should complete the transport");
+        }
+        finally
+        {
+            await client.DisposeAsync();
+            await connection.DisposeAsync();
+        }
+    }
+
+    [Fact]
     public async Task Mismatched_protocol_header_receives_the_server_header_and_closes()
     {
         var (server, client) = SpawnServer(NewOptions());
@@ -767,6 +800,82 @@ public sealed class ConnectionFsmTests
     }
 
     [Fact]
+    public async Task Server_close_wait_completes_on_a_garbage_frame()
+    {
+        var (server, client) = SpawnServer(NewOptions());
+        try
+        {
+            await SendHeaderAsync(client);
+            _ = await client.ReadMethodAsync(10, 10);
+            await client.SendAsync(StartOkFrame(PlainResponse("guest", "wrongpassword")));
+            (ushort code, _) = await ReadConnectionCloseAsync(client);
+            Assert.Equal(AmqpConstants.AccessRefused, code);
+
+            var garbage = ContentHeaderFrameOn(0);
+            garbage[^1] = 0x2E; // corrupt the frame-end octet
+            await client.SendAsync(garbage);
+
+            Assert.True(
+                await client.WaitForEofAsync(TimeSpan.FromSeconds(3)),
+                "a malformed frame while closing should complete the transport");
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Server_close_wait_completes_on_a_non_close_frame()
+    {
+        var (server, client) = SpawnServer(NewOptions());
+        try
+        {
+            await SendHeaderAsync(client);
+            _ = await client.ReadMethodAsync(10, 10);
+            await client.SendAsync(StartOkFrame(PlainResponse("guest", "wrongpassword")));
+            (ushort code, _) = await ReadConnectionCloseAsync(client);
+            Assert.Equal(AmqpConstants.AccessRefused, code);
+
+            await client.SendAsync(HeartbeatFrameOn(0));
+            await client.SendAsync(ContentHeaderFrameOn(0));
+
+            Assert.True(
+                await client.WaitForEofAsync(TimeSpan.FromSeconds(3)),
+                "only a channel-0 method frame is meaningful while closing");
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Server_close_wait_completes_when_the_peer_closes_after_a_heartbeat()
+    {
+        var (server, client) = SpawnServer(NewOptions());
+        try
+        {
+            await SendHeaderAsync(client);
+            _ = await client.ReadMethodAsync(10, 10);
+            await client.SendAsync(StartOkFrame(PlainResponse("guest", "wrongpassword")));
+            (ushort code, _) = await ReadConnectionCloseAsync(client);
+            Assert.Equal(AmqpConstants.AccessRefused, code);
+
+            await client.SendAsync(HeartbeatFrameOn(0));
+            await client.CompleteWriterAsync();
+
+            Assert.True(
+                await client.WaitForEofAsync(TimeSpan.FromSeconds(3)),
+                "EOF after a heartbeat should complete the closing wait");
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
     public async Task Silent_client_is_dropped_after_the_negotiated_heartbeat_silence_window()
     {
         var options = NewOptions();
@@ -894,6 +1003,36 @@ public sealed class ConnectionFsmTests
         var frame = new ByteWriter();
         FrameWriter.WriteMethod(ref frame, channel, classId, methodId, args);
         return frame.ToArray();
+    }
+
+    private static byte[] MethodFrameOn(ushort channel, AmqpMethod method)
+    {
+        var payloadWriter = new ByteWriter();
+        MethodCodec.WriteMethod(ref payloadWriter, method);
+        var payload = payloadWriter.ToArray();
+        var frame = new ByteWriter();
+        FrameWriter.WriteMethod(ref frame, channel, method.ClassId, method.MethodId, payload.AsSpan(4));
+        return frame.ToArray();
+    }
+
+    private static AmqpMethod ChannelOpenFrame() => NewMethod("channel.open");
+
+    private static AmqpMethod QueueDeclareFrame(
+        ushort channel,
+        string queue,
+        bool passive = false,
+        bool durable = false)
+    {
+        var method = NewMethod("queue.declare");
+        method.Set("ticket", (short)0);
+        method.Set("queue", queue);
+        method.Set("passive", passive);
+        method.Set("durable", durable);
+        method.Set("exclusive", false);
+        method.Set("auto-delete", false);
+        method.Set("nowait", false);
+        method.Set("arguments", new FieldTable());
+        return method;
     }
 
     private static byte[] ContentHeaderFrameOn(ushort channel)
@@ -1120,6 +1259,312 @@ public sealed class ConnectionFsmTests
             await first.DisposeAsync();
             await refused.DisposeAsync();
             await server.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Partial_protocol_header_split_across_reads_still_hands_off()
+    {
+        var (server, client) = SpawnServer(NewOptions());
+        try
+        {
+            await client.SendAsync("AMQP"u8.ToArray());
+            await Task.Delay(50, TestContext.Current.CancellationToken);
+            await client.SendAsync([0x00, 0x00, 0x09, 0x01]);
+
+            var start = await client.ReadMethodAsync(10, 10);
+            Assert.Equal((byte)0, start.Get("version-major"));
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Oversized_queue_not_found_reply_text_closes_with_internal_error()
+    {
+        var (server, client) = SpawnServer(NewOptions());
+        try
+        {
+            await HandshakeAsync(client, heartbeatTuneOk: 60);
+            _ = await client.ReadMethodAsync(10, 41); // open-ok
+            await client.SendAsync(MethodFrameOn(1, ChannelOpenFrame()));
+            _ = await client.ReadMethodAsync(20, 11); // channel.open-ok
+
+            var veryLongQueue = new string('q', 250);
+            await client.SendAsync(MethodFrameOn(
+                1, QueueDeclareFrame(1, veryLongQueue, passive: true)));
+
+            (ushort code, string text) = await ReadConnectionCloseAsync(client);
+            Assert.Equal(AmqpConstants.InternalError, code);
+            Assert.StartsWith("INTERNAL_ERROR - ", text);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Hard_error_close_wait_is_cancelled_when_the_server_stops()
+    {
+        var (server, client) = SpawnServer(NewOptions());
+        try
+        {
+            await HandshakeAsync(client, heartbeatTuneOk: 60);
+            _ = await client.ReadMethodAsync(10, 41);
+
+            var garbage = ContentHeaderFrameOn(0);
+            garbage[^1] = 0x2E; // corrupt the frame-end octet -> frame-error close
+            await client.SendAsync(garbage);
+
+            (ushort code, _) = await ReadConnectionCloseAsync(client);
+            Assert.Equal(AmqpConstants.FrameError, code);
+
+            await server.StopAsync();
+            Assert.True(
+                await client.WaitForEofAsync(TimeSpan.FromSeconds(3)),
+                "stopping during the close wait should complete the transport");
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Timed_out_channel_sweep_skips_unclaimed_and_retired_contexts()
+    {
+        var options = NewOptions();
+        options.ConsumerTimeout = TimeSpan.FromMilliseconds(50);
+        var pair = TransportPair.Create();
+        var connection = new WireConnection(
+            options, new InMemoryEngine(options.Vhosts), pair.TransportServer, "timeout-sweep");
+        try
+        {
+            var getOrCreate = typeof(WireConnection).GetMethod(
+                "GetOrCreateChannel", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var stale = (ChannelContext)getOrCreate.Invoke(connection, [(ushort)1])!;
+            var timedOut = (ConcurrentQueue<ChannelContext>)typeof(WireConnection)
+                .GetField("_timedOutChannels", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(connection)!;
+            timedOut.Enqueue(stale); // still in Starting: the claim is refused
+
+            var expired = (ChannelContext)getOrCreate.Invoke(connection, [(ushort)2])!;
+            _ = expired.OnMethod(NewMethod("channel.open"));
+
+            var message = new InMemoryMessage(
+                new ContentProperties(), [0x01], string.Empty, "q", 1);
+            var unackedType = typeof(ChannelContext).GetNestedType(
+                "Unacked", BindingFlags.NonPublic)!;
+            var deliveredAt = Stopwatch.GetTimestamp()
+                - (long)(TimeSpan.FromSeconds(5).TotalSeconds * Stopwatch.Frequency);
+            var entry = Activator.CreateInstance(
+                unackedType, [1L, "q", message, deliveredAt])!;
+            var unacked = (System.Collections.IDictionary)typeof(ChannelContext)
+                .GetField("_unacked", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(expired)!;
+            unacked.Add(1L, entry);
+            Assert.True(expired.HasExpiredUnacked(options.ConsumerTimeout));
+
+            // Retire the channel from the connection's map, leaving a queued context the
+            // pump must discard after claiming it.
+            var channels = typeof(WireConnection)
+                .GetField("_channels", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(connection)!;
+            var tryRemove = channels.GetType().GetMethod(
+                "TryRemove", [typeof(ushort), typeof(ChannelContext).MakeByRefType()])!;
+            Assert.Equal(true, tryRemove.Invoke(channels, [(ushort)2, null]));
+            timedOut.Enqueue(expired);
+
+            var process = typeof(WireConnection).GetMethod(
+                "ProcessTimedOutChannelsAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            await (Task)process.Invoke(connection, [CancellationToken.None])!;
+
+            Assert.Empty(timedOut);
+            var claimed = typeof(ChannelContext)
+                .GetField("_consumerTimeoutClaimed", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            Assert.False((bool)claimed.GetValue(stale)!);
+            Assert.True((bool)claimed.GetValue(expired)!);
+        }
+        finally
+        {
+            await connection.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Disposed_connection_skips_heartbeat_and_consumer_timeout_ticks()
+    {
+        var pair = TransportPair.Create();
+        var connection = new WireConnection(
+            NewOptions(), new InMemoryEngine(["/"]), pair.TransportServer, "callback-guard");
+        try
+        {
+            var disposedField = typeof(WireConnection).GetField(
+                "_disposed", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            disposedField.SetValue(connection, true);
+
+            var onHeartbeat = typeof(WireConnection).GetMethod(
+                "OnHeartbeatTimeout", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            onHeartbeat.Invoke(connection, [null]);
+
+            var check = typeof(WireConnection).GetMethod(
+                "CheckConsumerTimeouts", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            check.Invoke(connection, null); // disposed -> early return
+
+            disposedField.SetValue(connection, false);
+            var tickField = typeof(WireConnection).GetField(
+                "_consumerTimeoutTick", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            tickField.SetValue(connection, 1);
+            check.Invoke(connection, null); // re-entrant tick -> early return
+            Assert.Equal(1, tickField.GetValue(connection));
+        }
+        finally
+        {
+            await connection.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Confirm_handoff_drops_when_the_pipeline_was_never_started()
+    {
+        var pair = TransportPair.Create();
+        var connection = new WireConnection(
+            NewOptions(), new InMemoryEngine(["/"]), pair.TransportServer, "confirm-none");
+        try
+        {
+            using var activity = new Activity("publish-none");
+            activity.Start();
+            var host = (IChannelDeliveryHost)connection;
+
+            host.EnqueueConfirm(new PendingConfirm(
+                null!, 1, 0, Array.Empty<EnqueueReceipt>(), null, Activity: activity));
+
+            Assert.Equal("dropped", activity.GetTagItem("redismq.outcome"));
+        }
+        finally
+        {
+            await connection.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Confirm_handoff_drops_on_cancel_and_completed_queue_without_leaking_slots()
+    {
+        var pair = TransportPair.Create();
+        var connection = new WireConnection(
+            NewOptions(), new InMemoryEngine(["/"]), pair.TransportServer, "confirm-drops");
+        try
+        {
+            var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var startLoop = typeof(WireConnection).GetMethod("StartConfirmLoop", flags)!;
+            startLoop.Invoke(connection, null);
+
+            var slots = (SemaphoreSlim)typeof(WireConnection)
+                .GetField("_confirmSlots", flags)!.GetValue(connection)!;
+            var capacity = slots.CurrentCount;
+
+            using var canceled = new CancellationTokenSource();
+            canceled.Cancel();
+            typeof(WireConnection).GetField("_runToken", flags)!
+                .SetValue(connection, canceled.Token);
+
+            var host = (IChannelDeliveryHost)connection;
+            using var canceledActivity = new Activity("publish-cancelled");
+            canceledActivity.Start();
+            host.EnqueueConfirm(new PendingConfirm(
+                null!, 1, 0, Array.Empty<EnqueueReceipt>(), null, Activity: canceledActivity));
+            Assert.Equal("dropped", canceledActivity.GetTagItem("redismq.outcome"));
+            Assert.Equal(capacity, slots.CurrentCount);
+
+            startLoop.Invoke(connection, null); // second start is a no-op
+
+            typeof(WireConnection).GetField("_runToken", flags)!
+                .SetValue(connection, CancellationToken.None);
+            var queue = (Channel<PendingConfirm>)typeof(WireConnection)
+                .GetField("_confirmQueue", flags)!.GetValue(connection)!;
+            Assert.True(queue.Writer.TryComplete());
+
+            using var closedActivity = new Activity("publish-closed");
+            closedActivity.Start();
+            host.EnqueueConfirm(new PendingConfirm(
+                null!, 1, 0, Array.Empty<EnqueueReceipt>(), null, Activity: closedActivity));
+            Assert.Equal("dropped", closedActivity.GetTagItem("redismq.outcome"));
+            Assert.Equal(capacity, slots.CurrentCount);
+        }
+        finally
+        {
+            await connection.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Delivery_write_on_a_completed_transport_is_absorbed()
+    {
+        var pair = TransportPair.Create();
+        var connection = new WireConnection(
+            NewOptions(), new InMemoryEngine(["/"]), pair.TransportServer, "write-closed");
+        try
+        {
+            await pair.TransportServer.Writer.CompleteAsync();
+            var host = (IChannelDeliveryHost)connection;
+
+            await host.WriteMethodToWireAsync(
+                0, NewMethod("connection.close-ok"), CancellationToken.None);
+        }
+        finally
+        {
+            await connection.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Delivery_write_propagates_cancellation_during_flush()
+    {
+        using var canceled = new CancellationTokenSource();
+        var peer = new Pipe();
+        var side = new TransportSide(peer.Reader, new CancelingFlushPipeWriter(canceled));
+        var connection = new WireConnection(
+            NewOptions(), new InMemoryEngine(["/"]), side, "write-canceled");
+        try
+        {
+            var host = (IChannelDeliveryHost)connection;
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => host.WriteMethodToWireAsync(
+                    0, NewMethod("connection.close-ok"), canceled.Token).AsTask());
+            Assert.True(canceled.IsCancellationRequested);
+        }
+        finally
+        {
+            await connection.DisposeAsync();
+        }
+    }
+
+    private sealed class CancelingFlushPipeWriter(CancellationTokenSource canceled) : PipeWriter
+    {
+        public override void Advance(int count)
+        {
+        }
+
+        public override Memory<byte> GetMemory(int sizeHint = 0) => new byte[Math.Max(sizeHint, 64)];
+
+        public override Span<byte> GetSpan(int sizeHint = 0) => new byte[Math.Max(sizeHint, 64)];
+
+        public override ValueTask<FlushResult> FlushAsync(CancellationToken cancellationToken = default)
+        {
+            canceled.Cancel();
+            return ValueTask.FromException<FlushResult>(new OperationCanceledException(canceled.Token));
+        }
+
+        public override void CancelPendingFlush()
+        {
+        }
+
+        public override void Complete(Exception? exception = null)
+        {
         }
     }
 

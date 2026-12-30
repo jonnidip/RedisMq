@@ -820,6 +820,16 @@ public sealed class ByteCodecTests
     }
 
     [Fact]
+    public void Encoding_an_unsupported_field_value_type_throws()
+    {
+        var table = new FieldTable([new("k", new FieldValue('?', new object()))]);
+
+        var failure = Assert.Throws<AmqpEncodeException>(
+            () => Encode(w => w.WriteFieldTable(table)));
+        Assert.Contains("Unsupported field-table value type", failure.Message);
+    }
+
+    [Fact]
     public void Field_table_key_over_255_utf8_bytes_rejected_on_write()
     {
         var longKey = new string('k', 256);
@@ -966,6 +976,21 @@ public sealed class ByteCodecTests
 
         Assert.Throws<AmqpDecodeException>(
             () => new ByteReader(NestedTableBytes(33)).TryReadFieldTable(out _));
+    }
+
+    [Fact]
+    public void Field_table_nesting_depth_is_bounded_when_encoding()
+    {
+        var nested = new FieldTable();
+        for (var i = 0; i < FieldTableCodec.MaxFieldValueNestingDepth + 1; i++)
+        {
+            nested = new FieldTable([new("k", FieldValue.From(nested))]);
+        }
+
+        var failure = Assert.Throws<AmqpEncodeException>(
+            () => Encode(w => w.WriteFieldTable(nested)));
+
+        Assert.Contains("nested deeper than", failure.Message, StringComparison.Ordinal);
     }
 
     // ---------- writer length bookkeeping ----------

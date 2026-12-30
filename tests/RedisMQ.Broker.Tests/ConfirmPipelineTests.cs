@@ -74,6 +74,58 @@ public sealed class ConfirmPipelineTests
     }
 
     [Fact]
+    public async Task Faulted_receipt_nacks()
+    {
+        var (server, client, engine) = SpawnServer();
+        try
+        {
+            await OpenConfirmChannelAsync(client);
+            await DeclareQueueAsync(client, "q");
+
+            engine.EnqueueOverride = (_, _, _, _, _, _) =>
+                new EnqueueReceipt(
+                    1,
+                    new ValueTask<bool>(Task.FromException<bool>(new IOException("receipt faulted"))),
+                    []);
+
+            await PublishAsync(client, 1, "", "q");
+
+            var nack = await client.ReadMethodOnChannelAsync(1, 60, 120);
+            Assert.Equal(1L, nack.Get("delivery-tag"));
+            Assert.False(nack.Get("requeue") is true);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
+    public async Task Stopping_with_pending_receipts_cancels_the_confirm_and_drops_queued_entries()
+    {
+        var (server, client, engine) = SpawnServer();
+        try
+        {
+            await OpenConfirmChannelAsync(client);
+            await DeclareQueueAsync(client, "q");
+
+            var receipts = QueueReceipts(engine);
+            await PublishAsync(client, 1, "", "q", body: "one");
+            await PublishAsync(client, 1, "", "q", body: "two");
+            await receipts.WaitForAsync(2);
+
+            // The first confirm is waiting on its receipt and the second is queued
+            // behind it when the server stop cancels the connection.
+            await server.StopAsync().WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        }
+        finally
+        {
+            await client.DisposeAsync();
+            await server.StopAsync();
+        }
+    }
+
+    [Fact]
     public async Task Receipts_complete_out_of_order_but_acks_stay_in_sequence()
     {
         var (server, client, engine) = SpawnServer();

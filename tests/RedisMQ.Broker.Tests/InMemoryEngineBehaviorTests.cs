@@ -61,6 +61,18 @@ public sealed class InMemoryEngineBehaviorTests
     }
 
     [Fact]
+    public void RemoveVhost_of_an_empty_sibling_inspects_other_vhosts_queues()
+    {
+        var engine = new InMemoryEngine(["/", "empty"]);
+        engine.DeclareQueue(new QueueInfo("/", "q"));
+
+        engine.RemoveVhost("empty");
+
+        Assert.Null(engine.GetExchange("empty", ""));
+        Assert.NotNull(engine.GetQueue("/", "q"));
+    }
+
+    [Fact]
     public void Headers_exchange_with_no_binding_arguments_matches_every_message()
     {
         var engine = new InMemoryEngine(["/"]);
@@ -118,6 +130,30 @@ public sealed class InMemoryEngineBehaviorTests
         engine.Unbind("/", "t", "q", "a.#");
         engine.Bind("/", "t", "q", "#.x");
         Assert.Empty(engine.RouteTo(exchange, new ContentProperties(), "a"));
+    }
+
+    [Fact]
+    public void Topic_binding_with_multiple_hashes_revisits_memoized_route_positions()
+    {
+        var engine = new InMemoryEngine(["/"]);
+        engine.DeclareExchange(new ExchangeInfo("/", "t", "topic"));
+        engine.DeclareQueue(new QueueInfo("/", "q"));
+        engine.Bind("/", "t", "q", "#.#.a");
+        var exchange = engine.GetExchange("/", "t")!;
+
+        // The failing route revisits memoized positions while backtracking the hashes.
+        Assert.Empty(engine.RouteTo(exchange, new ContentProperties(), "a.b"));
+        Assert.Equal(["q"], engine.RouteTo(exchange, new ContentProperties(), "a.b.a"));
+    }
+
+    [Fact]
+    public void Engine_exposes_diagnostics_and_accepts_exclusive_owner_registration()
+    {
+        using var diag = new BrokerDiagnostics("engine-diag");
+        using var engine = new InMemoryEngine(["/"], diag);
+
+        Assert.Same(diag, engine.Diagnostics);
+        engine.RegisterExclusiveQueueOwner("/", "q", "conn-1");
     }
 
     [Fact]

@@ -212,6 +212,35 @@ public sealed class TransactionTests
     }
 
     [Fact]
+    public async Task Non_mandatory_unroutable_tx_publish_counts_unroutable_and_commits()
+    {
+        using var diag = new BrokerDiagnostics("tx-unroutable");
+        using var meter = new MeterCollector();
+        var (server, client, engine) = SpawnServer(diag);
+        try
+        {
+            await OpenChannelAsync(client);
+            await DeclareQueueAsync(client, 1, "q");
+            await client.SendAsync(MethodFrameOn(1, TxSelectFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 11);
+
+            await PublishAsync(client, 1, "", "missing", body: "lost", mandatory: false);
+            await client.SendAsync(MethodFrameOn(1, CommitFrame()));
+            _ = await client.ReadMethodOnChannelAsync(1, 90, 21);
+
+            Assert.Empty(engine.PeekQueue("q"));
+            var published = Assert.Single(
+                meter.For("redismq.publishes"),
+                record => record.Tags["broker.instance"] is "tx-unroutable");
+            Assert.Equal("unroutable", published.Tags["outcome"]);
+        }
+        finally
+        {
+            await ShakeDownAsync(server, client);
+        }
+    }
+
+    [Fact]
     public async Task Multiple_mandatory_returns_keep_publish_order()
     {
         var (server, client, _) = SpawnServer();

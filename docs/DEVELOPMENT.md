@@ -110,11 +110,11 @@ warnings and do not count.)
 
 | Suite | Project | Expected |
 |-------|---------|----------|
-| Codec/FSM/engine/server unit tests | `RedisMQ.Broker.Tests` | 565 passed |
+| Codec/FSM/engine/server unit tests | `RedisMQ.Broker.Tests` | 607 passed |
 | Real-client conformance | `RedisMQ.Conformance` | 22 passed |
-| Redis mirror/replay | `RedisMQ.Redis.Tests` | 185 passed (135 passed + 50 skipped without Redis) |
-| Hosting/configuration | `RedisMQ.Hosting.Tests` | 26 passed |
-| HTTP management | `RedisMQ.Management.Tests` | 56 passed (no Redis) |
+| Redis mirror/replay | `RedisMQ.Redis.Tests` | 221 passed (171 passed + 50 skipped without Redis) |
+| Hosting/configuration | `RedisMQ.Hosting.Tests` | 27 passed |
+| HTTP management | `RedisMQ.Management.Tests` | 61 passed (no Redis) |
 | Multi-client conformance | `tests/clients/run.ps1` | 9/9 per client |
 
 Run the broker and conformance suites twice after touching TLS or confirm timing to

@@ -336,6 +336,111 @@ public sealed class ManagementServerTests
         Assert.Equal(["/"], host.Broker.Accounts.Vhosts);
     }
 
+    [Fact]
+    public async Task An_oversized_user_body_is_refused_before_parsing()
+    {
+        await using var host = await TestManagementHost.StartAsync(
+            options => options.MaxRequestBodyBytes = 32);
+        using var client = host.CreateClient();
+
+        string body = JsonSerializer.Serialize(new
+        {
+            name = new string('u', 64),
+            password = "secret",
+            permissions = new[]
+            {
+                new { vhost = "/", configure = ".*", write = ".*", read = ".*" },
+            },
+        });
+        using var response = await client.PutAsync(
+            "v1/users",
+            TestManagementHost.Json(body),
+            Cancellation);
+
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
+        Assert.Null(host.Broker.Accounts.FindUser(new string('u', 64)));
+    }
+
+    [Fact]
+    public async Task Stopping_the_listener_underneath_the_accept_loop_ends_it_cleanly()
+    {
+        await using var host = await TestManagementHost.StartAsync();
+        var flags = System.Reflection.BindingFlags.Instance
+            | System.Reflection.BindingFlags.NonPublic;
+        var listener = (HttpListener)typeof(BrokerManagementServer)
+            .GetField("_listener", flags)!.GetValue(host.Management)!;
+        var loop = (Task)typeof(BrokerManagementServer)
+            .GetField("_acceptLoop", flags)!.GetValue(host.Management)!;
+
+        listener.Stop();
+
+        await loop.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.True(loop.IsCompletedSuccessfully);
+    }
+
+    [Fact]
+    public async Task Stop_after_the_listener_was_closed_absorbs_object_disposed()
+    {
+        await using var host = await TestManagementHost.StartAsync();
+        var listenerField = typeof(BrokerManagementServer).GetField(
+            "_listener",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(listenerField);
+        ((HttpListener)listenerField.GetValue(host.Management)!).Close();
+
+        await host.Management.StopAsync(Cancellation);
+    }
+
+    [Fact]
+    public async Task Cancelled_stop_returns_while_an_in_flight_handler_still_unwinds()
+    {
+        await using var host = await TestManagementHost.StartAsync();
+        var stuck = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var gate = (Lock)typeof(BrokerManagementServer).GetField("_gate", flags)!.GetValue(host.Management)!;
+        var inFlight = (HashSet<Task>)typeof(BrokerManagementServer)
+            .GetField("_inFlight", flags)!.GetValue(host.Management)!;
+        lock (gate)
+        {
+            inFlight.Add(stuck.Task);
+        }
+
+        try
+        {
+            using var stopCts = new CancellationTokenSource();
+            var stop = host.Management.StopAsync(stopCts.Token);
+            await Task.Delay(100, Cancellation);
+            Assert.False(stop.IsCompleted, "StopAsync returned before the in-flight handler finished");
+
+            await stopCts.CancelAsync();
+            await stop.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        }
+        finally
+        {
+            stuck.TrySetResult(true);
+        }
+    }
+
+    [Fact]
+    public async Task A_unicode_whitespace_bearer_token_is_rejected()
+    {
+        await using var host = await TestManagementHost.StartAsync();
+        var prefix = new Uri(host.Prefix);
+        using var tcp = new System.Net.Sockets.TcpClient();
+        await tcp.ConnectAsync(prefix.Host, prefix.Port, Cancellation);
+        await using var stream = tcp.GetStream();
+        var request = $"GET /v1/health HTTP/1.1\r\n"
+            + $"Host: {prefix.Authority}\r\n"
+            + "Authorization: Bearer \u00A0\r\n"
+            + "Connection: close\r\n\r\n";
+        await stream.WriteAsync(System.Text.Encoding.Latin1.GetBytes(request), Cancellation);
+        await stream.FlushAsync(Cancellation);
+        using var reader = new StreamReader(stream, System.Text.Encoding.Latin1);
+        var response = await reader.ReadToEndAsync(Cancellation);
+
+        Assert.Contains("401", response.Split('\n')[0]);
+    }
+
     private sealed class ListLogSink : IBrokerLogSink
     {
         private readonly object _lock = new();
