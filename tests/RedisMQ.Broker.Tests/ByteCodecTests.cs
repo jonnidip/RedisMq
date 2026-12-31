@@ -233,6 +233,16 @@ public sealed class ByteCodecTests
     }
 
     [Fact]
+    public void Amqp_exceptions_preserve_inner_exceptions()
+    {
+        var inner = new InvalidOperationException("inner failure");
+
+        Assert.Same(inner, new AmqpDecodeException("decode failed", inner).InnerException);
+        Assert.Same(inner, new AmqpEncodeException("encode failed", inner).InnerException);
+        Assert.Same(inner, new AmqpProtocolException("protocol failed", inner).InnerException);
+    }
+
+    [Fact]
     public void ReadLongstr_round_trips_with_big_endian_length_prefix()
     {
         byte[] blob = [0xDE, 0xAD, 0xBE, 0xEF];

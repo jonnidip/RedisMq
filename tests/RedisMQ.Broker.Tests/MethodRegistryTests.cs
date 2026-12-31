@@ -775,4 +775,15 @@ public sealed class MethodRegistryTests
         Assert.Equal(10, method.ClassId);
         Assert.Equal(30, method.MethodId);
     }
+
+    [Fact]
+    public void AmqpMethod_to_string_reports_schema_name_and_field_count()
+    {
+        var schema = new MethodSchema(
+            99, 5, "test.describe", Direction.ClientToServer,
+            [new AmqpField("name", WireType.Shortstr), new AmqpField("active", WireType.Bit)]);
+        var method = NewMethod(schema);
+
+        Assert.Equal("test.describe (2 field(s))", method.ToString());
+    }
 }

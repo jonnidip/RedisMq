@@ -162,6 +162,21 @@ public sealed class BrokerListenersTests
     }
 
     [Fact]
+    public async Task Stopping_before_start_and_after_stop_is_safe()
+    {
+        var options = PlainOptions();
+        using var engine = new InMemoryEngine(options.Vhosts);
+        var server = new AmqpBrokerServer(options, engine);
+
+        await server.StopAsync();
+        await server.StartAsync();
+        await server.StopAsync();
+        await server.StopAsync();
+
+        Assert.False(server.GetHealth().Live);
+    }
+
+    [Fact]
     public async Task Single_listener_constructor_still_starts_one_loop()
     {
         var options = PlainOptions();

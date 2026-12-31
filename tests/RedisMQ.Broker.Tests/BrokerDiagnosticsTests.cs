@@ -74,6 +74,16 @@ public sealed class BrokerDiagnosticsTests
     }
 
     [Fact]
+    public void Null_sink_is_disabled_and_ignores_entries()
+    {
+        var sink = NullBrokerLogSink.Instance;
+
+        Assert.False(sink.IsEnabled(BrokerLogLevel.Error));
+        sink.Log(new BrokerLogEntry(
+            BrokerLogLevel.Error, BrokerLogEvent.ReaperFailed, "ignored"));
+    }
+
+    [Fact]
     public void Sink_exception_is_swallowed()
     {
         var sink = new RecordingLogSink { ThrowOnLog = true };
