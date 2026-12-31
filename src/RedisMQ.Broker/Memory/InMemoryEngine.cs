@@ -391,55 +391,57 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
 
     private static bool TopicMatchCore(string[] bindingWords, int bi, string[] routeWords, int ri, bool?[,] memo)
     {
-        // Both exhausted: match
-        if (bi == bindingWords.Length && ri == routeWords.Length)
-        {
-            return true;
-        }
-
-        // Binding exhausted but route remains: no match (unless binding ended with #,
-        // which is handled below)
+        // Both exhausted: match; binding exhausted but route remains: no match.
         if (bi == bindingWords.Length)
         {
-            return false;
+            return ri == routeWords.Length;
         }
 
         // Route exhausted but binding remains: match only if remaining binding
         // words are all #
         if (ri == routeWords.Length)
         {
-            for (var i = bi; i < bindingWords.Length; i++)
-            {
-                if (bindingWords[i] != "#")
-                {
-                    return false;
-                }
-            }
-            return true;
+            return AllRemainingAreHash(bindingWords, bi);
         }
 
+        if (bindingWords[bi] == "#")
+        {
+            return MatchHashWildcard(bindingWords, bi, routeWords, ri, memo);
+        }
+
+        return MatchWordStep(bindingWords, bi, routeWords, ri, memo);
+    }
+
+    private static bool AllRemainingAreHash(string[] bindingWords, int bi)
+    {
+        for (var i = bi; i < bindingWords.Length; i++)
+        {
+            if (bindingWords[i] != "#")
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool MatchHashWildcard(string[] bindingWords, int bi, string[] routeWords, int ri, bool?[,] memo)
+    {
+        // # matches zero or more words: try consuming 0..N route words
+        for (var k = ri; k <= routeWords.Length; k++)
+        {
+            if (TopicMatch(bindingWords, bi + 1, routeWords, k, memo))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool MatchWordStep(string[] bindingWords, int bi, string[] routeWords, int ri, bool?[,] memo)
+    {
         var bw = bindingWords[bi];
-
-        if (bw == "#")
-        {
-            // # matches zero or more words: try consuming 0..N route words
-            for (var k = ri; k <= routeWords.Length; k++)
-            {
-                if (TopicMatch(bindingWords, bi + 1, routeWords, k, memo))
-                {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        if (ri >= routeWords.Length)
-        {
-            return false;
-        }
-
-        var rw = routeWords[ri];
-
         if (bw == "*")
         {
             // * matches exactly one word
@@ -447,7 +449,7 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
         }
 
         // Literal word must match exactly
-        if (bw != rw)
+        if (bw != routeWords[ri])
         {
             return false;
         }
@@ -561,33 +563,14 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
             // (unacked ones are not eligible and RabbitMQ's length is a ready-buffer
             // length). A full queue refuses the copy instead of evicting, so
             // x-max-length 0 rejects every publish.
-            if (info is { Overflow: QueueOverflow.RejectPublish, MaxLength: { } rejectLimit }
-                && delivery.ReadyCount >= rejectLimit)
+            if (IsRejectPublish(info, delivery))
             {
                 rejected = true;
             }
             else
             {
-                // The AMQP `expiration` property is milliseconds from enqueue, not an
-                // absolute Unix timestamp: resolve the deadline now. Negative or
-                // unparseable values leave no deadline (M1 behavior, pinned by tests),
-                // and an overflowing deadline is dropped rather than thrown.
-                var expiration = ResolveExpiration(properties.Expiration);
-
-                envelopeId = ++_lastEnvelopeId;
-                delivery.AppendAlreadyLocked(new InMemoryMessage(properties, DefensiveCopy(body), exchange, routingKey, envelopeId, Expiration: expiration));
-                TrackEnvelopeAlreadyLocked(vhost, queue, envelopeId);
-                delivery.WakeAlreadyLocked();
-
-                // Enforce x-max-length drop-head if set
-                if (info is { MaxLength: { } maxLen } && maxLen > 0)
-                {
-                    dropped = delivery.RemoveOldestMessages(maxLen);
-                    foreach (var evicted in dropped)
-                    {
-                        ForgetEnvelopeAlreadyLocked(vhost, queue, evicted.EnvelopeId);
-                    }
-                }
+                envelopeId = AppendMessageAlreadyLocked(vhost, queue, properties, body, exchange, routingKey, delivery);
+                dropped = TrimMaxLengthAlreadyLocked(vhost, queue, info, delivery);
             }
         }
 
@@ -599,16 +582,57 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
             return EnqueueReceipt.OverflowRejected();
         }
 
+        ReportMaxLengthDrops(vhost, queue, dropped);
+
+        return EnqueueReceipt.Immediate(
+            envelopeId,
+            dropped.Count == 0 ? [] : dropped.Select(message => message.EnvelopeId).ToList());
+    }
+
+    private static bool IsRejectPublish(QueueInfo? info, InMemoryQueue delivery) =>
+        info is { Overflow: QueueOverflow.RejectPublish, MaxLength: { } rejectLimit }
+        && delivery.ReadyCount >= rejectLimit;
+
+    private ulong AppendMessageAlreadyLocked(string vhost, string queue, ContentProperties properties, byte[] body, string exchange, string routingKey, InMemoryQueue delivery)
+    {
+        // The AMQP `expiration` property is milliseconds from enqueue, not an
+        // absolute Unix timestamp: resolve the deadline now. Negative or
+        // unparseable values leave no deadline (M1 behavior, pinned by tests),
+        // and an overflowing deadline is dropped rather than thrown.
+        var expiration = ResolveExpiration(properties.Expiration);
+
+        var envelopeId = ++_lastEnvelopeId;
+        delivery.AppendAlreadyLocked(new InMemoryMessage(properties, DefensiveCopy(body), exchange, routingKey, envelopeId, Expiration: expiration));
+        TrackEnvelopeAlreadyLocked(vhost, queue, envelopeId);
+        delivery.WakeAlreadyLocked();
+        return envelopeId;
+    }
+
+    private List<InMemoryMessage> TrimMaxLengthAlreadyLocked(string vhost, string queue, QueueInfo? info, InMemoryQueue delivery)
+    {
+        // Enforce x-max-length drop-head if set
+        if (info is not { MaxLength: { } maxLen } || maxLen <= 0)
+        {
+            return [];
+        }
+
+        var dropped = delivery.RemoveOldestMessages(maxLen);
+        foreach (var evicted in dropped)
+        {
+            ForgetEnvelopeAlreadyLocked(vhost, queue, evicted.EnvelopeId);
+        }
+
+        return dropped;
+    }
+
+    private void ReportMaxLengthDrops(string vhost, string queue, List<InMemoryMessage> dropped)
+    {
         foreach (var _ in dropped)
         {
             _diagnostics.Count(
                 _diagnostics.MessagesDropped,
                 new TagList { { "vhost", vhost }, { "queue", queue }, { "reason", "max_length" } });
         }
-
-        return EnqueueReceipt.Immediate(
-            envelopeId,
-            dropped.Count == 0 ? [] : dropped.Select(message => message.EnvelopeId).ToList());
     }
 
     /// <summary>[internal] Test introspection of a queue's stored messages: a fresh
@@ -883,48 +907,79 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
         List<(string Vhost, string Queue)> expiredMessages = [];
         lock (_lock)
         {
-            (string Vhost, string Queue)[] queues = [.. _queues.Keys];
-            foreach (var key in queues)
-            {
-                if (!_queues.TryGetValue(key, out var info)
-                    || info.Expiration is not { } idle
-                    || !_lastUsed.TryGetValue(key, out var lastUsed)
-                    || now < lastUsed + idle)
-                {
-                    continue;
-                }
-
-                if (_delivery.TryGetValue(key, out var state) && state.HasConsumers)
-                {
-                    continue; // an active consumer keeps the queue alive
-                }
-
-                DeleteQueueAlreadyLocked(key.Vhost, key.Queue);
-                deletedQueues.Add(key);
-            }
-
-            (string Vhost, string Queue)[] keys = [.. _delivery.Keys];
-            List<InMemoryMessage> expired = [];
-            foreach (var key in keys)
-            {
-                if (!_delivery.TryGetValue(key, out var delivery))
-                {
-                    continue; // a dead-letter copy may have deleted nothing yet; be safe
-                }
-
-                expired.Clear();
-                delivery.CollectExpiredMessages(now, expired);
-                foreach (var message in expired)
-                {
-                    expiredMessages.Add((key.Vhost, key.Queue));
-                    DeadLetterAlreadyLocked(
-                        key.Vhost, key.Queue, message, reason: "expired", metricReason: "expired",
-                        now: now, enqueued: enqueued, removed: removed);
-                    ForgetEnvelopeAlreadyLocked(key.Vhost, key.Queue, message.EnvelopeId);
-                }
-            }
+            DeleteIdleQueuesAlreadyLocked(now, deletedQueues);
+            ExpireQueuedMessagesAlreadyLocked(now, enqueued, removed, expiredMessages);
         }
 
+        ReportExpiredMessages(expiredMessages);
+        ReportExpiredQueues(deletedQueues);
+
+        return new EngineDelta(enqueued, removed, deletedQueues);
+    }
+
+    private void DeleteIdleQueuesAlreadyLocked(DateTimeOffset now, List<(string Vhost, string Name)> deletedQueues)
+    {
+        (string Vhost, string Queue)[] queues = [.. _queues.Keys];
+        foreach (var key in queues)
+        {
+            if (!IsQueueIdleExpiredAlreadyLocked(key, now))
+            {
+                continue;
+            }
+
+            if (_delivery.TryGetValue(key, out var state) && state.HasConsumers)
+            {
+                continue; // an active consumer keeps the queue alive
+            }
+
+            DeleteQueueAlreadyLocked(key.Vhost, key.Queue);
+            deletedQueues.Add(key);
+        }
+    }
+
+    private bool IsQueueIdleExpiredAlreadyLocked((string Vhost, string Queue) key, DateTimeOffset now)
+    {
+        if (!_queues.TryGetValue(key, out var info)
+            || info.Expiration is not { } idle
+            || !_lastUsed.TryGetValue(key, out var lastUsed)
+            || now < lastUsed + idle)
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private void ExpireQueuedMessagesAlreadyLocked(
+        DateTimeOffset now,
+        List<QueuedMessage> enqueued,
+        List<QueuedMessageRef> removed,
+        List<(string Vhost, string Queue)> expiredMessages)
+    {
+        (string Vhost, string Queue)[] keys = [.. _delivery.Keys];
+        List<InMemoryMessage> expired = [];
+        foreach (var key in keys)
+        {
+            if (!_delivery.TryGetValue(key, out var delivery))
+            {
+                continue; // a dead-letter copy may have deleted nothing yet; be safe
+            }
+
+            expired.Clear();
+            delivery.CollectExpiredMessages(now, expired);
+            foreach (var message in expired)
+            {
+                expiredMessages.Add((key.Vhost, key.Queue));
+                DeadLetterAlreadyLocked(
+                    key.Vhost, key.Queue, message, reason: "expired", metricReason: "expired",
+                    now: now, enqueued: enqueued, removed: removed);
+                ForgetEnvelopeAlreadyLocked(key.Vhost, key.Queue, message.EnvelopeId);
+            }
+        }
+    }
+
+    private void ReportExpiredMessages(List<(string Vhost, string Queue)> expiredMessages)
+    {
         foreach (var key in expiredMessages)
         {
             _diagnostics.Count(
@@ -943,7 +998,10 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
                     ]);
             }
         }
+    }
 
+    private void ReportExpiredQueues(List<(string Vhost, string Name)> deletedQueues)
+    {
         foreach (var key in deletedQueues)
         {
             _diagnostics.Count(
@@ -962,8 +1020,6 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
                     ]);
             }
         }
-
-        return new EngineDelta(enqueued, removed, deletedQueues);
     }
 
     /// <summary>
@@ -1000,20 +1056,9 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
         var properties = WithDeath(message.Props, queue, message.Exchange, reason, now);
         var routingKey = origin.DeadLetterRoutingKey ?? message.RoutingKey;
 
-        List<string> targets;
-        if (deadLetterExchange.Length == 0)
+        var targets = ResolveDeadLetterTargetsAlreadyLocked(vhost, queue, deadLetterExchange, routingKey, properties);
+        if (targets is null)
         {
-            // The default exchange addresses a queue by name; "" is the default
-            // exchange itself, not "no DLX".
-            targets = _queues.ContainsKey((vhost, routingKey)) ? [routingKey] : [];
-        }
-        else if (_exchanges.TryGetValue((vhost, deadLetterExchange), out var exchange))
-        {
-            targets = RouteToAlreadyLocked(exchange, properties, routingKey);
-        }
-        else
-        {
-            CountDeadLetterDropped(vhost, queue, "missing_exchange");
             return;
         }
 
@@ -1025,46 +1070,95 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
 
         foreach (var target in targets)
         {
-            var envelopeId = ++_lastEnvelopeId;
-            InMemoryMessage copy = new(
-                properties,
-                DefensiveCopy(message.Body),
-                deadLetterExchange,
-                routingKey,
-                envelopeId,
-                DeliveryCount: 0,
-                Expiration: null);
+            AppendDeadLetterCopyAlreadyLocked(
+                vhost, queue, target, deadLetterExchange, routingKey, properties, message, metricReason, enqueued, removed);
+        }
+    }
 
-            var delivery = DeliveryQueueAlreadyLocked(vhost, target);
-            delivery.AppendAlreadyLocked(copy);
-            TrackEnvelopeAlreadyLocked(vhost, target, envelopeId);
-            delivery.WakeAlreadyLocked();
-            enqueued.Add(new QueuedMessage(vhost, target, copy));
+    private List<string>? ResolveDeadLetterTargetsAlreadyLocked(
+        string vhost,
+        string queue,
+        string deadLetterExchange,
+        string routingKey,
+        ContentProperties properties)
+    {
+        if (deadLetterExchange.Length == 0)
+        {
+            // The default exchange addresses a queue by name; "" is the default
+            // exchange itself, not "no DLX".
+            return _queues.ContainsKey((vhost, routingKey)) ? [routingKey] : [];
+        }
+
+        if (_exchanges.TryGetValue((vhost, deadLetterExchange), out var exchange))
+        {
+            return RouteToAlreadyLocked(exchange, properties, routingKey);
+        }
+
+        CountDeadLetterDropped(vhost, queue, "missing_exchange");
+        return null;
+    }
+
+    private void AppendDeadLetterCopyAlreadyLocked(
+        string vhost,
+        string queue,
+        string target,
+        string deadLetterExchange,
+        string routingKey,
+        ContentProperties properties,
+        InMemoryMessage message,
+        string metricReason,
+        List<QueuedMessage> enqueued,
+        List<QueuedMessageRef> removed)
+    {
+        var envelopeId = ++_lastEnvelopeId;
+        InMemoryMessage copy = new(
+            properties,
+            DefensiveCopy(message.Body),
+            deadLetterExchange,
+            routingKey,
+            envelopeId,
+            DeliveryCount: 0,
+            Expiration: null);
+
+        var delivery = DeliveryQueueAlreadyLocked(vhost, target);
+        delivery.AppendAlreadyLocked(copy);
+        TrackEnvelopeAlreadyLocked(vhost, target, envelopeId);
+        delivery.WakeAlreadyLocked();
+        enqueued.Add(new QueuedMessage(vhost, target, copy));
+        _diagnostics.Count(
+            _diagnostics.MessagesDeadlettered,
+            new TagList { { "vhost", vhost }, { "queue", queue }, { "reason", metricReason } });
+
+        if (_queues.TryGetValue((vhost, target), out var targetInfo)
+            && targetInfo.MaxLength is { } maxLength
+            && maxLength > 0)
+        {
+            EvictDeadLetterOverflowAlreadyLocked(vhost, target, delivery, maxLength, removed);
+        }
+    }
+
+    private void EvictDeadLetterOverflowAlreadyLocked(
+        string vhost,
+        string target,
+        InMemoryQueue delivery,
+        int maxLength,
+        List<QueuedMessageRef> removed)
+    {
+        foreach (var evicted in delivery.RemoveOldestMessages(maxLength))
+        {
+            removed.Add(new QueuedMessageRef(vhost, target, evicted.EnvelopeId));
+            ForgetEnvelopeAlreadyLocked(vhost, target, evicted.EnvelopeId);
+            // A dead-letter copy that evicts an incumbent is a drop like any
+            // other x-max-length eviction; count it so the queue's drop series
+            // does not silently under-report.
             _diagnostics.Count(
-                _diagnostics.MessagesDeadlettered,
-                new TagList { { "vhost", vhost }, { "queue", queue }, { "reason", metricReason } });
-
-            if (_queues.TryGetValue((vhost, target), out var targetInfo)
-                && targetInfo.MaxLength is { } maxLength
-                && maxLength > 0)
-            {
-                foreach (var evicted in delivery.RemoveOldestMessages(maxLength))
+                _diagnostics.MessagesDropped,
+                new TagList
                 {
-                    removed.Add(new QueuedMessageRef(vhost, target, evicted.EnvelopeId));
-                    ForgetEnvelopeAlreadyLocked(vhost, target, evicted.EnvelopeId);
-                    // A dead-letter copy that evicts an incumbent is a drop like any
-                    // other x-max-length eviction; count it so the queue's drop series
-                    // does not silently under-report.
-                    _diagnostics.Count(
-                        _diagnostics.MessagesDropped,
-                        new TagList
-                        {
-                            { "vhost", vhost },
-                            { "queue", target },
-                            { "reason", "max_length" },
-                        });
-                }
-            }
+                    { "vhost", vhost },
+                    { "queue", target },
+                    { "reason", "max_length" },
+                });
         }
     }
 

@@ -295,6 +295,13 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
 
     private async Task CleanupConnectionAsync()
     {
+        SweepClosedChannels();
+        RecordConnectionClosed();
+        await DisposeAsync();
+    }
+
+    private void SweepClosedChannels()
+    {
         // Connection end sweeps the survivors: every live channel's consumers die
         // and requeue their unacked deliveries (RabbitMQ's connection-cleanup).
         foreach (var channel in _channels.Values)
@@ -302,33 +309,41 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
             channel.MarkClosed("connection");
         }
 
-        if (!_disposed)
+        if (_disposed)
         {
-            foreach (var channel in _channels.Values)
-            {
-                channel.TearDownActiveConsumers();
-            }
-
-            // Reconcile exclusive/auto-delete queue ownership on connection end.
-            Routes.ReconcileConnection(_connectionId);
+            return;
         }
 
+        foreach (var channel in _channels.Values)
+        {
+            channel.TearDownActiveConsumers();
+        }
+
+        // Reconcile exclusive/auto-delete queue ownership on connection end.
+        Routes.ReconcileConnection(_connectionId);
+    }
+
+    private void RecordConnectionClosed()
+    {
         _runtime.ConnectionClosed();
         _diagnostics.Count(
             _diagnostics.ConnectionsClosed,
             new TagList { { "reason", _closeReason } });
-        if (_closeReason is not ("auth_refused" or "vhost_refused" or "heartbeat" or "error")
-            && _diagnostics.IsLogEnabled(BrokerLogLevel.Information))
+        if (IsQuietCloseReason(_closeReason)
+            || !_diagnostics.IsLogEnabled(BrokerLogLevel.Information))
         {
-            _diagnostics.WriteLog(
-                BrokerLogLevel.Information,
-                BrokerLogEvent.ConnectionClosed,
-                "connection closed",
-                data: [new KeyValuePair<string, object?>("reason", _closeReason)]);
+            return;
         }
 
-        await DisposeAsync();
+        _diagnostics.WriteLog(
+            BrokerLogLevel.Information,
+            BrokerLogEvent.ConnectionClosed,
+            "connection closed",
+            data: [new KeyValuePair<string, object?>("reason", _closeReason)]);
     }
+
+    private static bool IsQuietCloseReason(string reason) =>
+        reason is "auth_refused" or "vhost_refused" or "heartbeat" or "error";
 
     /// <summary>Completes the transport and stops the timers. Concurrent calls are safe.</summary>
     public async ValueTask DisposeAsync()
@@ -345,13 +360,30 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
         await _stopCts.CancelAsync();
         await _heartbeatCts.CancelAsync();
 
+        await StopConfirmPipelineAsync();
+
+        _writeGate.Dispose();
+        await _transport.CompleteAsync();
+    }
+
+    private async Task StopConfirmPipelineAsync()
+    {
         // Confirm loop: stop admitting, unblock a pump parked in EnqueueConfirm, then
         // let the loop observe cancellation before the transport goes away.
         if (_confirmCts is { } confirmCts)
         {
             await confirmCts.CancelAsync();
         }
+
         _confirmQueue?.Writer.TryComplete();
+        ReleaseConfirmSlots();
+        await ObserveConfirmLoopAsync();
+        _confirmSlots?.Dispose();
+        _confirmCts?.Dispose();
+    }
+
+    private void ReleaseConfirmSlots()
+    {
         try
         {
             _confirmSlots?.Release(int.MaxValue / 2);
@@ -360,7 +392,10 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
         {
             // Already released or torn down: nothing left to unblock.
         }
+    }
 
+    private async Task ObserveConfirmLoopAsync()
+    {
         if (_confirmLoop is { } loop)
         {
             try
@@ -372,11 +407,6 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
                 // The loop guards its own cancellation; observe it only.
             }
         }
-
-        _confirmSlots?.Dispose();
-        _confirmCts?.Dispose();
-        _writeGate.Dispose();
-        await _transport.CompleteAsync();
     }
 
     // ---------- handshake ----------
@@ -609,61 +639,20 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
 
         if (frame.Channel != 0)
         {
-            if (_state != ConnectionState.Serving)
-            {
-                // rabbit_reader's catch-all: before the connection serves, any frame
-                // on a non-zero channel is unexpected_frame with the reader's wording.
-                return await CloseConnectionAsync(
-                    AmqpConstants.UnexpectedFrame,
-                    UnexpectedFrameText(frame.Type, frame.Payload.Span),
-                    0, 0, ct);
-            }
-
-            var channelSchema = MethodRegistry.Schema(classId, methodId);
-            if (channelSchema is null)
-            {
-                return await CloseConnectionAsync(
-                    AmqpConstants.SyntaxError,
-                    $"SYNTAX_ERROR - ({classId},{methodId}) is not a method of the AMQP 0-9-1 dialect",
-                    classId, methodId, ct);
-            }
-
-            AmqpMethod channelMethod;
-            try
-            {
-                channelMethod = MethodCodec.ReadMethod(ref payload, channelSchema);
-            }
-            catch (AmqpDecodeException ex)
-            {
-                return await CloseConnectionAsync(
-                    AmqpConstants.SyntaxError,
-                    $"SYNTAX_ERROR - malformed method payload for {channelSchema.Name}: {ex.Message}",
-                    classId, methodId, ct);
-            }
-
-            return await DispatchChannelMethodAsync(frame.Channel, channelMethod, ct);
+            return await HandleChannelMethodFrameAsync(frame, classId, methodId, ct);
         }
 
         var schema = MethodRegistry.Schema(classId, methodId);
         if (schema is null)
         {
-            return await CloseConnectionAsync(
-                AmqpConstants.SyntaxError,
-                $"SYNTAX_ERROR - ({classId},{methodId}) is not a method of the AMQP 0-9-1 dialect",
-                classId, methodId, ct);
+            return await CloseUnknownMethodAsync(classId, methodId, ct);
         }
 
-        AmqpMethod method;
-        try
-        {
-            method = MethodCodec.ReadMethod(ref payload, schema);
-        }
-        catch (AmqpDecodeException ex)
+        var method = TryReadMethod(ref payload, schema, out var decodeError);
+        if (method is null)
         {
             return await CloseConnectionAsync(
-                AmqpConstants.SyntaxError,
-                $"SYNTAX_ERROR - malformed method payload for {schema.Name}: {ex.Message}",
-                classId, methodId, ct);
+                AmqpConstants.SyntaxError, decodeError, classId, methodId, ct);
         }
 
         // Full-dispatch classification first, so a dialect method outside the M0
@@ -677,49 +666,131 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
         }
 
         // classId is 10 from here on (the classifier above rejects the rest).
-        switch (_state)
+        return await DispatchConnectionMethodAsync(methodId, method, schema, ct);
+    }
+
+    private async Task<bool> HandleChannelMethodFrameAsync(
+        AmqpFrame frame,
+        ushort classId,
+        ushort methodId,
+        CancellationToken ct)
+    {
+        if (_state != ConnectionState.Serving)
         {
-            case ConnectionState.AwaitStartOk:
-                return methodId switch
-                {
-                    11 => await OnStartOkAsync(method, ct), // connection.start-ok
-                    50 => await OnClientCloseAsync(ct), // connection.close (10, 50)
-                    _ => await UnexpectedMethodAsync(schema, ct),
-                };
+            // rabbit_reader's catch-all: before the connection serves, any frame
+            // on a non-zero channel is unexpected_frame with the reader's wording.
+            return await CloseConnectionAsync(
+                AmqpConstants.UnexpectedFrame,
+                UnexpectedFrameText(frame.Type, frame.Payload.Span),
+                0, 0, ct);
+        }
 
-            case ConnectionState.AwaitTuneOk:
-                return methodId switch
-                {
-                    31 => await OnTuneOkAsync(method, schema, ct), // connection.tune-ok
-                    50 => await OnClientCloseAsync(ct),
-                    _ => await UnexpectedMethodAsync(schema, ct),
-                };
+        var channelSchema = MethodRegistry.Schema(classId, methodId);
+        if (channelSchema is null)
+        {
+            return await CloseUnknownMethodAsync(classId, methodId, ct);
+        }
 
-            case ConnectionState.AwaitOpen:
-                return methodId switch
-                {
-                    40 => await OnOpenAsync(method, ct), // connection.open
-                    50 => await OnClientCloseAsync(ct),
-                    _ => await UnexpectedMethodAsync(schema, ct),
-                };
+        var payload = new ByteReader(frame.Payload.Span);
+        _ = payload.ReadUShort();
+        _ = payload.ReadUShort();
+        var channelMethod = TryReadMethod(ref payload, channelSchema, out var decodeError);
+        if (channelMethod is null)
+        {
+            return await CloseConnectionAsync(
+                AmqpConstants.SyntaxError, decodeError, classId, methodId, ct);
+        }
 
-            case ConnectionState.Serving:
-                return methodId switch
-                {
-                    50 => await OnClientCloseAsync(ct), // connection.close
-                    60 => true, // connection.blocked (10, 60): ledger-ruled no-op in M0
-                    61 => true, // connection.unblocked (10, 61): no-op
-                    _ => await UnexpectedMethodAsync(schema, ct),
-                };
+        return await DispatchChannelMethodAsync(frame.Channel, channelMethod, ct);
+    }
 
-            case ConnectionState.ClosingByServer:
-                // We already asked for the close: a close-ok is the clean exit, and
-                // anything else ends the connection without further replies.
-                return false;
-            default:
-                return false;
+    private Task<bool> CloseUnknownMethodAsync(ushort classId, ushort methodId, CancellationToken ct) =>
+        CloseConnectionAsync(
+            AmqpConstants.SyntaxError,
+            $"SYNTAX_ERROR - ({classId},{methodId}) is not a method of the AMQP 0-9-1 dialect",
+            classId, methodId, ct);
+
+    private static AmqpMethod? TryReadMethod(
+        ref ByteReader payload,
+        MethodSchema schema,
+        out string decodeError)
+    {
+        try
+        {
+            decodeError = string.Empty;
+            return MethodCodec.ReadMethod(ref payload, schema);
+        }
+        catch (AmqpDecodeException ex)
+        {
+            decodeError = $"SYNTAX_ERROR - malformed method payload for {schema.Name}: {ex.Message}";
+            return null;
         }
     }
+
+    private Task<bool> DispatchConnectionMethodAsync(
+        ushort methodId,
+        AmqpMethod method,
+        MethodSchema schema,
+        CancellationToken ct) =>
+        _state switch
+        {
+            ConnectionState.AwaitStartOk => DispatchStartOkMethodAsync(methodId, method, schema, ct),
+            ConnectionState.AwaitTuneOk => DispatchTuneOkMethodAsync(methodId, method, schema, ct),
+            ConnectionState.AwaitOpen => DispatchOpenMethodAsync(methodId, method, schema, ct),
+            ConnectionState.Serving => DispatchServingMethodAsync(methodId, method, schema, ct),
+            // ClosingByServer: we already asked for the close; anything else ends
+            // the connection without further replies.
+            _ => Task.FromResult(false),
+        };
+
+    private Task<bool> DispatchStartOkMethodAsync(
+        ushort methodId,
+        AmqpMethod method,
+        MethodSchema schema,
+        CancellationToken ct) =>
+        methodId switch
+        {
+            11 => OnStartOkAsync(method, ct), // connection.start-ok
+            50 => OnClientCloseAsync(ct), // connection.close (10, 50)
+            _ => UnexpectedMethodAsync(schema, ct),
+        };
+
+    private Task<bool> DispatchTuneOkMethodAsync(
+        ushort methodId,
+        AmqpMethod method,
+        MethodSchema schema,
+        CancellationToken ct) =>
+        methodId switch
+        {
+            31 => OnTuneOkAsync(method, schema, ct), // connection.tune-ok
+            50 => OnClientCloseAsync(ct),
+            _ => UnexpectedMethodAsync(schema, ct),
+        };
+
+    private Task<bool> DispatchOpenMethodAsync(
+        ushort methodId,
+        AmqpMethod method,
+        MethodSchema schema,
+        CancellationToken ct) =>
+        methodId switch
+        {
+            40 => OnOpenAsync(method, ct), // connection.open
+            50 => OnClientCloseAsync(ct),
+            _ => UnexpectedMethodAsync(schema, ct),
+        };
+
+    private Task<bool> DispatchServingMethodAsync(
+        ushort methodId,
+        AmqpMethod method,
+        MethodSchema schema,
+        CancellationToken ct) =>
+        methodId switch
+        {
+            50 => OnClientCloseAsync(ct), // connection.close
+            60 => Task.FromResult(true), // connection.blocked (10, 60): ledger-ruled no-op in M0
+            61 => Task.FromResult(true), // connection.unblocked (10, 61): no-op
+            _ => UnexpectedMethodAsync(schema, ct),
+        };
 
     private static bool IsConnectionClassMethod(ushort methodId) => methodId is
         11 or // start-ok (10, 11)
@@ -790,21 +861,10 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
         switch (outcome)
         {
             case ChannelOutcomeReply reply:
-                await SendMethodAsync(reply.Reply, channel, ct);
-                if (reply.RetireAfter)
-                {
-                    await RetireChannelAsync(context, channel, "client"); // close-ok retire with the consumer sweep
-                }
-
-                return true;
+                return await HandleChannelReplyOutcomeAsync(context, channel, reply, ct);
 
             case ChannelOutcomeSilent silent:
-                if (silent.RetireChannel)
-                {
-                    await RetireChannelAsync(context, channel, "server"); // channel.close_ok performs channel_cleanup
-                }
-
-                return true;
+                return await HandleChannelSilentOutcomeAsync(context, channel, silent);
 
             case ChannelOutcomeChain drain:
                 // Consumer-path writes were scheduled on the channel's chain; the
@@ -814,15 +874,10 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
                 return true;
 
             case ChannelOutcomeSoftError soft:
-                context.Mourn(); // the channel.close went out on this channel
-                context.TearDownActiveConsumers(); // consumers die and requeue with the close
-                return await SendChannelCloseAsync(channel, soft.Code, soft.Text, soft.ClassId, soft.MethodId, ct);
+                return await HandleChannelSoftErrorOutcomeAsync(channel, context, soft, ct);
 
             case ChannelOutcomeHardError hard:
-                context.TearDownActiveConsumers();
-                context.MarkClosed("server");
-                _channels.TryRemove(channel, out _);
-                return await CloseConnectionAsync(hard.Code, hard.Text, hard.ClassId, hard.MethodId, ct);
+                return await HandleChannelHardErrorOutcomeAsync(channel, context, hard, ct);
 
             case ChannelOutcomeBasicReturn returned:
                 await WriteReturnToWireAsync(channel, returned, ct);
@@ -832,6 +887,57 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
                 // Unreachable: every concrete ChannelOutcome shape is handled above.
                 return false;
         }
+    }
+
+    private async Task<bool> HandleChannelReplyOutcomeAsync(
+        ChannelContext context,
+        ushort channel,
+        ChannelOutcomeReply reply,
+        CancellationToken ct)
+    {
+        await SendMethodAsync(reply.Reply, channel, ct);
+        if (reply.RetireAfter)
+        {
+            await RetireChannelAsync(context, channel, "client"); // close-ok retire with the consumer sweep
+        }
+
+        return true;
+    }
+
+    private async Task<bool> HandleChannelSilentOutcomeAsync(
+        ChannelContext context,
+        ushort channel,
+        ChannelOutcomeSilent silent)
+    {
+        if (silent.RetireChannel)
+        {
+            await RetireChannelAsync(context, channel, "server"); // channel.close_ok performs channel_cleanup
+        }
+
+        return true;
+    }
+
+    private async Task<bool> HandleChannelSoftErrorOutcomeAsync(
+        ushort channel,
+        ChannelContext context,
+        ChannelOutcomeSoftError soft,
+        CancellationToken ct)
+    {
+        context.Mourn(); // the channel.close went out on this channel
+        context.TearDownActiveConsumers(); // consumers die and requeue with the close
+        return await SendChannelCloseAsync(channel, soft.Code, soft.Text, soft.ClassId, soft.MethodId, ct);
+    }
+
+    private async Task<bool> HandleChannelHardErrorOutcomeAsync(
+        ushort channel,
+        ChannelContext context,
+        ChannelOutcomeHardError hard,
+        CancellationToken ct)
+    {
+        context.TearDownActiveConsumers();
+        context.MarkClosed("server");
+        _channels.TryRemove(channel, out _);
+        return await CloseConnectionAsync(hard.Code, hard.Text, hard.ClassId, hard.MethodId, ct);
     }
 
     /// <summary>Retires a channel number after its close-ok (or a silent
@@ -941,34 +1047,7 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
             {
                 while (reader.TryRead(out var confirm))
                 {
-                    var outcome = "dropped";
-                    try
-                    {
-                        var result = await ProcessConfirmAsync(confirm, ct);
-                        outcome = result switch
-                        {
-                            ConfirmOutcome.Ack => "ack",
-                            ConfirmOutcome.Nack => "nack",
-                            ConfirmOutcome.Timeout => "timeout",
-                            _ => "dropped",
-                        };
-                    }
-                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                    {
-                        throw;
-                    }
-                    catch
-                    {
-                        // A dead transport/pump must never strand the stream's slots.
-                    }
-                    finally
-                    {
-                        BrokerDiagnostics.StopActivity(
-                            confirm.Activity,
-                            outcome,
-                            error: outcome is "nack" or "timeout");
-                        _confirmSlots?.Release();
-                    }
+                    await ProcessConfirmEntryAsync(confirm, ct);
                 }
             }
         }
@@ -980,11 +1059,50 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
         {
             // Drain whatever was admitted but never processed: every owned span must be
             // stopped exactly once, even when the connection ends with work queued.
-            while (reader.TryRead(out var leftover))
-            {
-                BrokerDiagnostics.StopActivity(leftover.Activity, "dropped");
-                _confirmSlots?.Release();
-            }
+            DrainConfirmQueue(reader);
+        }
+    }
+
+    private async Task ProcessConfirmEntryAsync(PendingConfirm confirm, CancellationToken ct)
+    {
+        var outcome = "dropped";
+        try
+        {
+            var result = await ProcessConfirmAsync(confirm, ct);
+            outcome = ConfirmOutcomeName(result);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            // A dead transport/pump must never strand the stream's slots.
+        }
+        finally
+        {
+            BrokerDiagnostics.StopActivity(
+                confirm.Activity,
+                outcome,
+                error: outcome is "nack" or "timeout");
+            _confirmSlots?.Release();
+        }
+    }
+
+    private static string ConfirmOutcomeName(ConfirmOutcome outcome) => outcome switch
+    {
+        ConfirmOutcome.Ack => "ack",
+        ConfirmOutcome.Nack => "nack",
+        ConfirmOutcome.Timeout => "timeout",
+        _ => "dropped",
+    };
+
+    private void DrainConfirmQueue(ChannelReader<PendingConfirm> reader)
+    {
+        while (reader.TryRead(out var leftover))
+        {
+            BrokerDiagnostics.StopActivity(leftover.Activity, "dropped");
+            _confirmSlots?.Release();
         }
     }
 
@@ -1061,16 +1179,24 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
 
     private void RecordConfirmOutcome(PendingConfirm confirm, ConfirmOutcome outcome)
     {
-        var outcomeName = outcome switch
-        {
-            ConfirmOutcome.Ack => "ack",
-            ConfirmOutcome.Timeout => "timeout",
-            _ => "nack",
-        };
+        var outcomeName = ConfirmMetricOutcomeName(outcome);
 
         _diagnostics.Count(
             _diagnostics.Confirms,
             new TagList { { "outcome", outcomeName } });
+        MeasureConfirmDuration(confirm, outcomeName);
+        WriteConfirmFailureLog(confirm, outcome);
+    }
+
+    private static string ConfirmMetricOutcomeName(ConfirmOutcome outcome) => outcome switch
+    {
+        ConfirmOutcome.Ack => "ack",
+        ConfirmOutcome.Timeout => "timeout",
+        _ => "nack",
+    };
+
+    private void MeasureConfirmDuration(PendingConfirm confirm, string outcomeName)
+    {
         if (confirm.StartedTimestamp != 0)
         {
             _diagnostics.Measure(
@@ -1078,22 +1204,30 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
                 Stopwatch.GetElapsedTime(confirm.StartedTimestamp).TotalSeconds,
                 new TagList { { "outcome", outcomeName } });
         }
-
-        if ((outcome is ConfirmOutcome.Nack or ConfirmOutcome.Timeout)
-            && _diagnostics.IsLogEnabled(BrokerLogLevel.Warning))
-        {
-            var timedOut = outcome is ConfirmOutcome.Timeout;
-            _diagnostics.WriteLog(
-                BrokerLogLevel.Warning,
-                timedOut ? BrokerLogEvent.ConfirmTimeout : BrokerLogEvent.ConfirmNack,
-                timedOut ? "publish confirm timed out" : "publish confirm refused",
-                data:
-                [
-                    new KeyValuePair<string, object?>("sequence", confirm.Sequence),
-                    new KeyValuePair<string, object?>("channel", confirm.ChannelNumber),
-                ]);
-        }
     }
+
+    private void WriteConfirmFailureLog(PendingConfirm confirm, ConfirmOutcome outcome)
+    {
+        if (!IsConfirmFailure(outcome)
+            || !_diagnostics.IsLogEnabled(BrokerLogLevel.Warning))
+        {
+            return;
+        }
+
+        var timedOut = outcome == ConfirmOutcome.Timeout;
+        _diagnostics.WriteLog(
+            BrokerLogLevel.Warning,
+            timedOut ? BrokerLogEvent.ConfirmTimeout : BrokerLogEvent.ConfirmNack,
+            timedOut ? "publish confirm timed out" : "publish confirm refused",
+            data:
+            [
+                new KeyValuePair<string, object?>("sequence", confirm.Sequence),
+                new KeyValuePair<string, object?>("channel", confirm.ChannelNumber),
+            ]);
+    }
+
+    private static bool IsConfirmFailure(ConfirmOutcome outcome) =>
+        outcome is ConfirmOutcome.Nack or ConfirmOutcome.Timeout;
 
     /// <summary>Sends the server's channel.close for a soft error; the channel stays
     /// mourning until close-ok arrives (discarding traffic in between).</summary>
@@ -1125,48 +1259,11 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
         // PLAIN only. A non-PLAIN mechanism or a non-three-part PLAIN response is
         // "malformed"; a name no configured user has is "unknown_user"; a known name
         // that fails verification is "bad_credentials".
-        (string username, string password)? credentials =
-            string.Equals(mechanism, "PLAIN", StringComparison.Ordinal)
-                ? ParsePlainResponse(response)
-                : null;
-
-        string? failure = null;
-        BrokerUser? user = null;
-        if (credentials is { } presented)
-        {
-            var named = FindUserNamed(presented.username);
-            if (named is null)
-            {
-                failure = "unknown_user";
-            }
-            else if (!BrokerPassword.Verify(presented.password, named))
-            {
-                failure = "bad_credentials";
-            }
-            else
-            {
-                user = named;
-            }
-        }
-        else
-        {
-            failure = "malformed";
-        }
+        var (user, failure) = ResolvePlainCredentials(mechanism, response);
 
         if (user is null)
         {
-            _diagnostics.Count(
-                _diagnostics.AuthFailures,
-                new TagList { { "reason", failure } });
-            if (_diagnostics.IsLogEnabled(BrokerLogLevel.Warning))
-            {
-                _diagnostics.WriteLog(
-                    BrokerLogLevel.Warning,
-                    BrokerLogEvent.AuthenticationFailed,
-                    "authentication failed",
-                    data: [new KeyValuePair<string, object?>("reason", failure)]);
-            }
-
+            RecordAuthenticationFailure(failure);
             // RabbitMQ's exact wire wording for a refused PLAIN login. The message never
             // carries the username, password or mechanism input.
             return await CloseConnectionAsync(
@@ -1188,6 +1285,47 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
         return true;
     }
 
+    private (BrokerUser? User, string? Failure) ResolvePlainCredentials(string mechanism, byte[] response)
+    {
+        if (!string.Equals(mechanism, "PLAIN", StringComparison.Ordinal))
+        {
+            return (null, "malformed");
+        }
+
+        if (ParsePlainResponse(response) is not { } presented)
+        {
+            return (null, "malformed");
+        }
+
+        var named = FindUserNamed(presented.Username);
+        if (named is null)
+        {
+            return (null, "unknown_user");
+        }
+
+        if (!BrokerPassword.Verify(presented.Password, named))
+        {
+            return (null, "bad_credentials");
+        }
+
+        return (named, null);
+    }
+
+    private void RecordAuthenticationFailure(string? failure)
+    {
+        _diagnostics.Count(
+            _diagnostics.AuthFailures,
+            new TagList { { "reason", failure } });
+        if (_diagnostics.IsLogEnabled(BrokerLogLevel.Warning))
+        {
+            _diagnostics.WriteLog(
+                BrokerLogLevel.Warning,
+                BrokerLogEvent.AuthenticationFailed,
+                "authentication failed",
+                data: [new KeyValuePair<string, object?>("reason", failure)]);
+        }
+    }
+
     private static (string Username, string Password)? ParsePlainResponse(byte[] response)
     {
         // PLAIN: authzid NUL authcid NUL password; the authzid is unused but must be
@@ -1203,12 +1341,14 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
         var channelMax = Unbox<short>(method, schema, "channel-max");
         var frameMax = Unbox<int>(method, schema, "frame-max");
         var heartbeat = Unbox<short>(method, schema, "heartbeat");
-        if (channelMax < 0 || frameMax < 0 || heartbeat < 0)
+        if (!await EnsureTuneOkNonNegativeAsync(channelMax, frameMax, heartbeat, schema, ct))
         {
-            return await CloseConnectionAsync(
-                AmqpConstants.SyntaxError,
-                $"SYNTAX_ERROR - {schema.Name} values must be non-negative",
-                schema.ClassId, schema.MethodId, ct);
+            return false;
+        }
+
+        if (!await EnsureFrameMaxAllowedAsync(frameMax, schema, ct))
+        {
+            return false;
         }
 
         // Frame-max: adopt min(offer, client), with 0 keeping the offer. A TuneOk
@@ -1217,65 +1357,101 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
         // clamped UP: a clamp would push the negotiated max above the client's own
         // declared cap (a buffer-overflow hazard for a conforming client), the
         // post-review ruling that replaced the brief's floor-clamp (Task 4 report).
-        if (frameMax != 0 && frameMax < AmqpFrame.FrameMinSize)
-        {
-            return await CloseConnectionAsync(
-                AmqpConstants.NotAllowed,
-                "NOT_ALLOWED - frame_max value specified in TuneOk < 4096",
-                schema.ClassId, schema.MethodId, ct);
-        }
-
-        _frameMax = frameMax == 0
-            ? _options.FrameMax
-            : Math.Min(_options.FrameMax, (uint)frameMax);
+        _frameMax = NegotiateFrameMax(frameMax);
 
         // Heartbeat: the TuneOk value is the negotiated one, verbatim (the RabbitMQ
         // server adopts the client's TuneOk heartbeat without re-sending Tune). 0
         // disables heartbeats, and no watchdog is started at all.
-        var heartbeatSeconds = (ushort)heartbeat;
-        if (heartbeatSeconds > 0)
+        ApplyTuneOkHeartbeat(heartbeat);
+
+        var negotiatedChannelMax = (ushort)channelMax;
+        if (!await EnsureChannelMaxAllowedAsync(negotiatedChannelMax, schema, ct))
         {
-            StartWatchdog(heartbeatSeconds);
+            return false;
         }
 
         // Channel-max: RabbitMQ's validate_negotiated_integer_value rule - a finite
         // server offer refuses both a client 0 ("no limit") and any client value above
         // the offer. A client value at or below the offer is adopted verbatim, so the
         // connection enforces exactly the limit the client asked for.
-        var negotiatedChannelMax = (ushort)channelMax;
+        _channelMax = NegotiateChannelMax(negotiatedChannelMax);
+
+        _state = ConnectionState.AwaitOpen;
+        return true;
+    }
+
+    private Task<bool> EnsureTuneOkNonNegativeAsync(
+        short channelMax,
+        int frameMax,
+        short heartbeat,
+        MethodSchema schema,
+        CancellationToken ct)
+    {
+        if (channelMax < 0 || frameMax < 0 || heartbeat < 0)
+        {
+            return CloseConnectionAsync(
+                AmqpConstants.SyntaxError,
+                $"SYNTAX_ERROR - {schema.Name} values must be non-negative",
+                schema.ClassId, schema.MethodId, ct);
+        }
+
+        return Task.FromResult(true);
+    }
+
+    private Task<bool> EnsureFrameMaxAllowedAsync(int frameMax, MethodSchema schema, CancellationToken ct)
+    {
+        if (frameMax != 0 && frameMax < AmqpFrame.FrameMinSize)
+        {
+            return CloseConnectionAsync(
+                AmqpConstants.NotAllowed,
+                "NOT_ALLOWED - frame_max value specified in TuneOk < 4096",
+                schema.ClassId, schema.MethodId, ct);
+        }
+
+        return Task.FromResult(true);
+    }
+
+    private uint NegotiateFrameMax(int frameMax) =>
+        frameMax == 0
+            ? _options.FrameMax
+            : Math.Min(_options.FrameMax, (uint)frameMax);
+
+    private void ApplyTuneOkHeartbeat(short heartbeat)
+    {
+        var heartbeatSeconds = (ushort)heartbeat;
+        if (heartbeatSeconds > 0)
+        {
+            StartWatchdog(heartbeatSeconds);
+        }
+    }
+
+    private Task<bool> EnsureChannelMaxAllowedAsync(
+        ushort negotiatedChannelMax,
+        MethodSchema schema,
+        CancellationToken ct)
+    {
         if (_options.ChannelMax != 0 &&
             (negotiatedChannelMax == 0 || negotiatedChannelMax > _options.ChannelMax))
         {
             var clientDetail = negotiatedChannelMax == 0 ? " (no limit)" : string.Empty;
-            return await CloseConnectionAsync(
+            return CloseConnectionAsync(
                 AmqpConstants.NotAllowed,
                 $"NOT_ALLOWED - negotiated channel-max = {negotiatedChannelMax}{clientDetail} is higher than the maximum allowed value ({_options.ChannelMax})",
                 schema.ClassId, schema.MethodId, ct);
         }
 
-        _channelMax = negotiatedChannelMax == 0 ? _options.ChannelMax : negotiatedChannelMax;
-
-        _state = ConnectionState.AwaitOpen;
-        return true;
+        return Task.FromResult(true);
     }
+
+    private ushort NegotiateChannelMax(ushort negotiatedChannelMax) =>
+        negotiatedChannelMax == 0 ? _options.ChannelMax : negotiatedChannelMax;
 
     private async Task<bool> OnOpenAsync(AmqpMethod method, CancellationToken ct)
     {
         var vhost = (string)(method.Get("virtual-host") ?? string.Empty);
         if (!_accounts.HasVhost(vhost))
         {
-            _diagnostics.Count(
-                _diagnostics.VhostRefusals,
-                new TagList { { "reason", "unknown" } });
-            if (_diagnostics.IsLogEnabled(BrokerLogLevel.Warning))
-            {
-                _diagnostics.WriteLog(
-                    BrokerLogLevel.Warning,
-                    BrokerLogEvent.VhostAccessDenied,
-                    "virtual host refused",
-                    data: [new KeyValuePair<string, object?>("vhost", vhost)]);
-            }
-
+            RecordVhostRefusal(vhost, "unknown");
             return await CloseConnectionAsync(
                 AmqpConstants.InvalidPath,
                 $"INVALID_PATH - invalid virtual host '{vhost}'",
@@ -1287,23 +1463,10 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
         // entry for it (a deny-all entry is still a listed, openable vhost).
         if (_principal is null || !_principal.IsKnownVhost(vhost))
         {
-            _diagnostics.Count(
-                _diagnostics.VhostRefusals,
-                new TagList { { "reason", "denied" } });
-            if (_diagnostics.IsLogEnabled(BrokerLogLevel.Warning))
-            {
-                _diagnostics.WriteLog(
-                    BrokerLogLevel.Warning,
-                    BrokerLogEvent.VhostAccessDenied,
-                    "virtual host refused",
-                    data: [new KeyValuePair<string, object?>("vhost", vhost)]);
-            }
-
+            RecordVhostRefusal(vhost, "denied");
             return await CloseConnectionAsync(
                 AmqpConstants.AccessRefused,
-                _principal is null
-                    ? $"ACCESS_REFUSED - access to vhost '{vhost}' refused"
-                    : $"ACCESS_REFUSED - access to vhost '{vhost}' refused for user '{_principal.Name}'",
+                DescribeVhostDenial(vhost),
                 10, 40, ct,
                 reason: "vhost_refused");
         }
@@ -1319,6 +1482,26 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
         StartConfirmLoop(); // the one ordered confirm pipeline for this connection
         return true;
     }
+
+    private void RecordVhostRefusal(string vhost, string reason)
+    {
+        _diagnostics.Count(
+            _diagnostics.VhostRefusals,
+            new TagList { { "reason", reason } });
+        if (_diagnostics.IsLogEnabled(BrokerLogLevel.Warning))
+        {
+            _diagnostics.WriteLog(
+                BrokerLogLevel.Warning,
+                BrokerLogEvent.VhostAccessDenied,
+                "virtual host refused",
+                data: [new KeyValuePair<string, object?>("vhost", vhost)]);
+        }
+    }
+
+    private string DescribeVhostDenial(string vhost) =>
+        _principal is null
+            ? $"ACCESS_REFUSED - access to vhost '{vhost}' refused"
+            : $"ACCESS_REFUSED - access to vhost '{vhost}' refused for user '{_principal.Name}'";
 
     /// <summary>Client-initiated connection.close: reply close-ok and finish.</summary>
     private async Task<bool> OnClientCloseAsync(CancellationToken ct)
@@ -1394,34 +1577,14 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
                 return; // peer gave up: fine, the close was delivered
             }
 
-            var frames = new List<AmqpFrame>();
-            try
-            {
-                FrameDecoder.ReadFrames(ref buffer, frames, _frameMax);
-                _transport.Reader.AdvanceTo(buffer.Start, buffer.End);
-            }
-            catch (AmqpProtocolException)
+            var frames = TryReadCloseFrames(ref buffer);
+            if (frames is null)
             {
                 return; // garbage while closing: complete the transport
             }
 
-            foreach (var frame in frames)
+            if (ShouldStopWaitingForCloseOk(frames))
             {
-                _watchdog?.OnFrameReceived(); // any inbound frame resets the watchdog
-                if (frame.Type == AmqpFrame.FrameHeartbeat)
-                {
-                    continue; // ignored like anywhere else
-                }
-
-                if (frame.Type != AmqpFrame.FrameMethod || frame.Channel != 0)
-                {
-                    return; // only a channel-0 close-ok is meaningful now
-                }
-
-                var payload = new ByteReader(frame.Payload.Span);
-                var classId = payload.ReadUShort();
-                var methodId = payload.ReadUShort();
-                // close-ok acknowledges; anything else is already a lost cause here.
                 return;
             }
 
@@ -1430,6 +1593,46 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
                 return;
             }
         }
+    }
+
+    private List<AmqpFrame>? TryReadCloseFrames(ref ReadOnlySequence<byte> buffer)
+    {
+        var frames = new List<AmqpFrame>();
+        try
+        {
+            FrameDecoder.ReadFrames(ref buffer, frames, _frameMax);
+            _transport.Reader.AdvanceTo(buffer.Start, buffer.End);
+            return frames;
+        }
+        catch (AmqpProtocolException)
+        {
+            return null;
+        }
+    }
+
+    private bool ShouldStopWaitingForCloseOk(List<AmqpFrame> frames)
+    {
+        foreach (var frame in frames)
+        {
+            _watchdog?.OnFrameReceived(); // any inbound frame resets the watchdog
+            if (frame.Type == AmqpFrame.FrameHeartbeat)
+            {
+                continue; // ignored like anywhere else
+            }
+
+            if (frame.Type != AmqpFrame.FrameMethod || frame.Channel != 0)
+            {
+                return true; // only a channel-0 close-ok is meaningful now
+            }
+
+            var payload = new ByteReader(frame.Payload.Span);
+            _ = payload.ReadUShort();
+            _ = payload.ReadUShort();
+            // close-ok acknowledges; anything else is already a lost cause here.
+            return true;
+        }
+
+        return false;
     }
 
     // ---------- heartbeat watchdog ----------

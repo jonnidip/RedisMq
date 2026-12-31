@@ -224,11 +224,24 @@ public sealed record WriteCommand
     /// <summary>Serializes this command to stream field/value pairs.</summary>
     public (string Field, string Value)[] ToStreamFields()
     {
-        if (Kind is WriteCommandKind.Delta or WriteCommandKind.ResyncTopology or WriteCommandKind.EnsureConsumerGroup)
+        ThrowIfNotReplayable();
+        var fields = CreateInitialFields();
+        AddKindSpecificFields(fields);
+        return fields.ToArray();
+    }
+
+    private void ThrowIfNotReplayable()
+    {
+        if (Kind is WriteCommandKind.Delta
+            or WriteCommandKind.ResyncTopology
+            or WriteCommandKind.EnsureConsumerGroup)
         {
             throw new InvalidOperationException($"{Kind} commands are not replayed");
         }
+    }
 
+    private List<(string Field, string Value)> CreateInitialFields()
+    {
         var fields = new List<(string Field, string Value)>
         {
             (RedisKeys.TopologyField.Kind, Kind.ToString()),
@@ -239,31 +252,41 @@ public sealed record WriteCommand
             fields.Add((RedisKeys.TopologyField.Vhost, Vhost));
         }
 
-        switch (Kind)
-        {
-            case WriteCommandKind.DeclareExchange:
-            case WriteCommandKind.DeclareQueue:
-            case WriteCommandKind.Bind:
-            case WriteCommandKind.Unbind:
-                AddTopologyCommandFields(fields);
-                break;
-
-            case WriteCommandKind.RegisterConsumer:
-            case WriteCommandKind.UnregisterConsumer:
-            case WriteCommandKind.DeleteQueue:
-                AddConsumerCommandFields(fields);
-                break;
-
-            case WriteCommandKind.Enqueue:
-            case WriteCommandKind.Remove:
-            case WriteCommandKind.RemoveStreamIds:
-            case WriteCommandKind.XClaim:
-                AddMessageCommandFields(fields);
-                break;
-        }
-
-        return fields.ToArray();
+        return fields;
     }
+
+    private void AddKindSpecificFields(List<(string Field, string Value)> fields)
+    {
+        if (IsTopologyCommandKind())
+        {
+            AddTopologyCommandFields(fields);
+        }
+        else if (IsConsumerCommandKind())
+        {
+            AddConsumerCommandFields(fields);
+        }
+        else if (IsMessageCommandKind())
+        {
+            AddMessageCommandFields(fields);
+        }
+    }
+
+    private bool IsTopologyCommandKind() =>
+        Kind is WriteCommandKind.DeclareExchange
+            or WriteCommandKind.DeclareQueue
+            or WriteCommandKind.Bind
+            or WriteCommandKind.Unbind;
+
+    private bool IsConsumerCommandKind() =>
+        Kind is WriteCommandKind.RegisterConsumer
+            or WriteCommandKind.UnregisterConsumer
+            or WriteCommandKind.DeleteQueue;
+
+    private bool IsMessageCommandKind() =>
+        Kind is WriteCommandKind.Enqueue
+            or WriteCommandKind.Remove
+            or WriteCommandKind.RemoveStreamIds
+            or WriteCommandKind.XClaim;
 
     private void AddTopologyCommandFields(List<(string Field, string Value)> fields)
     {
@@ -375,29 +398,21 @@ public sealed record WriteCommand
 
     private void AddQueueLimitAndDeadLetterFields(List<(string Field, string Value)> fields)
     {
-        if (MaxLength is { } maxLength)
-        {
-            fields.Add(("x-max-length", maxLength.ToString()));
-        }
+        AddFieldIfPresent(fields, "x-max-length", MaxLength?.ToString());
+        AddFieldIfPresent(fields, "x-expires", ExpiresMs?.ToString());
+        AddFieldIfPresent(fields, "x-dead-letter-exchange", DeadLetterExchange);
+        AddFieldIfPresent(fields, "x-dead-letter-routing-key", DeadLetterRoutingKey);
+        AddFieldIfPresent(fields, "x-delivery-limit", DeliveryLimit?.ToString());
+    }
 
-        if (ExpiresMs is { } expiresMs)
+    private static void AddFieldIfPresent(
+        List<(string Field, string Value)> fields,
+        string field,
+        string? value)
+    {
+        if (value is not null)
         {
-            fields.Add(("x-expires", expiresMs.ToString()));
-        }
-
-        if (DeadLetterExchange is not null)
-        {
-            fields.Add(("x-dead-letter-exchange", DeadLetterExchange));
-        }
-
-        if (DeadLetterRoutingKey is not null)
-        {
-            fields.Add(("x-dead-letter-routing-key", DeadLetterRoutingKey));
-        }
-
-        if (DeliveryLimit is { } deliveryLimit)
-        {
-            fields.Add(("x-delivery-limit", deliveryLimit.ToString()));
+            fields.Add((field, value));
         }
     }
 
@@ -411,29 +426,69 @@ public sealed record WriteCommand
     {
         var dict = fields.ToDictionary(kv => kv.Field, kv => kv.Value, StringComparer.Ordinal);
         var vhost = dict.GetValueOrDefault(RedisKeys.TopologyField.Vhost) ?? string.Empty;
-
-        return kind switch
-        {
-            WriteCommandKind.Enqueue => DecodeEnqueue(vhost, fields, dict),
-            WriteCommandKind.DeclareExchange => DecodeExchange(vhost, dict),
-            WriteCommandKind.DeclareQueue => DecodeQueue(vhost, dict),
-            WriteCommandKind.Bind or WriteCommandKind.Unbind => DecodeBinding(vhost, kind, dict),
-            WriteCommandKind.RegisterConsumer
-                or WriteCommandKind.UnregisterConsumer
-                or WriteCommandKind.DeleteQueue => DecodeConsumer(vhost, kind, dict),
-            WriteCommandKind.Remove
-                or WriteCommandKind.RemoveStreamIds
-                or WriteCommandKind.XClaim => DecodeRemoval(vhost, kind, dict),
-
-            WriteCommandKind.Delta => throw new InvalidOperationException("delta commands are not replayed"),
-
-            WriteCommandKind.ResyncTopology => throw new InvalidOperationException("resync commands are not replayed"),
-
-            WriteCommandKind.EnsureConsumerGroup => throw new InvalidOperationException("consumer-group commands are not replayed"),
-
-            _ => throw new InvalidOperationException($"Unknown write command kind: {kind}"),
-        };
+        return DecodeCommand(kind, fields, vhost, dict);
     }
+
+    private static WriteCommand DecodeCommand(
+        WriteCommandKind kind,
+        IReadOnlyList<(string Field, string Value)> fields,
+        string vhost,
+        IReadOnlyDictionary<string, string> dict)
+    {
+        if (kind == WriteCommandKind.Enqueue)
+        {
+            return DecodeEnqueue(vhost, fields, dict);
+        }
+
+        if (kind == WriteCommandKind.DeclareExchange)
+        {
+            return DecodeExchange(vhost, dict);
+        }
+
+        if (kind == WriteCommandKind.DeclareQueue)
+        {
+            return DecodeQueue(vhost, dict);
+        }
+
+        if (IsBindingKind(kind))
+        {
+            return DecodeBinding(vhost, kind, dict);
+        }
+
+        if (IsConsumerKind(kind))
+        {
+            return DecodeConsumer(vhost, kind, dict);
+        }
+
+        if (IsRemovalKind(kind))
+        {
+            return DecodeRemoval(vhost, kind, dict);
+        }
+
+        throw CreateUnsupportedReplayException(kind);
+    }
+
+    private static bool IsBindingKind(WriteCommandKind kind) =>
+        kind is WriteCommandKind.Bind or WriteCommandKind.Unbind;
+
+    private static bool IsConsumerKind(WriteCommandKind kind) =>
+        kind is WriteCommandKind.RegisterConsumer
+            or WriteCommandKind.UnregisterConsumer
+            or WriteCommandKind.DeleteQueue;
+
+    private static bool IsRemovalKind(WriteCommandKind kind) =>
+        kind is WriteCommandKind.Remove
+            or WriteCommandKind.RemoveStreamIds
+            or WriteCommandKind.XClaim;
+
+    private static InvalidOperationException CreateUnsupportedReplayException(WriteCommandKind kind) =>
+        kind switch
+        {
+            WriteCommandKind.Delta => new InvalidOperationException("delta commands are not replayed"),
+            WriteCommandKind.ResyncTopology => new InvalidOperationException("resync commands are not replayed"),
+            WriteCommandKind.EnsureConsumerGroup => new InvalidOperationException("consumer-group commands are not replayed"),
+            _ => new InvalidOperationException($"Unknown write command kind: {kind}"),
+        };
 
     private static WriteCommand DecodeEnqueue(
         string vhost, IReadOnlyList<(string Field, string Value)> fields, IReadOnlyDictionary<string, string> dict)

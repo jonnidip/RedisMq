@@ -40,14 +40,34 @@ public sealed class BrokerCertificate : IDisposable
         ArgumentNullException.ThrowIfNull(options);
 
         var path = RequireFile(options.CertificatePath, "TLS certificate");
-        X509Certificate2 certificate;
+        var certificate = LoadCertificate(options, path);
+        try
+        {
+            if (!certificate.HasPrivateKey)
+            {
+                throw new BrokerConfigurationException(
+                    $"The TLS certificate '{path}' has no private key; supply the key (PEM) or a PFX with its key");
+            }
+
+            var authorities = LoadClientAuthorities(options);
+            return new BrokerCertificate(certificate, options, authorities);
+        }
+        catch
+        {
+            certificate.Dispose();
+            throw;
+        }
+    }
+
+    private static X509Certificate2 LoadCertificate(BrokerTlsOptions options, string path)
+    {
         if (options.CertificateKeyPath is { Length: > 0 } keyPath)
         {
             RequireFile(keyPath, "TLS certificate key");
             try
             {
                 using var fromPem = X509Certificate2.CreateFromPemFile(path, keyPath);
-                certificate = ReloadPortable(fromPem);
+                return ReloadPortable(fromPem);
             }
             catch (CryptographicException exception)
             {
@@ -56,72 +76,55 @@ public sealed class BrokerCertificate : IDisposable
                     exception);
             }
         }
-        else
+
+        try
+        {
+            return X509CertificateLoader.LoadPkcs12FromFile(
+                path, options.CertificatePassword, KeyStorageFlags);
+        }
+        catch (CryptographicException exception)
+        {
+            throw new BrokerConfigurationException(
+                $"Could not load the TLS PFX certificate '{path}': {exception.Message}",
+                exception);
+        }
+    }
+
+    private static X509Certificate2Collection? LoadClientAuthorities(BrokerTlsOptions options)
+    {
+        if (!options.ClientCertificateRequired)
+        {
+            return null;
+        }
+
+        var caPath = RequireFile(
+            options.ClientCertificateAuthorityPath, "TLS client certificate authority");
+        var authorities = new X509Certificate2Collection();
+        try
         {
             try
             {
-                certificate = X509CertificateLoader.LoadPkcs12FromFile(
-                    path, options.CertificatePassword, KeyStorageFlags);
+                authorities.ImportFromPemFile(caPath);
             }
             catch (CryptographicException exception)
             {
                 throw new BrokerConfigurationException(
-                    $"Could not load the TLS PFX certificate '{path}': {exception.Message}",
+                    $"Could not load the TLS client CA bundle '{caPath}': {exception.Message}",
                     exception);
             }
-        }
 
-        if (!certificate.HasPrivateKey)
-        {
-            certificate.Dispose();
-            throw new BrokerConfigurationException(
-                $"The TLS certificate '{path}' has no private key; supply the key (PEM) or a PFX with its key");
-        }
-
-        X509Certificate2Collection? authorities = null;
-        var ownershipTransferred = false;
-        try
-        {
-            if (options.ClientCertificateRequired)
+            if (authorities.Count == 0)
             {
-                var caPath = RequireFile(
-                    options.ClientCertificateAuthorityPath, "TLS client certificate authority");
-                authorities = new X509Certificate2Collection();
-                try
-                {
-                    authorities.ImportFromPemFile(caPath);
-                }
-                catch (CryptographicException exception)
-                {
-                    throw new BrokerConfigurationException(
-                        $"Could not load the TLS client CA bundle '{caPath}': {exception.Message}",
-                        exception);
-                }
-
-                if (authorities.Count == 0)
-                {
-                    throw new BrokerConfigurationException(
-                        $"The TLS client CA bundle '{caPath}' contains no certificates");
-                }
+                throw new BrokerConfigurationException(
+                    $"The TLS client CA bundle '{caPath}' contains no certificates");
             }
 
-            var loaded = new BrokerCertificate(certificate, options, authorities);
-            ownershipTransferred = true;
-            return loaded;
+            return authorities;
         }
-        finally
+        catch
         {
-            if (!ownershipTransferred)
-            {
-                certificate.Dispose();
-                if (authorities is not null)
-                {
-                    foreach (var authority in authorities)
-                    {
-                        authority.Dispose();
-                    }
-                }
-            }
+            DisposeAuthorities(authorities);
+            throw;
         }
     }
 
@@ -149,12 +152,19 @@ public sealed class BrokerCertificate : IDisposable
     public void Dispose()
     {
         Certificate.Dispose();
-        if (_clientAuthorities is not null)
+        DisposeAuthorities(_clientAuthorities);
+    }
+
+    private static void DisposeAuthorities(X509Certificate2Collection? authorities)
+    {
+        if (authorities is null)
         {
-            foreach (var authority in _clientAuthorities)
-            {
-                authority.Dispose();
-            }
+            return;
+        }
+
+        foreach (var authority in authorities)
+        {
+            authority.Dispose();
         }
     }
 

@@ -33,29 +33,44 @@ public sealed class BrokerManagementOptions
     /// <see cref="BrokerConfigurationException"/> before a listener can bind.</summary>
     public void Validate()
     {
+        ValidateApiKey();
+        ValidatePrefix();
+        ValidateMaxRequestBodyBytes();
+        NormalizedPrefix = Prefix.EndsWith('/') ? Prefix : Prefix + "/";
+    }
+
+    private void ValidateApiKey()
+    {
         if (string.IsNullOrWhiteSpace(ApiKey) || ApiKey.Length < MinApiKeyLength)
         {
             throw new BrokerConfigurationException(
                 $"Management:ApiKey must be at least {MinApiKeyLength} characters");
         }
+    }
 
+    private void ValidatePrefix()
+    {
         if (!Uri.TryCreate(Prefix, UriKind.Absolute, out var prefix)
-            || (prefix.Scheme != Uri.UriSchemeHttp && prefix.Scheme != Uri.UriSchemeHttps)
-            || prefix.AbsolutePath != "/"
-            || prefix.UserInfo.Length != 0
-            || prefix.Query.Length != 0
-            || prefix.Fragment.Length != 0)
+            || !IsValidPrefix(prefix))
         {
             throw new BrokerConfigurationException(
                 "Management:Prefix must be an absolute http:// or https:// prefix with a root path");
         }
+    }
 
+    private static bool IsValidPrefix(Uri prefix) =>
+        (prefix.Scheme == Uri.UriSchemeHttp || prefix.Scheme == Uri.UriSchemeHttps)
+        && prefix.AbsolutePath == "/"
+        && prefix.UserInfo.Length == 0
+        && prefix.Query.Length == 0
+        && prefix.Fragment.Length == 0;
+
+    private void ValidateMaxRequestBodyBytes()
+    {
         if (MaxRequestBodyBytes < 1 || MaxRequestBodyBytes > MaxBodyLimit)
         {
             throw new BrokerConfigurationException(
                 $"Management:MaxRequestBodyBytes must be between 1 and {MaxBodyLimit}");
         }
-
-        NormalizedPrefix = Prefix.EndsWith('/') ? Prefix : Prefix + "/";
     }
 }

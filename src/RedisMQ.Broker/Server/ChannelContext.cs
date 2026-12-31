@@ -422,18 +422,48 @@ public sealed class ChannelContext
         // frame is an unexpected_frame with the pending publish's ids. The intercept
         // runs before state dispatch so not-implemented or declare logic can hijack it.
         var pendingFrameOutcome = UnexpectedPendingFrame();
-        if (pendingFrameOutcome is not null) return pendingFrameOutcome;
-
-        return method.ClassId switch
+        if (pendingFrameOutcome is not null)
         {
-            20 => OnRunningChannel(method),
-            40 => method.MethodId == 10 ? OnExchangeDeclare(method) : UnimplementedMethod(method),
-            50 => OnRunningQueue(method),
-            60 => OnRunningBasic(method),
-            85 => method.MethodId == 10 ? OnConfirmSelect(method) : UnimplementedMethod(method),
-            90 => OnRunningTransaction(method),
-            _ => UnimplementedMethod(method),
-        };
+            return pendingFrameOutcome;
+        }
+
+        return DispatchRunningMethod(method);
+    }
+
+    private ChannelOutcome DispatchRunningMethod(AmqpMethod method) => method.ClassId switch
+    {
+        20 => OnRunningChannel(method),
+        40 => OnRunningExchange(method),
+        50 => OnRunningQueue(method),
+        60 => OnRunningBasic(method),
+        _ => DispatchRunningExtension(method),
+    };
+
+    private ChannelOutcome DispatchRunningExtension(AmqpMethod method) => method.ClassId switch
+    {
+        85 => OnRunningConfirm(method),
+        90 => OnRunningTransaction(method),
+        _ => UnimplementedMethod(method),
+    };
+
+    private ChannelOutcome OnRunningExchange(AmqpMethod method)
+    {
+        if (method.MethodId != 10)
+        {
+            return UnimplementedMethod(method);
+        }
+
+        return OnExchangeDeclare(method);
+    }
+
+    private ChannelOutcome OnRunningConfirm(AmqpMethod method)
+    {
+        if (method.MethodId != 10)
+        {
+            return UnimplementedMethod(method);
+        }
+
+        return OnConfirmSelect(method);
     }
 
     private ChannelOutcome OnRunningChannel(AmqpMethod method) => method.MethodId switch
@@ -456,17 +486,30 @@ public sealed class ChannelContext
         _ => UnimplementedMethod(method),
     };
 
-    private ChannelOutcome OnRunningBasic(AmqpMethod method) => method.MethodId switch
+    private ChannelOutcome OnRunningBasic(AmqpMethod method) =>
+        method.MethodId <= 40 ? OnRunningBasicSetup(method) : OnRunningBasicSettle(method);
+
+    private ChannelOutcome OnRunningBasicSetup(AmqpMethod method) => method.MethodId switch
     {
         10 => OnBasicQos(method),
         20 => OnBasicConsume(method),
         30 => OnBasicCancel(method),
         40 => OnBasicPublish(method),
+        _ => UnimplementedMethod(method),
+    };
+
+    private ChannelOutcome OnRunningBasicSettle(AmqpMethod method) => method.MethodId switch
+    {
         70 => OnBasicGet(method),
         80 => OnBasicAck(method), // basic.ack: rabbit_channel collect_acks
         90 => OnBasicReject(method),
-        120 => OnBasicNack(method), // (60,100) is recover-async: outside the M0 set
+        _ => OnRunningBasicRecovery(method),
+    };
+
+    private ChannelOutcome OnRunningBasicRecovery(AmqpMethod method) => method.MethodId switch
+    {
         110 => OnBasicRecover(method),
+        120 => OnBasicNack(method), // (60,100) is recover-async: outside the M0 set
         _ => UnimplementedMethod(method),
     };
 
@@ -840,61 +883,73 @@ public sealed class ChannelContext
     private ChannelOutcomeBasicReturn? RoutePublishTargets(IReadOnlyList<string> targets, AmqpMethod method, string exchangeName,
         string routingKey, ContentHeader header, byte[] body, out List<EnqueueReceipt> receipts, out string outcome)
     {
-        ChannelOutcomeBasicReturn? returnFirst = null;
-        receipts = [];
-
         if (targets.Count == 0)
         {
-            // process_routing_mandatory: mandatory + nothing routed → basic.return
-            // (no_route) carrying the publishing origin and the full content back;
-            // non-mandatory → messages_unroutable_dropped, just an ack. In confirm
-            // mode the return rides the confirm loop so it stays ordered with the
-            // ack for the same sequence; otherwise it goes out inline.
-            if (method.Get("mandatory") is true)
-            {
-                outcome = "mandatory_return";
-                returnFirst = new ChannelOutcomeBasicReturn(
-                    NewMethod("basic.return", basicReturn =>
-                    {
-                        basicReturn.Set("reply-code", (short)AmqpConstants.NoRoute); // NO_ROUTE
-                        basicReturn.Set("reply-text", "NO_ROUTE");
-                        basicReturn.Set("exchange", exchangeName);
-                        basicReturn.Set("routing-key", routingKey);
-                    }),
-                    header.Properties,
-                    body);
-            }
-            else
-            {
-                outcome = "unroutable";
-            }
-        }
-        else
-        {
-            outcome = "routed";
-            foreach (var queue in targets)
-            {
-                // One engine entry per routed queue, in binding-insertion order; the
-                // body ownership may move because the engine stores its own defensive copy.
-                receipts.Add(_engine.Enqueue(_vhost, queue, header.Properties, body, exchangeName, routingKey));
-            }
-
-            // An engine refusal (drainer exhaustion, storage rejection) is reported
-            // as EnvelopeId 0; an x-overflow=reject-publish verdict is reported by
-            // Rejected. Either way the publish did not fully land even if other
-            // queues accepted a copy.
-            if (receipts.Exists(static receipt => receipt.Rejected))
-            {
-                outcome = "rejected";
-            }
-            else if (receipts.Exists(static receipt => receipt.EnvelopeId == 0))
-            {
-                outcome = "refused";
-            }
+            receipts = [];
+            return ResolveUnroutablePublish(method, exchangeName, routingKey, header, body, out outcome);
         }
 
-        return returnFirst;
+        return RouteToTargets(targets, header, body, exchangeName, routingKey, out receipts, out outcome);
     }
+
+    private ChannelOutcomeBasicReturn? ResolveUnroutablePublish(AmqpMethod method, string exchangeName,
+        string routingKey, ContentHeader header, byte[] body, out string outcome)
+    {
+        // process_routing_mandatory: mandatory + nothing routed → basic.return
+        // (no_route) carrying the publishing origin and the full content back;
+        // non-mandatory → messages_unroutable_dropped, just an ack. In confirm
+        // mode the return rides the confirm loop so it stays ordered with the
+        // ack for the same sequence; otherwise it goes out inline.
+        if (method.Get("mandatory") is not true)
+        {
+            outcome = "unroutable";
+            return null;
+        }
+
+        outcome = "mandatory_return";
+        return new ChannelOutcomeBasicReturn(
+            CreateBasicReturnMethod(exchangeName, routingKey),
+            header.Properties,
+            body);
+    }
+
+    private ChannelOutcomeBasicReturn? RouteToTargets(IReadOnlyList<string> targets, ContentHeader header, byte[] body,
+        string exchangeName, string routingKey, out List<EnqueueReceipt> receipts, out string outcome)
+    {
+        receipts = [];
+        foreach (var queue in targets)
+        {
+            // One engine entry per routed queue, in binding-insertion order; the
+            // body ownership may move because the engine stores its own defensive copy.
+            receipts.Add(_engine.Enqueue(_vhost, queue, header.Properties, body, exchangeName, routingKey));
+        }
+
+        outcome = ClassifyRouteOutcome(receipts);
+        return null;
+    }
+
+    private static string ClassifyRouteOutcome(List<EnqueueReceipt> receipts)
+    {
+        // An engine refusal (drainer exhaustion, storage rejection) is reported
+        // as EnvelopeId 0; an x-overflow=reject-publish verdict is reported by
+        // Rejected. Either way the publish did not fully land even if other
+        // queues accepted a copy.
+        if (receipts.Exists(static receipt => receipt.Rejected))
+        {
+            return "rejected";
+        }
+
+        return receipts.Exists(static receipt => receipt.EnvelopeId == 0) ? "refused" : "routed";
+    }
+
+    private static AmqpMethod CreateBasicReturnMethod(string exchangeName, string routingKey) =>
+        NewMethod("basic.return", basicReturn =>
+        {
+            basicReturn.Set("reply-code", (short)AmqpConstants.NoRoute); // NO_ROUTE
+            basicReturn.Set("reply-text", "NO_ROUTE");
+            basicReturn.Set("exchange", exchangeName);
+            basicReturn.Set("routing-key", routingKey);
+        });
 
     private void MeasurePublishSize(byte[] body)
     {
@@ -949,14 +1004,14 @@ public sealed class ChannelContext
         FieldTable Arguments)
     {
         public static ExchangeDeclareRequest Read(AmqpMethod method) => new(
-            method.Get("exchange") as string ?? string.Empty,
-            method.Get("type") as string ?? string.Empty,
-            method.Get("passive") is true,
-            method.Get("durable") is true,
-            method.Get("auto-delete") is true,
-            method.Get("internal") is true,
-            method.Get("nowait") is true,
-            method.Get("arguments") as FieldTable ?? new FieldTable());
+            ReadStringField(method, "exchange"),
+            ReadStringField(method, "type"),
+            ReadBoolField(method, "passive"),
+            ReadBoolField(method, "durable"),
+            ReadBoolField(method, "auto-delete"),
+            ReadBoolField(method, "internal"),
+            ReadBoolField(method, "nowait"),
+            ReadArgumentsField(method));
     }
 
     private ChannelOutcome OnExchangeDeclare(AmqpMethod method)
@@ -1095,13 +1150,13 @@ public sealed class ChannelContext
         FieldTable Arguments)
     {
         public static QueueDeclareRequest Read(AmqpMethod method) => new(
-            method.Get("queue") as string ?? string.Empty,
-            method.Get("passive") is true,
-            method.Get("durable") is true,
-            method.Get("exclusive") is true,
-            method.Get("auto-delete") is true,
-            method.Get("nowait") is true,
-            method.Get("arguments") as FieldTable ?? new FieldTable());
+            ReadStringField(method, "queue"),
+            ReadBoolField(method, "passive"),
+            ReadBoolField(method, "durable"),
+            ReadBoolField(method, "exclusive"),
+            ReadBoolField(method, "auto-delete"),
+            ReadBoolField(method, "nowait"),
+            ReadArgumentsField(method));
     }
 
     private ChannelOutcome OnQueueDeclare(AmqpMethod method)
@@ -1217,6 +1272,23 @@ public sealed class ChannelContext
         QueueDeclareRequest request,
         QueueDeclareArguments arguments)
     {
+        var failure = CheckQueueBasicEquivalence(method, name, declared, request)
+            ?? CheckQueueArgumentEquivalence(method, name, declared, arguments)
+            ?? CheckQueuePolicyEquivalence(method, name, declared, arguments);
+        if (failure is not null)
+        {
+            return failure;
+        }
+
+        return DeclareOk(request.NoWait, "queue.declare-ok", name, updateMrdq: name);
+    }
+
+    private ChannelOutcome? CheckQueueBasicEquivalence(
+        AmqpMethod method,
+        string name,
+        QueueInfo declared,
+        QueueDeclareRequest request)
+    {
         if (declared.Exclusive != request.Exclusive)
         {
             return Soft(
@@ -1237,6 +1309,15 @@ public sealed class ChannelContext
             return InequivalentQueue(method, name, "auto-delete", request.AutoDelete, declared.AutoDelete);
         }
 
+        return null;
+    }
+
+    private ChannelOutcome? CheckQueueArgumentEquivalence(
+        AmqpMethod method,
+        string name,
+        QueueInfo declared,
+        QueueDeclareArguments arguments)
+    {
         if (declared.Expiration != arguments.Expiration)
         {
             return InequivalentQueue(method, name, "x-expires", arguments.Expiration, declared.Expiration);
@@ -1261,6 +1342,15 @@ public sealed class ChannelContext
                 arguments.DeadLetterRoutingKey, declared.DeadLetterRoutingKey);
         }
 
+        return null;
+    }
+
+    private ChannelOutcome? CheckQueuePolicyEquivalence(
+        AmqpMethod method,
+        string name,
+        QueueInfo declared,
+        QueueDeclareArguments arguments)
+    {
         if (declared.DeliveryLimit != arguments.DeliveryLimit)
         {
             return InequivalentQueue(method, name, "x-delivery-limit", arguments.DeliveryLimit, declared.DeliveryLimit);
@@ -1276,7 +1366,7 @@ public sealed class ChannelContext
                 OverflowName(receivedOverflow), OverflowName(declared.Overflow));
         }
 
-        return DeclareOk(request.NoWait, "queue.declare-ok", name, updateMrdq: name);
+        return null;
     }
 
     /// <summary>The parsed queue.declare arguments; default = "none supplied".</summary>
@@ -1460,10 +1550,10 @@ public sealed class ChannelContext
         FieldTable Arguments)
     {
         public static BindingRequest Read(AmqpMethod method) => new(
-            method.Get("queue") as string ?? string.Empty,
-            method.Get("exchange") as string ?? string.Empty,
-            method.Get("routing-key") as string ?? string.Empty,
-            method.Get("arguments") as FieldTable ?? new FieldTable());
+            ReadStringField(method, "queue"),
+            ReadStringField(method, "exchange"),
+            ReadStringField(method, "routing-key"),
+            ReadArgumentsField(method));
     }
 
     private ChannelOutcome BindingAction(AmqpMethod method, bool add)
@@ -1597,12 +1687,38 @@ public sealed class ChannelContext
     /// and ignored (4.4's channel handler also pattern-drops it).</summary>
     private ChannelOutcome OnBasicConsume(AmqpMethod method)
     {
-        var queue = method.Get("queue") as string ?? string.Empty;
-        var requestedTag = method.Get("consumer-tag") as string ?? string.Empty;
-        var noAck = method.Get("no-ack") is true;
-        var exclusive = method.Get("exclusive") is true;
-        var nowait = method.Get("nowait") is true;
+        var queue = ReadStringField(method, "queue");
+        var requestedTag = ReadStringField(method, "consumer-tag");
+        var noAck = ReadBoolField(method, "no-ack");
+        var exclusive = ReadBoolField(method, "exclusive");
+        var nowait = ReadBoolField(method, "nowait");
 
+        var refusal = ValidateBasicConsume(method, queue, requestedTag);
+        if (refusal is not null)
+        {
+            return refusal;
+        }
+
+        var tag = requestedTag;
+        if (tag.Length == 0)
+        {
+            tag = $"amq.ctag-{++_serverConsumerTags:x}";
+        }
+
+        var entry = new ConsumerEntry(this, tag, queue, noAck, exclusive, deliveryEnabled: nowait);
+        var registrationFailure = RegisterChannelConsumer(method, queue, entry);
+        if (registrationFailure is not null)
+        {
+            return registrationFailure;
+        }
+
+        _consumerQueues[tag] = queue;
+        _consumerEntries[tag] = entry;
+        return CompleteBasicConsume(queue, tag, entry, nowait);
+    }
+
+    private ChannelOutcome? ValidateBasicConsume(AmqpMethod method, string queue, string requestedTag)
+    {
         // check_read_permitted runs before the lookup_or_die.
         if (!CanRead(queue))
         {
@@ -1626,13 +1742,11 @@ public sealed class ChannelContext
                 $"NOT_ALLOWED - attempt to reuse consumer tag '{requestedTag}'");
         }
 
-        var tag = requestedTag;
-        if (tag.Length == 0)
-        {
-            tag = $"amq.ctag-{++_serverConsumerTags:x}";
-        }
+        return null;
+    }
 
-        var entry = new ConsumerEntry(this, tag, queue, noAck, exclusive, deliveryEnabled: nowait);
+    private ChannelOutcome? RegisterChannelConsumer(AmqpMethod method, string queue, ConsumerEntry entry)
+    {
         switch (_engine.RegisterConsumer(_vhost, queue, entry))
         {
             case ConsumeRegisterOutcome.QueueNotFound:
@@ -1647,12 +1761,12 @@ public sealed class ChannelContext
                     "value does not match that of the original declaration.");
 
             default:
-                break;
+                return null;
         }
+    }
 
-        _consumerQueues[tag] = queue;
-        _consumerEntries[tag] = entry;
-
+    private ChannelOutcome CompleteBasicConsume(string queue, string tag, ConsumerEntry entry, bool nowait)
+    {
         if (nowait)
         {
             return new ChannelOutcomeSilent();
@@ -1703,8 +1817,8 @@ public sealed class ChannelContext
     /// toward the channel gate like any other delivery.</summary>
     private ChannelOutcome OnBasicGet(AmqpMethod method)
     {
-        var queue = method.Get("queue") as string ?? string.Empty;
-        var noAck = method.Get("no-ack") is true;
+        var queue = ReadStringField(method, "queue");
+        var noAck = ReadBoolField(method, "no-ack");
 
         // check_read_permitted runs before the claim.
         if (!CanRead(queue))
@@ -1713,54 +1827,19 @@ public sealed class ChannelContext
         }
 
         var outcome = _engine.TryClaimForGet(_vhost, queue, out var message, out var remaining);
-        switch (outcome)
+        var claimFailure = BasicGetClaimFailure(method, queue, outcome);
+        if (claimFailure is not null)
         {
-            case GetClaimOutcome.QueueNotFound:
-                return NotFound(kind: "queue", queue, method);
-
-            case GetClaimOutcome.ExclusiveHeld:
-                return Soft(
-                    method,
-                    AmqpConstants.ResourceLocked,
-                    $"RESOURCE_LOCKED - cannot obtain exclusive access to locked queue '{queue}' in vhost '{_vhost}'. " +
-                    "It could be originally declared on another connection or the exclusive property " +
-                    "value does not match that of the original declaration.");
-
-            case GetClaimOutcome.Empty:
-                // cluster-id "" — M0 is not a cluster (the field is the legacy remnant).
-                return ChainReply("basic.get-empty", empty => empty.Set("cluster-id", string.Empty));
-
-            default:
-                break;
-        }
-
-        long tag = 0;
-        bool tornDown;
-        lock (_deliveryLock)
-        {
-            tornDown = _consumersTornDown;
-            if (!tornDown)
-            {
-                tag = ++_nextDeliveryTag;
-                if (!noAck)
-                {
-                    _unacked[tag] = new Unacked(tag, queue, message!, Stopwatch.GetTimestamp());
-                    _outstandingBytes += message!.Body.LongLength;
-                    // Claim the gauge in the same critical section that created the
-                    // ledger entry: teardown snapshots and settles under this lock, so
-                    // the increment can never outlive the entry it counts.
-                    _runtime.DeliveryClaimed(_vhost, queue);
-                }
-            }
+            return claimFailure;
         }
 
         var claimed = message!;
-        if (tornDown)
+        if (!TryRecordGetDelivery(queue, claimed, noAck, out var tag))
         {
             // The channel is already tearing down: return the claimed message instead
             // of handing it to a channel whose ledger sweep has already run.
             _engine.Requeue(_vhost, queue, claimed);
-            return ChainReply("basic.get-empty", empty => empty.Set("cluster-id", string.Empty));
+            return EmptyGetReply();
         }
 
         if (noAck)
@@ -1771,6 +1850,57 @@ public sealed class ChannelContext
             _engine.Acknowledge(_vhost, queue, claimed);
         }
 
+        RecordGetDeliveryDiagnostics(queue, noAck);
+        var activity = _diagnostics.StartDeliverActivity(
+            _vhost, queue, tag, claimed.Redelivered, claimed.Body.Length);
+        ScheduleGetWrite(queue, tag, remaining, claimed, activity);
+        return ChannelOutcomeChain.Instance;
+    }
+
+    private ChannelOutcome? BasicGetClaimFailure(AmqpMethod method, string queue, GetClaimOutcome outcome) => outcome switch
+    {
+        GetClaimOutcome.QueueNotFound => NotFound(kind: "queue", queue, method),
+        GetClaimOutcome.ExclusiveHeld => Soft(
+            method,
+            AmqpConstants.ResourceLocked,
+            $"RESOURCE_LOCKED - cannot obtain exclusive access to locked queue '{queue}' in vhost '{_vhost}'. " +
+            "It could be originally declared on another connection or the exclusive property " +
+            "value does not match that of the original declaration."),
+        // cluster-id "" — M0 is not a cluster (the field is the legacy remnant).
+        GetClaimOutcome.Empty => EmptyGetReply(),
+        _ => null,
+    };
+
+    private ChannelOutcome EmptyGetReply() =>
+        ChainReply("basic.get-empty", empty => empty.Set("cluster-id", string.Empty));
+
+    private bool TryRecordGetDelivery(string queue, InMemoryMessage message, bool noAck, out long tag)
+    {
+        tag = 0;
+        lock (_deliveryLock)
+        {
+            if (_consumersTornDown)
+            {
+                return false;
+            }
+
+            tag = ++_nextDeliveryTag;
+            if (!noAck)
+            {
+                _unacked[tag] = new Unacked(tag, queue, message, Stopwatch.GetTimestamp());
+                _outstandingBytes += message.Body.LongLength;
+                // Claim the gauge in the same critical section that created the
+                // ledger entry: teardown snapshots and settles under this lock, so
+                // the increment can never outlive the entry it counts.
+                _runtime.DeliveryClaimed(_vhost, queue);
+            }
+
+            return true;
+        }
+    }
+
+    private void RecordGetDeliveryDiagnostics(string queue, bool noAck)
+    {
         _diagnostics.Count(
             _diagnostics.Deliveries,
             new TagList
@@ -1779,46 +1909,55 @@ public sealed class ChannelContext
                 { "queue", queue },
                 { "auto_ack", noAck ? "true" : "false" },
             });
-        var activity = _diagnostics.StartDeliverActivity(
-            _vhost, queue, tag, claimed.Redelivered, claimed.Body.Length);
+    }
 
-        ScheduleWriterJob(async () =>
+    private void ScheduleGetWrite(string queue, long tag, int remaining, InMemoryMessage claimed, Activity? activity)
+    {
+        ScheduleWriterJob(
+            () => WriteGetToWireAsync(queue, tag, remaining, claimed, activity),
+            abandon: () => BrokerDiagnostics.StopActivity(activity, "abandoned"));
+    }
+
+    private async ValueTask WriteGetToWireAsync(
+        string queue,
+        long tag,
+        int remaining,
+        InMemoryMessage claimed,
+        Activity? activity)
+    {
+        var failed = false;
+        try
         {
-            var failed = false;
-            try
+            await _host.WriteMethodToWireAsync(_channel, NewMethod("basic.get-ok", ok =>
             {
-                await _host.WriteMethodToWireAsync(_channel, NewMethod("basic.get-ok", ok =>
-                {
-                    ok.Set("delivery-tag", tag);
-                    ok.Set("redelivered", claimed.Redelivered);
-                    ok.Set("message-count", remaining);
-                    ok.Set("exchange", claimed.Exchange);
-                    ok.Set("routing-key", claimed.RoutingKey);
-                }), CancellationToken.None);
-                await _host.WriteContentToWireAsync(_channel, claimed.Props, claimed.Body, CancellationToken.None);
+                ok.Set("delivery-tag", tag);
+                ok.Set("redelivered", claimed.Redelivered);
+                ok.Set("message-count", remaining);
+                ok.Set("exchange", claimed.Exchange);
+                ok.Set("routing-key", claimed.RoutingKey);
+            }), CancellationToken.None);
+            await _host.WriteContentToWireAsync(_channel, claimed.Props, claimed.Body, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            failed = true;
+            if (_diagnostics.IsLogEnabled(BrokerLogLevel.Warning))
+            {
+                _diagnostics.WriteLog(
+                    BrokerLogLevel.Warning,
+                    BrokerLogEvent.DeliveryFailed,
+                    "get write failed",
+                    ex,
+                    new KeyValuePair<string, object?>("queue", queue));
             }
-            catch (Exception ex)
-            {
-                failed = true;
-                if (_diagnostics.IsLogEnabled(BrokerLogLevel.Warning))
-                {
-                    _diagnostics.WriteLog(
-                        BrokerLogLevel.Warning,
-                        BrokerLogEvent.DeliveryFailed,
-                        "get write failed",
-                        ex,
-                        new KeyValuePair<string, object?>("queue", queue));
-                }
 
-                throw;
-            }
-            finally
-            {
-                BrokerDiagnostics.StopActivity(
-                    activity, failed ? "error" : "delivered", error: failed);
-            }
-        }, abandon: () => BrokerDiagnostics.StopActivity(activity, "abandoned"));
-        return ChannelOutcomeChain.Instance;
+            throw;
+        }
+        finally
+        {
+            BrokerDiagnostics.StopActivity(
+                activity, failed ? "error" : "delivered", error: failed);
+        }
     }
 
     /// <summary>The settlement triple (ack / reject / nack): collect the ledger
@@ -1874,29 +2013,9 @@ public sealed class ChannelContext
         List<Unacked> settled = [];
         lock (_deliveryLock)
         {
-            if (multiple)
+            if (!TryCollectSettled(method, tag, multiple, settled, out var failure))
             {
-                // collect_acks: tag 0 = the ledger's whole content; otherwise every
-                // entry at or below the tag (existence of the tag itself is not owed).
-                foreach (var (key, value) in _unacked)
-                {
-                    if (tag == 0 || key <= tag)
-                    {
-                        settled.Add(value);
-                    }
-                }
-            }
-            else
-            {
-                if (!_unacked.TryGetValue(tag, out var entry))
-                {
-                    return Soft(
-                        method,
-                        AmqpConstants.PreconditionFailed,
-                        $"PRECONDITION_FAILED - unknown delivery tag {tag}");
-                }
-
-                settled.Add(entry);
+                return failure!;
             }
 
             // A transactional channel claims the tags now and settles them only at
@@ -1905,44 +2024,97 @@ public sealed class ChannelContext
             // or settlement metric happens here.
             if (_tx is not null)
             {
-                List<Unacked> claimed = [];
-                foreach (var entry in settled)
-                {
-                    if (_tx.ClaimedTags.Add(entry.Tag))
-                    {
-                        claimed.Add(entry);
-                    }
-                }
-
-                if (!multiple && claimed.Count == 0)
-                {
-                    return Soft(
-                        method,
-                        AmqpConstants.PreconditionFailed,
-                        $"PRECONDITION_FAILED - unknown delivery tag {tag}");
-                }
-
-                if (claimed.Count > 0)
-                {
-                    _tx.SettleBatches.Add([.. claimed.Select(entry => new TxSettle(entry, action, wireMethod))]);
-                }
-
-                return new ChannelOutcomeSilent();
+                return ClaimTransactionalSettles(_tx, method, tag, multiple, action, wireMethod, settled);
             }
 
-            foreach (var entry in settled)
-            {
-                _unacked.Remove(entry.Tag);
-            }
-
-            foreach (var entry in settled)
-            {
-                _outstandingBytes -= entry.Message.Body.LongLength;
-            }
+            RemoveSettledEntries(settled);
         }
 
         ApplySettles(settled, action, wireMethod);
         return new ChannelOutcomeSilent();
+    }
+
+    private bool TryCollectSettled(
+        AmqpMethod method,
+        long tag,
+        bool multiple,
+        List<Unacked> settled,
+        out ChannelOutcome? failure)
+    {
+        failure = null;
+        if (multiple)
+        {
+            // collect_acks: tag 0 = the ledger's whole content; otherwise every
+            // entry at or below the tag (existence of the tag itself is not owed).
+            foreach (var (key, value) in _unacked)
+            {
+                if (tag == 0 || key <= tag)
+                {
+                    settled.Add(value);
+                }
+            }
+
+            return true;
+        }
+
+        if (!_unacked.TryGetValue(tag, out var entry))
+        {
+            failure = Soft(
+                method,
+                AmqpConstants.PreconditionFailed,
+                $"PRECONDITION_FAILED - unknown delivery tag {tag}");
+            return false;
+        }
+
+        settled.Add(entry);
+        return true;
+    }
+
+    private ChannelOutcome ClaimTransactionalSettles(
+        TransactionState tx,
+        AmqpMethod method,
+        long tag,
+        bool multiple,
+        SettleAction action,
+        string wireMethod,
+        List<Unacked> settled)
+    {
+        List<Unacked> claimed = [];
+        foreach (var entry in settled)
+        {
+            if (tx.ClaimedTags.Add(entry.Tag))
+            {
+                claimed.Add(entry);
+            }
+        }
+
+        if (!multiple && claimed.Count == 0)
+        {
+            return Soft(
+                method,
+                AmqpConstants.PreconditionFailed,
+                $"PRECONDITION_FAILED - unknown delivery tag {tag}");
+        }
+
+        if (claimed.Count > 0)
+        {
+            tx.SettleBatches.Add([.. claimed.Select(entry => new TxSettle(entry, action, wireMethod))]);
+        }
+
+        return new ChannelOutcomeSilent();
+    }
+
+    private void RemoveSettledEntries(List<Unacked> settled)
+    {
+        foreach (var entry in settled)
+        {
+            _unacked.Remove(entry.Tag);
+        }
+
+        foreach (var entry in settled)
+        {
+            _outstandingBytes -= entry.Message.Body.LongLength;
+        }
     }
 
     /// <summary>The committed settlement work: sort by tag, run the engine verb, wake
@@ -2149,52 +2321,68 @@ public sealed class ChannelContext
     /// could not land, which turns the commit into a 406.</summary>
     private bool DeliverTxPublish(TxPublish publish, List<ChannelOutcomeBasicReturn> returns)
     {
-        string outcome;
-        var complete = true;
+        var complete = DeliverTxTargets(publish, returns, out var outcome);
+        RecordTxPublishOutcome(publish, outcome);
+        return complete;
+    }
+
+    private bool DeliverTxTargets(TxPublish publish, List<ChannelOutcomeBasicReturn> returns, out string outcome)
+    {
         if (publish.Targets.Count == 0)
         {
-            if (publish.Mandatory)
-            {
-                outcome = "mandatory_return";
-                returns.Add(new ChannelOutcomeBasicReturn(
-                    NewMethod("basic.return", basicReturn =>
-                    {
-                        basicReturn.Set("reply-code", (short)AmqpConstants.NoRoute); // NO_ROUTE
-                        basicReturn.Set("reply-text", "NO_ROUTE");
-                        basicReturn.Set("exchange", publish.ExchangeName);
-                        basicReturn.Set("routing-key", publish.RoutingKey);
-                    }),
-                    publish.Header.Properties,
-                    publish.Body));
-            }
-            else
-            {
-                outcome = "unroutable";
-            }
+            outcome = AddUnroutableTxReturn(publish, returns);
+            return true;
         }
-        else
+
+        var rejected = false;
+        var refused = false;
+        foreach (var queue in publish.Targets)
         {
-            var rejected = false;
-            var refused = false;
-            foreach (var queue in publish.Targets)
-            {
-                if (_engine.GetQueue(_vhost, queue) is null)
-                {
-                    refused = true;
-                    continue;
-                }
-
-                var receipt = _engine.Enqueue(
-                    _vhost, queue, publish.Header.Properties, publish.Body,
-                    publish.ExchangeName, publish.RoutingKey);
-                rejected |= receipt.Rejected;
-                refused |= receipt.EnvelopeId == 0;
-            }
-
-            outcome = rejected ? "rejected" : refused ? "refused" : "routed";
-            complete = !rejected && !refused;
+            EnqueueTxTarget(publish, queue, out var targetRejected, out var targetRefused);
+            rejected |= targetRejected;
+            refused |= targetRefused;
         }
 
+        outcome = ClassifyTxPublishOutcome(rejected, refused);
+        return !rejected && !refused;
+    }
+
+    private static string AddUnroutableTxReturn(TxPublish publish, List<ChannelOutcomeBasicReturn> returns)
+    {
+        if (!publish.Mandatory)
+        {
+            return "unroutable";
+        }
+
+        returns.Add(new ChannelOutcomeBasicReturn(
+            CreateBasicReturnMethod(publish.ExchangeName, publish.RoutingKey),
+            publish.Header.Properties,
+            publish.Body));
+        return "mandatory_return";
+    }
+
+    private void EnqueueTxTarget(TxPublish publish, string queue, out bool rejected, out bool refused)
+    {
+        rejected = false;
+        refused = false;
+        if (_engine.GetQueue(_vhost, queue) is null)
+        {
+            refused = true;
+            return;
+        }
+
+        var receipt = _engine.Enqueue(
+            _vhost, queue, publish.Header.Properties, publish.Body,
+            publish.ExchangeName, publish.RoutingKey);
+        rejected = receipt.Rejected;
+        refused = receipt.EnvelopeId == 0;
+    }
+
+    private static string ClassifyTxPublishOutcome(bool rejected, bool refused) =>
+        rejected ? "rejected" : refused ? "refused" : "routed";
+
+    private void RecordTxPublishOutcome(TxPublish publish, string outcome)
+    {
         TagList tags = new() { { "vhost", _vhost }, { "outcome", outcome } };
         if (publish.ExchangeName.Length > 0)
         {
@@ -2210,7 +2398,6 @@ public sealed class ChannelContext
         publish.Activity?.SetTag("redismq.publish.outcome", outcome);
         BrokerDiagnostics.StopActivity(
             publish.Activity, outcome, error: outcome is "refused" or "rejected" or "error");
-        return complete;
     }
 
     /// <summary>Applies the committed settlement batches in call order. Their ledger
@@ -2292,16 +2479,35 @@ public sealed class ChannelContext
             return;
         }
 
-        List<(string Queue, string Tag)> consumers;
-        List<Unacked> plan;
-        TransactionState? tx;
+        if (!TryBeginTeardown(out var consumers, out var plan, out var tx))
+        {
+            return;
+        }
+
+        StopAbandonedPublishActivities(tx);
+        SettleUnackedGauges(plan);
+        UnregisterConsumers(consumers);
+        RequeueUnackedPlan(plan);
+        // Anything still queued will never be written: the channel is gone. Stop the
+        // activities those jobs carried so a retire cannot leak delivery spans.
+        AbandonPendingWriterJobs();
+    }
+
+    private bool TryBeginTeardown(
+        out List<(string Queue, string Tag)> consumers,
+        out List<Unacked> plan,
+        out TransactionState? tx)
+    {
+        consumers = [];
+        plan = [];
+        tx = null;
         lock (_deliveryLock)
         {
             // Double-check under the lock: a concurrent teardown may have won the race
             // between the fast-path read above and this acquisition.
             if (_consumersTornDown)
             {
-                return;
+                return false;
             }
 
             _consumersTornDown = true;
@@ -2315,37 +2521,48 @@ public sealed class ChannelContext
             // stopped below, once the lock is released.
             tx = _tx;
             _tx = null;
+            return true;
         }
+    }
 
-        if (tx is not null)
+    private static void StopAbandonedPublishActivities(TransactionState? tx)
+    {
+        if (tx is null)
         {
-            foreach (var publish in tx.Publishes)
-            {
-                BrokerDiagnostics.StopActivity(publish.Activity, "abandoned");
-            }
+            return;
         }
 
+        foreach (var publish in tx.Publishes)
+        {
+            BrokerDiagnostics.StopActivity(publish.Activity, "abandoned");
+        }
+    }
+
+    private void SettleUnackedGauges(List<Unacked> plan)
+    {
         foreach (var entry in plan)
         {
             _runtime.DeliverySettled(_vhost, entry.Queue);
         }
+    }
 
+    private void UnregisterConsumers(List<(string Queue, string Tag)> consumers)
+    {
         foreach (var (queue, tag) in consumers)
         {
             _consumerQueues.Remove(tag);
             _consumerEntries.Remove(tag);
             _engine.UnregisterConsumer(_vhost, queue, tag);
         }
+    }
 
+    private void RequeueUnackedPlan(List<Unacked> plan)
+    {
         plan.Sort((left, right) => left.Tag.CompareTo(right.Tag));
         foreach (var entry in plan)
         {
             _engine.Requeue(_vhost, entry.Queue, entry.Message);
         }
-
-        // Anything still queued will never be written: the channel is gone. Stop the
-        // activities those jobs carried so a retire cannot leak delivery spans.
-        AbandonPendingWriterJobs();
     }
 
     // ---------- the serialized writer chain (Task 7) ----------
@@ -2564,104 +2781,17 @@ public sealed class ChannelContext
             var autoAck = false;
             lock (owner._deliveryLock)
             {
-                // Teardown sets this under the same lock before it snapshots and
-                // settles the ledger; admitting afterwards would orphan the gauge
-                // increment for a delivery nobody will ever settle.
-                if (owner._consumersTornDown)
+                if (!CanAdmitDelivery())
                 {
                     return false;
                 }
 
-                // Channel flow control: if flow is off, no new deliveries are admitted
-                if (!owner._flowActive)
+                if (!TryAdmitLedger(message, out deliveryTag, out autoAck))
                 {
                     return false;
                 }
 
-                // basic.consume is not acknowledged yet: the pump may have woken on
-                // registration, but a delivery here would precede consume-ok on the wire.
-                if (!Volatile.Read(ref _deliveryEnabled))
-                {
-                    return false;
-                }
-
-                if (noAck)
-                {
-                    // Auto-ack consumers ride past the gate: no ledger, no credit.
-                    deliveryTag = ++owner._nextDeliveryTag;
-                    autoAck = true;
-                }
-                else
-                {
-                    if (owner._prefetchCount > 0 && owner._unacked.Count >= owner._prefetchCount)
-                    {
-                        return false;
-                    }
-
-                    var bytes = message.Body.LongLength;
-                    if (owner._prefetchSize > 0 && owner._outstandingBytes + bytes > owner._prefetchSize)
-                    {
-                        return false;
-                    }
-
-                    deliveryTag = ++owner._nextDeliveryTag;
-                    owner._unacked[deliveryTag] = new Unacked(
-                        deliveryTag, queueName, message, Stopwatch.GetTimestamp());
-                    owner._outstandingBytes += bytes;
-                    // Same critical section as the ledger entry, so teardown's
-                    // snapshot+settle can never miss the increment.
-                    owner._runtime.DeliveryClaimed(owner._vhost, queueName);
-                }
-
-                var deliver = NewMethod("basic.deliver", deliverRecord =>
-                {
-                    deliverRecord.Set("consumer-tag", consumerTag);
-                    deliverRecord.Set("delivery-tag", deliveryTag);
-                    deliverRecord.Set("redelivered", message.Redelivered);
-                    deliverRecord.Set("exchange", message.Exchange);
-                    deliverRecord.Set("routing-key", message.RoutingKey);
-                });
-
-                owner._diagnostics.Count(
-                    owner._diagnostics.Deliveries,
-                    new TagList
-                    {
-                        { "vhost", owner._vhost },
-                        { "queue", queueName },
-                        { "auto_ack", autoAck ? "true" : "false" },
-                    });
-                var activity = owner._diagnostics.StartDeliverActivity(
-                    owner._vhost, queueName, deliveryTag, message.Redelivered, message.Body.Length);
-
-                owner.ScheduleWriterJob(async () =>
-                {
-                    var failed = false;
-                    try
-                    {
-                        await owner._host.WriteDeliveryToWireAsync(
-                            owner._channel, deliver, message.Props, message.Body, CancellationToken.None);
-                    }
-                    catch (Exception ex)
-                    {
-                        failed = true;
-                        if (owner._diagnostics.IsLogEnabled(BrokerLogLevel.Warning))
-                        {
-                            owner._diagnostics.WriteLog(
-                                BrokerLogLevel.Warning,
-                                BrokerLogEvent.DeliveryFailed,
-                                "delivery write failed",
-                                ex,
-                                new KeyValuePair<string, object?>("queue", queueName));
-                        }
-
-                        throw;
-                    }
-                    finally
-                    {
-                        BrokerDiagnostics.StopActivity(
-                            activity, failed ? "error" : "delivered", error: failed);
-                    }
-                }, abandon: () => BrokerDiagnostics.StopActivity(activity, "abandoned"));
+                ScheduleDelivery(message, deliveryTag, autoAck);
             }
 
             if (autoAck)
@@ -2673,6 +2803,105 @@ public sealed class ChannelContext
             }
 
             return true;
+        }
+
+        private bool CanAdmitDelivery() =>
+            // Teardown sets this under the same lock before it snapshots and
+            // settles the ledger; admitting afterwards would orphan the gauge
+            // increment for a delivery nobody will ever settle. Flow control also
+            // gates admission, and basic.consume is not acknowledged yet: the pump
+            // may have woken on registration, but a delivery here would precede
+            // consume-ok on the wire.
+            !owner._consumersTornDown && owner._flowActive && Volatile.Read(ref _deliveryEnabled);
+
+        private bool TryAdmitLedger(InMemoryMessage message, out long deliveryTag, out bool autoAck)
+        {
+            autoAck = noAck;
+            if (noAck)
+            {
+                // Auto-ack consumers ride past the gate: no ledger, no credit.
+                deliveryTag = ++owner._nextDeliveryTag;
+                return true;
+            }
+
+            if (owner._prefetchCount > 0 && owner._unacked.Count >= owner._prefetchCount)
+            {
+                deliveryTag = 0;
+                return false;
+            }
+
+            var bytes = message.Body.LongLength;
+            if (owner._prefetchSize > 0 && owner._outstandingBytes + bytes > owner._prefetchSize)
+            {
+                deliveryTag = 0;
+                return false;
+            }
+
+            deliveryTag = ++owner._nextDeliveryTag;
+            owner._unacked[deliveryTag] = new Unacked(
+                deliveryTag, queueName, message, Stopwatch.GetTimestamp());
+            owner._outstandingBytes += bytes;
+            // Same critical section as the ledger entry, so teardown's
+            // snapshot+settle can never miss the increment.
+            owner._runtime.DeliveryClaimed(owner._vhost, queueName);
+            return true;
+        }
+
+        private void ScheduleDelivery(InMemoryMessage message, long deliveryTag, bool autoAck)
+        {
+            var deliver = NewMethod("basic.deliver", deliverRecord =>
+            {
+                deliverRecord.Set("consumer-tag", consumerTag);
+                deliverRecord.Set("delivery-tag", deliveryTag);
+                deliverRecord.Set("redelivered", message.Redelivered);
+                deliverRecord.Set("exchange", message.Exchange);
+                deliverRecord.Set("routing-key", message.RoutingKey);
+            });
+
+            owner._diagnostics.Count(
+                owner._diagnostics.Deliveries,
+                new TagList
+                {
+                    { "vhost", owner._vhost },
+                    { "queue", queueName },
+                    { "auto_ack", autoAck ? "true" : "false" },
+                });
+            var activity = owner._diagnostics.StartDeliverActivity(
+                owner._vhost, queueName, deliveryTag, message.Redelivered, message.Body.Length);
+
+            owner.ScheduleWriterJob(
+                () => WriteDeliveryAsync(deliver, message, activity),
+                abandon: () => BrokerDiagnostics.StopActivity(activity, "abandoned"));
+        }
+
+        private async ValueTask WriteDeliveryAsync(AmqpMethod deliver, InMemoryMessage message, Activity? activity)
+        {
+            var failed = false;
+            try
+            {
+                await owner._host.WriteDeliveryToWireAsync(
+                    owner._channel, deliver, message.Props, message.Body, CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                failed = true;
+                if (owner._diagnostics.IsLogEnabled(BrokerLogLevel.Warning))
+                {
+                    owner._diagnostics.WriteLog(
+                        BrokerLogLevel.Warning,
+                        BrokerLogEvent.DeliveryFailed,
+                        "delivery write failed",
+                        ex,
+                        new KeyValuePair<string, object?>("queue", queueName));
+                }
+
+                throw;
+            }
+            finally
+            {
+                BrokerDiagnostics.StopActivity(
+                    activity, failed ? "error" : "delivered", error: failed);
+            }
         }
 
         /// <summary>The pump drain: outside the engine gate, tokenless (a cancelled
@@ -2777,18 +3006,56 @@ public sealed class ChannelContext
     /// non-integral letter or an out-of-range unsigned payload.</summary>
     private static bool TryReadIntegral(FieldValue value, out long result)
     {
-        switch (value.Raw)
+        if (TryReadSignedIntegral(value.Raw, out result))
+        {
+            return true;
+        }
+
+        return TryReadUnsignedIntegral(value.Raw, out result);
+    }
+
+    private static bool TryReadSignedIntegral(object? raw, out long result)
+    {
+        switch (raw)
         {
             case sbyte sb: result = sb; return true;
             case byte b: result = b; return true;
             case short s: result = s; return true;
             case ushort us: result = us; return true;
+            default: return TryReadWideSignedIntegral(raw, out result);
+        }
+    }
+
+    private static bool TryReadWideSignedIntegral(object? raw, out long result)
+    {
+        switch (raw)
+        {
             case int i: result = i; return true;
-            case ulong ul when ul <= long.MaxValue: result = (long)ul; return true;
             case long l: result = l; return true;
             default: result = 0; return false;
         }
     }
+
+    private static bool TryReadUnsignedIntegral(object? raw, out long result)
+    {
+        if (raw is ulong ul && ul <= long.MaxValue)
+        {
+            result = (long)ul;
+            return true;
+        }
+
+        result = 0;
+        return false;
+    }
+
+    private static string ReadStringField(AmqpMethod method, string name) =>
+        method.Get(name) as string ?? string.Empty;
+
+    private static bool ReadBoolField(AmqpMethod method, string name) =>
+        method.Get(name) is true;
+
+    private static FieldTable ReadArgumentsField(AmqpMethod method) =>
+        method.Get("arguments") as FieldTable ?? new FieldTable();
 
     private static AmqpMethod NewMethod(string name, Action<AmqpMethod>? setFields = null)
     {

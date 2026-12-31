@@ -267,56 +267,87 @@ public sealed partial class RedisStreamRouteEngine
         var processed = 0;
         for (var i = 0; i < entries.Length; i++)
         {
-            var entry = entries[i];
-            if (entry.IsNull || entry.Length < 2)
+            if (!TryDecodeReplayEntry(entries[i], out var id, out var record))
             {
                 continue;
             }
 
-            var id = entry[0].ToString();
-            var fieldsResult = entry[1];
-            if (string.IsNullOrEmpty(id) || fieldsResult.IsNull)
-            {
-                continue;
-            }
-
-            var fieldCount = fieldsResult.Length;
-            var dict = new Dictionary<string, string>(StringComparer.Ordinal);
-            for (var k = 0; k + 1 < fieldCount; k += 2)
-            {
-                dict[fieldsResult[k].ToString() ?? string.Empty] =
-                    fieldsResult[k + 1].ToString() ?? string.Empty;
-            }
-
-            var record = StreamCodec.DecodeEnqueue(
-                dict.Select(kv => (kv.Key, kv.Value)).ToList());
-            if (_memory.ContainsEnvelope(vhost, queue, record.EnvelopeId))
-            {
-                _diagnostics.Count(
-                    _diagnostics.RedisReclaimEntries,
-                    new TagList { { "outcome", "duplicate" } });
-            }
-            else
-            {
-                var message = new InMemoryMessage(
-                    record.Properties, record.Body, record.Exchange,
-                    record.RoutingKey, record.EnvelopeId, record.Redelivered,
-                    record.ExpiresAt, record.DeliveryCount);
-                _memory.ReplayEnqueue(vhost, queue, message);
-                lock (_streamIdsLock)
-                {
-                    _streamIds[(vhost, queue, record.EnvelopeId)] = (RedisValue)id;
-                }
-
-                _diagnostics.Count(
-                    _diagnostics.RedisReclaimEntries,
-                    new TagList { { "outcome", "replayed" } });
-            }
-
+            ReplayDecodedEntry(vhost, queue, id, record);
             processed++;
         }
 
         return processed;
+    }
+
+    private static bool TryDecodeReplayEntry(
+        RedisResult entry,
+        out string id,
+        out EnvelopeRecord record)
+    {
+        id = string.Empty;
+        record = null!;
+        if (entry.IsNull || entry.Length < 2)
+        {
+            return false;
+        }
+
+        var candidateId = entry[0].ToString();
+        var fieldsResult = entry[1];
+        if (string.IsNullOrEmpty(candidateId) || fieldsResult.IsNull)
+        {
+            return false;
+        }
+
+        var dict = DecodeReplayFields(fieldsResult);
+        id = candidateId;
+        record = StreamCodec.DecodeEnqueue(
+            dict.Select(kv => (kv.Key, kv.Value)).ToList());
+        return true;
+    }
+
+    private static Dictionary<string, string> DecodeReplayFields(RedisResult fieldsResult)
+    {
+        var fieldCount = fieldsResult.Length;
+        var dict = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (var k = 0; k + 1 < fieldCount; k += 2)
+        {
+            dict[fieldsResult[k].ToString() ?? string.Empty] =
+                fieldsResult[k + 1].ToString() ?? string.Empty;
+        }
+
+        return dict;
+    }
+
+    private void ReplayDecodedEntry(
+        string vhost,
+        string queue,
+        string id,
+        EnvelopeRecord record)
+    {
+        if (_memory.ContainsEnvelope(vhost, queue, record.EnvelopeId))
+        {
+            CountReplayEntryOutcome("duplicate");
+            return;
+        }
+
+        var message = new InMemoryMessage(
+            record.Properties, record.Body, record.Exchange,
+            record.RoutingKey, record.EnvelopeId, record.Redelivered,
+            record.ExpiresAt, record.DeliveryCount);
+        _memory.ReplayEnqueue(vhost, queue, message);
+        lock (_streamIdsLock)
+        {
+            _streamIds[(vhost, queue, record.EnvelopeId)] = (RedisValue)id;
+        }
+
+        CountReplayEntryOutcome("replayed");
+    }
+
+    private void CountReplayEntryOutcome(string outcome)
+    {
+        _diagnostics.Count(
+            _diagnostics.RedisReclaimEntries,
+            new TagList { { "outcome", outcome } });
     }
 
     /// <summary>Reclaims idle pending entries with XCLAIM or XAUTOCLAIM (per
@@ -706,62 +737,108 @@ public sealed partial class RedisStreamRouteEngine
 
         foreach (var vhost in VhostsSnapshot())
         {
-            ct.ThrowIfCancellationRequested();
-            var tempKey = RedisKeys.TopologyResyncKey(vhost);
-            var liveKey = RedisKeys.TopologyKey(vhost);
-            await _redis.KeyDeleteAsync(tempKey);
-
-            var written = 0;
-            foreach (var exchange in snapshot.Exchanges)
-            {
-                if (exchange.Vhost != vhost)
-                {
-                    continue;
-                }
-
-                var command = WriteCommand.DeclareExchange(
-                    exchange.Vhost, exchange.Name, exchange.Type,
-                    exchange.Durable, exchange.AutoDelete, exchange.Internal);
-                await _redis.StreamAddAsync(tempKey, ToEntries(command.ToStreamFields()));
-                written++;
-            }
-
-            foreach (var queue in snapshot.Queues)
-            {
-                if (queue.Vhost != vhost)
-                {
-                    continue;
-                }
-
-                var command = ToDeclareQueueCommand(queue);
-                await _redis.StreamAddAsync(tempKey, ToEntries(command.ToStreamFields()));
-                written++;
-            }
-
-            foreach (var binding in snapshot.Bindings)
-            {
-                if (binding.Vhost != vhost)
-                {
-                    continue;
-                }
-
-                var command = WriteCommand.Bind(
-                    binding.Vhost, binding.Exchange, binding.Queue, binding.RoutingKey, binding.Arguments);
-                await _redis.StreamAddAsync(tempKey, ToEntries(command.ToStreamFields()));
-                written++;
-            }
-
-            if (written > 0)
-            {
-                await _redis.KeyRenameAsync(tempKey, liveKey);
-            }
-            else
-            {
-                await _redis.KeyDeleteAsync(liveKey);
-                await _redis.KeyDeleteAsync(tempKey);
-            }
+            await ResyncVhostTopologyAsync(vhost, snapshot, ct);
         }
 
+        await DeleteRecordedQueuesAsync(snapshot, ct);
+    }
+
+    private async Task ResyncVhostTopologyAsync(
+        string vhost,
+        TopologySnapshot snapshot,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var tempKey = RedisKeys.TopologyResyncKey(vhost);
+        var liveKey = RedisKeys.TopologyKey(vhost);
+        await _redis!.KeyDeleteAsync(tempKey);
+
+        var written = 0;
+        written += await AppendExchangeEntriesAsync(tempKey, vhost, snapshot.Exchanges);
+        written += await AppendQueueEntriesAsync(tempKey, vhost, snapshot.Queues);
+        written += await AppendBindingEntriesAsync(tempKey, vhost, snapshot.Bindings);
+
+        if (written > 0)
+        {
+            await _redis.KeyRenameAsync(tempKey, liveKey);
+        }
+        else
+        {
+            await _redis.KeyDeleteAsync(liveKey);
+            await _redis.KeyDeleteAsync(tempKey);
+        }
+    }
+
+    private async Task<int> AppendExchangeEntriesAsync(
+        string tempKey,
+        string vhost,
+        IReadOnlyList<ExchangeInfo> exchanges)
+    {
+        var written = 0;
+        foreach (var exchange in exchanges)
+        {
+            if (exchange.Vhost != vhost)
+            {
+                continue;
+            }
+
+            var command = WriteCommand.DeclareExchange(
+                exchange.Vhost, exchange.Name, exchange.Type,
+                exchange.Durable, exchange.AutoDelete, exchange.Internal);
+            await _redis!.StreamAddAsync(tempKey, ToEntries(command.ToStreamFields()));
+            written++;
+        }
+
+        return written;
+    }
+
+    private async Task<int> AppendQueueEntriesAsync(
+        string tempKey,
+        string vhost,
+        IReadOnlyList<QueueInfo> queues)
+    {
+        var written = 0;
+        foreach (var queue in queues)
+        {
+            if (queue.Vhost != vhost)
+            {
+                continue;
+            }
+
+            var command = ToDeclareQueueCommand(queue);
+            await _redis!.StreamAddAsync(tempKey, ToEntries(command.ToStreamFields()));
+            written++;
+        }
+
+        return written;
+    }
+
+    private async Task<int> AppendBindingEntriesAsync(
+        string tempKey,
+        string vhost,
+        IReadOnlyList<BindingSnapshot> bindings)
+    {
+        var written = 0;
+        foreach (var binding in bindings)
+        {
+            if (binding.Vhost != vhost)
+            {
+                continue;
+            }
+
+            var command = WriteCommand.Bind(
+                binding.Vhost, binding.Exchange, binding.Queue, binding.RoutingKey, binding.Arguments);
+            await _redis!.StreamAddAsync(tempKey, ToEntries(command.ToStreamFields()));
+            written++;
+        }
+
+        return written;
+    }
+
+    private async Task DeleteRecordedQueuesAsync(
+        TopologySnapshot snapshot,
+        CancellationToken ct)
+    {
         (string Vhost, string Queue)[] deleted;
         lock (_deletedQueuesLock)
         {
@@ -771,16 +848,19 @@ public sealed partial class RedisStreamRouteEngine
         foreach (var (vhost, queue) in deleted)
         {
             ct.ThrowIfCancellationRequested();
-            if (snapshot.Queues.Any(candidate =>
-                    candidate.Vhost == vhost && candidate.Name == queue))
+            if (IsQueueDeclared(snapshot, vhost, queue))
             {
                 continue; // re-declared during the outage: keep its stream
             }
 
-            await _redis.KeyDeleteAsync(RedisKeys.QueueKey(vhost, queue));
+            await _redis!.KeyDeleteAsync(RedisKeys.QueueKey(vhost, queue));
             ForgetQueue(vhost, queue);
         }
     }
+
+    private static bool IsQueueDeclared(TopologySnapshot snapshot, string vhost, string queue) =>
+        snapshot.Queues.Any(candidate =>
+            candidate.Vhost == vhost && candidate.Name == queue);
 
     private static WriteCommand ToDeclareQueueCommand(QueueInfo queue) =>
         WriteCommand.DeclareQueue(

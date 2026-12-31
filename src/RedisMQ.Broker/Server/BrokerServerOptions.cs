@@ -116,6 +116,15 @@ public sealed class BrokerServerOptions
     /// </summary>
     public void Validate()
     {
+        ValidateUsers();
+        ValidateTuneLimits();
+        ValidateConnectionLimits();
+        ValidateMessageSize();
+        ValidateTlsHandshakeTimeout();
+    }
+
+    private void ValidateUsers()
+    {
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var user in Users)
         {
@@ -127,7 +136,10 @@ public sealed class BrokerServerOptions
 
             ValidateUser(user);
         }
+    }
 
+    private void ValidateTuneLimits()
+    {
         // The tune offer is only as good as these values: frame-max is a u32 on the
         // wire and below frame_min_size the offer is protocol-invalid; channel-max is
         // carried as a signed short, so anything above 32767 would go out negative and
@@ -145,7 +157,10 @@ public sealed class BrokerServerOptions
                 "Broker:ChannelMax must be 0..32767 "
                 + "(the tune codec carries channel-max as a signed short)");
         }
+    }
 
+    private void ValidateConnectionLimits()
+    {
         if (MaxConnections < 0)
         {
             throw new BrokerConfigurationException(
@@ -162,7 +177,10 @@ public sealed class BrokerServerOptions
             throw new BrokerConfigurationException(
                 "Broker:Socket:Backlog must be at least 1 pending connection");
         }
+    }
 
+    private void ValidateMessageSize()
+    {
         // 512 MiB is RabbitMQ's absolute content ceiling; above it no client can have a
         // legitimate message, and the assembler's MemoryStream must stay bounded.
         if (MaxMessageSize < 1 || MaxMessageSize > 536_870_912)
@@ -170,7 +188,10 @@ public sealed class BrokerServerOptions
             throw new BrokerConfigurationException(
                 "Broker:MaxMessageSize must be 1..536870912 bytes (512 MiB ceiling)");
         }
+    }
 
+    private void ValidateTlsHandshakeTimeout()
+    {
         // Zero would cancel every handshake immediately and a negative value makes
         // CancellationTokenSource.CancelAfter throw from the accept loop; either is a
         // configuration mistake, not a runtime condition to tolerate.

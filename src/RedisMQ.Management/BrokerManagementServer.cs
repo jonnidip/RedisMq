@@ -417,6 +417,36 @@ public sealed class BrokerManagementServer : IAsyncDisposable
             return;
         }
 
+        if (!await ValidateUserRequestAsync(context, request).ConfigureAwait(false))
+        {
+            return;
+        }
+
+        var name = request.Name!;
+        var permissions = ProjectPermissions(request.Permissions);
+        var existing = _broker.Accounts.FindUser(name);
+        var (password, passwordHash) = ResolveCredentials(request, existing);
+        var user = new BrokerUser(
+            name,
+            password,
+            passwordHash,
+            permissions);
+
+        if (!await TrySetUserAsync(context, user).ConfigureAwait(false))
+        {
+            return;
+        }
+
+        await WriteJsonAsync(
+            context,
+            existing is null ? 201 : 200,
+            Project(user)).ConfigureAwait(false);
+    }
+
+    private async Task<bool> ValidateUserRequestAsync(
+        HttpListenerContext context,
+        UserRequest request)
+    {
         if (string.IsNullOrEmpty(request.Name))
         {
             await WriteErrorAsync(
@@ -424,7 +454,7 @@ public sealed class BrokerManagementServer : IAsyncDisposable
                 400,
                 "invalid_request",
                 "PUT /v1/users requires a non-empty 'name'.").ConfigureAwait(false);
-            return;
+            return false;
         }
 
         var permissionError = ValidatePermissions(request.Permissions);
@@ -432,13 +462,22 @@ public sealed class BrokerManagementServer : IAsyncDisposable
         {
             await WriteErrorAsync(context, 400, "invalid_user", permissionError)
                 .ConfigureAwait(false);
-            return;
+            return false;
         }
 
-        IReadOnlyList<BrokerPermission>? permissions = request.Permissions?
+        return true;
+    }
+
+    private static IReadOnlyList<BrokerPermission>? ProjectPermissions(
+        IReadOnlyList<BrokerPermission?>? permissions) =>
+        permissions?
             .Select(permission => permission!)
             .ToArray();
 
+    private static (string? Password, string? PasswordHash) ResolveCredentials(
+        UserRequest request,
+        BrokerUser? existing)
+    {
         // PUT is a full replace, but a replacement that omits both credential forms
         // keeps the stored one: changing permissions must not silently rotate a
         // password. Creating a user still requires a credential (SetUser refuses it).
@@ -448,34 +487,29 @@ public sealed class BrokerManagementServer : IAsyncDisposable
         // null checks below.
         var password = string.IsNullOrEmpty(request.Password) ? null : request.Password;
         var passwordHash = string.IsNullOrEmpty(request.PasswordHash) ? null : request.PasswordHash;
-        var existing = _broker.Accounts.FindUser(request.Name);
         if (existing is not null && password is null && passwordHash is null)
         {
             password = existing.Password;
             passwordHash = existing.PasswordHash;
         }
 
-        var user = new BrokerUser(
-            request.Name,
-            password,
-            passwordHash,
-            permissions);
+        return (password, passwordHash);
+    }
+
+    private async Task<bool> TrySetUserAsync(HttpListenerContext context, BrokerUser user)
+    {
         try
         {
             _broker.Accounts.SetUser(user);
+            return true;
         }
         catch (Exception exception)
             when (exception is BrokerConfigurationException or ArgumentException)
         {
             await WriteErrorAsync(context, 400, "invalid_user", exception.Message)
                 .ConfigureAwait(false);
-            return;
+            return false;
         }
-
-        await WriteJsonAsync(
-            context,
-            existing is null ? 201 : 200,
-            Project(user)).ConfigureAwait(false);
     }
 
     /// <summary>Removes the user named in the <c>name</c> query value.</summary>

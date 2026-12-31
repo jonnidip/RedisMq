@@ -344,6 +344,24 @@ internal static class FieldTableCodec
 
     private static bool TryReadFixedWidthValue(byte letter, ref ByteReader reader, out FieldValue value)
     {
+        if (TryReadBooleanFixedWidthValue(letter, ref reader, out value))
+        {
+            return true;
+        }
+
+        if (TryReadIntegerFixedWidthValue(letter, ref reader, out value))
+        {
+            return true;
+        }
+
+        return TryReadFloatingPointFixedWidthValue(letter, ref reader, out value);
+    }
+
+    private static bool TryReadBooleanFixedWidthValue(
+        byte letter,
+        ref ByteReader reader,
+        out FieldValue value)
+    {
         switch (letter)
         {
             case (byte)'t':
@@ -355,6 +373,22 @@ internal static class FieldTableCodec
             case (byte)'B':
                 value = new FieldValue('B', reader.ReadOctet());
                 return true;
+            case (byte)'V':
+                value = FieldValue.Null;
+                return true;
+            default:
+                value = default;
+                return false;
+        }
+    }
+
+    private static bool TryReadIntegerFixedWidthValue(
+        byte letter,
+        ref ByteReader reader,
+        out FieldValue value)
+    {
+        switch (letter)
+        {
             case (byte)'s':
                 value = new FieldValue('s', reader.ReadShort());
                 return true;
@@ -370,6 +404,19 @@ internal static class FieldTableCodec
             case (byte)'L':
                 value = new FieldValue('L', unchecked((ulong)reader.ReadLongLong()));
                 return true;
+            default:
+                value = default;
+                return false;
+        }
+    }
+
+    private static bool TryReadFloatingPointFixedWidthValue(
+        byte letter,
+        ref ByteReader reader,
+        out FieldValue value)
+    {
+        switch (letter)
+        {
             case (byte)'f':
                 value = new FieldValue('f', reader.ReadSingle());
                 return true;
@@ -378,9 +425,6 @@ internal static class FieldTableCodec
                 return true;
             case (byte)'T':
                 value = new FieldValue('T', reader.ReadTimestamp());
-                return true;
-            case (byte)'V':
-                value = FieldValue.Null;
                 return true;
             default:
                 value = default;

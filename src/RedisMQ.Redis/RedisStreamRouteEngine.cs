@@ -87,47 +87,22 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
         {
             if (redis is not null)
             {
-                _capabilities = RedisCapabilityProbe.Probe(redis, capabilityOptions?.Profile);
-                LogDetectedProfile(_capabilities);
-                var durabilityPolicy = !enforceEvictionGate
-                    ? RedisDurabilityPolicy.Off
-                    : capabilityOptions?.DurabilityPolicy ?? RedisDurabilityPolicy.Refuse;
-                RedisDurabilityGate.Enforce(_capabilities, durabilityPolicy, _diagnostics);
+                var capabilities = ProbeRedisCapabilities(redis, capabilityOptions);
+                _capabilities = capabilities;
+                var durabilityPolicy = ResolveDurabilityPolicy(enforceEvictionGate, capabilityOptions);
+                RedisDurabilityGate.Enforce(capabilities, durabilityPolicy, _diagnostics);
 
                 _channel = Channel.CreateBounded<WriteCommand>(
                     new BoundedChannelOptions(drainerCapacity) { FullMode = BoundedChannelFullMode.Wait });
                 _drainerSlots = new SemaphoreSlim(drainerCapacity, drainerCapacity);
                 _drainerTask = Task.Run(() => DrainAsync(_stopCts.Token));
-                _depthGauge = _diagnostics.RegisterObservableGauge(
-                    "redismq.redis.drainer.depth",
-                    "{command}",
-                    "Commands queued in the Redis drainer.",
-                    () => [new Measurement<long>(_channel!.Reader.Count)]);
-                if (_mirrorPolicy.ResyncTopologyOnReconnect)
-                {
-                    _resyncSchedulerTask = Task.Run(() => ResyncSchedulerAsync(_stopCts.Token));
-                }
+                RegisterDepthGauge();
+                StartResyncSchedulerIfNeeded();
             }
 
             if (replayOnStart && redis is not null)
             {
-                try
-                {
-                    ReplayAsync().GetAwaiter().GetResult();
-                }
-                catch
-                {
-                    _diagnostics.Count(_diagnostics.RedisReplayFailures, new TagList());
-                    if (_diagnostics.IsLogEnabled(BrokerLogLevel.Error))
-                    {
-                        _diagnostics.WriteLog(
-                            BrokerLogLevel.Error,
-                            BrokerLogEvent.RedisMirrorFailed,
-                            "redis replay failed");
-                    }
-
-                    throw;
-                }
+                ReplayOnStartup();
             }
 
             if (redis is not null)
@@ -137,17 +112,76 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
         }
         catch
         {
-            // Construction failed after the drainer and its gauge were created: the
-            // caller has no instance to dispose, so unwind them here rather than let
-            // the task and the gauge outlive a half-built engine.
-            _stopCts.Cancel();
-            _depthGauge?.Dispose();
-            ObserveFaulted(_drainerTask);
-            ObserveFaulted(_resyncSchedulerTask);
-            ObserveFaulted(_reclaimTask);
-            _memory.Dispose();
+            CleanupFailedConstruction();
             throw;
         }
+    }
+
+    private RedisCapabilities ProbeRedisCapabilities(
+        IDatabase redis,
+        RedisCapabilityOptions? capabilityOptions)
+    {
+        var capabilities = RedisCapabilityProbe.Probe(redis, capabilityOptions?.Profile);
+        LogDetectedProfile(capabilities);
+        return capabilities;
+    }
+
+    private static RedisDurabilityPolicy ResolveDurabilityPolicy(
+        bool enforceEvictionGate,
+        RedisCapabilityOptions? capabilityOptions) =>
+        !enforceEvictionGate
+            ? RedisDurabilityPolicy.Off
+            : capabilityOptions?.DurabilityPolicy ?? RedisDurabilityPolicy.Refuse;
+
+    private void RegisterDepthGauge()
+    {
+        _depthGauge = _diagnostics.RegisterObservableGauge(
+            "redismq.redis.drainer.depth",
+            "{command}",
+            "Commands queued in the Redis drainer.",
+            () => [new Measurement<long>(_channel!.Reader.Count)]);
+    }
+
+    private void StartResyncSchedulerIfNeeded()
+    {
+        if (_mirrorPolicy.ResyncTopologyOnReconnect)
+        {
+            _resyncSchedulerTask = Task.Run(() => ResyncSchedulerAsync(_stopCts.Token));
+        }
+    }
+
+    private void ReplayOnStartup()
+    {
+        try
+        {
+            ReplayAsync().GetAwaiter().GetResult();
+        }
+        catch
+        {
+            _diagnostics.Count(_diagnostics.RedisReplayFailures, new TagList());
+            if (_diagnostics.IsLogEnabled(BrokerLogLevel.Error))
+            {
+                _diagnostics.WriteLog(
+                    BrokerLogLevel.Error,
+                    BrokerLogEvent.RedisMirrorFailed,
+                    "redis replay failed");
+            }
+
+            throw;
+        }
+    }
+
+    private void CleanupFailedConstruction()
+    {
+        // Construction failed after the drainer and its gauge were created: the
+        // caller has no instance to dispose, so unwind them here rather than let
+        // the task and the gauge outlive a half-built engine.
+        _stopCts.Cancel();
+        _depthGauge?.Dispose();
+        ObserveFaulted(_drainerTask);
+        ObserveFaulted(_resyncSchedulerTask);
+        ObserveFaulted(_reclaimTask);
+        _memory.Dispose();
     }
 
     private static void ObserveFaulted(Task? task)
@@ -373,42 +407,18 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
             return _memory.Enqueue(vhost, queue, properties, body, exchange, routingKey);
         }
 
-        if (_mirrorPolicy.FailurePolicy == RedisFailurePolicy.FailFast && !IsRedisConnected)
+        if (IsDisconnectedFailFastPublish())
         {
-            // Admission contract: while the backend is disconnected the mirror cannot
-            // promise durability, so the publish is refused before it touches memory.
-            _diagnostics.Count(
-                _diagnostics.RedisPublishRefused,
-                new TagList { { "reason", "redis_unavailable" } });
-            return new EnqueueReceipt(0, ValueTask.FromResult(false), []);
+            return RefuseDisconnectedPublish();
         }
 
         if (!_drainerSlots.Wait(0))
         {
-            // Backpressure contract: no slot means the mirror cannot promise
-            // durability, so the publish is refused before it touches memory.
-            _diagnostics.Count(_diagnostics.RedisDrainerSaturated, new TagList());
-            if (_diagnostics.IsLogEnabled(BrokerLogLevel.Warning))
-            {
-                _diagnostics.WriteLog(
-                    BrokerLogLevel.Warning,
-                    BrokerLogEvent.DrainerSaturated,
-                    "publish refused: redis drainer saturated");
-            }
-
-            return new EnqueueReceipt(0, ValueTask.FromResult(false), []);
+            return RefuseSaturatedPublish();
         }
 
-        EnqueueReceipt memoryReceipt;
-        try
-        {
-            memoryReceipt = _memory.Enqueue(vhost, queue, properties, body, exchange, routingKey);
-        }
-        catch
-        {
-            _drainerSlots.Release();
-            throw;
-        }
+        var memoryReceipt = EnqueueMemoryReservingSlot(
+            vhost, queue, properties, body, exchange, routingKey);
 
         if (memoryReceipt.Rejected)
         {
@@ -419,35 +429,115 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
         }
 
         var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var command = WriteCommand.Enqueue(
-            vhost, queue, memoryReceipt.EnvelopeId, exchange, routingKey, body, properties,
-            ExpirationOf(properties))
-            with { Completion = completion, ReservedDrainerSlot = true };
+        var command = CreateEnqueueCommand(
+            vhost, queue, properties, body, exchange, routingKey, memoryReceipt.EnvelopeId, completion);
 
         if (!_channel.Writer.TryWrite(command))
         {
-            _drainerSlots.Release();
-            completion.TrySetResult(false);
-            CountMirrorDropped(command);
-            return new EnqueueReceipt(memoryReceipt.EnvelopeId, ValueTask.FromResult(false), memoryReceipt.DroppedEnvelopeIds);
+            return RejectQueuedCommand(command, completion, memoryReceipt);
         }
 
-        if (memoryReceipt.DroppedEnvelopeIds.Count > 0)
-        {
-            // x-max-length evictions are mirrored best-effort: a missed removal can
-            // resurrect a dropped message on replay, but never lose a live one.
-            var remove = WriteCommand.Remove(
-                vhost, queue, [.. memoryReceipt.DroppedEnvelopeIds]);
-            if (!_channel.Writer.TryWrite(remove))
-            {
-                CountMirrorDropped(remove);
-            }
-        }
+        MirrorDroppedEnvelopes(vhost, queue, memoryReceipt.DroppedEnvelopeIds);
 
         return new EnqueueReceipt(
             memoryReceipt.EnvelopeId,
             new ValueTask<bool>(completion.Task),
             memoryReceipt.DroppedEnvelopeIds);
+    }
+
+    private bool IsDisconnectedFailFastPublish() =>
+        _mirrorPolicy.FailurePolicy == RedisFailurePolicy.FailFast && !IsRedisConnected;
+
+    private EnqueueReceipt RefuseDisconnectedPublish()
+    {
+        // Admission contract: while the backend is disconnected the mirror cannot
+        // promise durability, so the publish is refused before it touches memory.
+        _diagnostics.Count(
+            _diagnostics.RedisPublishRefused,
+            new TagList { { "reason", "redis_unavailable" } });
+        return new EnqueueReceipt(0, ValueTask.FromResult(false), []);
+    }
+
+    private EnqueueReceipt RefuseSaturatedPublish()
+    {
+        // Backpressure contract: no slot means the mirror cannot promise
+        // durability, so the publish is refused before it touches memory.
+        _diagnostics.Count(_diagnostics.RedisDrainerSaturated, new TagList());
+        if (_diagnostics.IsLogEnabled(BrokerLogLevel.Warning))
+        {
+            _diagnostics.WriteLog(
+                BrokerLogLevel.Warning,
+                BrokerLogEvent.DrainerSaturated,
+                "publish refused: redis drainer saturated");
+        }
+
+        return new EnqueueReceipt(0, ValueTask.FromResult(false), []);
+    }
+
+    private EnqueueReceipt EnqueueMemoryReservingSlot(
+        string vhost,
+        string queue,
+        ContentProperties properties,
+        byte[] body,
+        string exchange,
+        string routingKey)
+    {
+        try
+        {
+            return _memory.Enqueue(vhost, queue, properties, body, exchange, routingKey);
+        }
+        catch
+        {
+            _drainerSlots!.Release();
+            throw;
+        }
+    }
+
+    private static WriteCommand CreateEnqueueCommand(
+        string vhost,
+        string queue,
+        ContentProperties properties,
+        byte[] body,
+        string exchange,
+        string routingKey,
+        ulong envelopeId,
+        TaskCompletionSource<bool> completion) =>
+        WriteCommand.Enqueue(
+            vhost, queue, envelopeId, exchange, routingKey, body, properties,
+            ExpirationOf(properties))
+            with { Completion = completion, ReservedDrainerSlot = true };
+
+    private EnqueueReceipt RejectQueuedCommand(
+        WriteCommand command,
+        TaskCompletionSource<bool> completion,
+        EnqueueReceipt memoryReceipt)
+    {
+        _drainerSlots!.Release();
+        completion.TrySetResult(false);
+        CountMirrorDropped(command);
+        return new EnqueueReceipt(
+            memoryReceipt.EnvelopeId,
+            ValueTask.FromResult(false),
+            memoryReceipt.DroppedEnvelopeIds);
+    }
+
+    private void MirrorDroppedEnvelopes(
+        string vhost,
+        string queue,
+        IReadOnlyList<ulong> droppedEnvelopeIds)
+    {
+        if (droppedEnvelopeIds.Count == 0)
+        {
+            return;
+        }
+
+        // x-max-length evictions are mirrored best-effort: a missed removal can
+        // resurrect a dropped message on replay, but never lose a live one.
+        var remove = WriteCommand.Remove(vhost, queue, [.. droppedEnvelopeIds]);
+        if (!_channel!.Writer.TryWrite(remove))
+        {
+            CountMirrorDropped(remove);
+        }
     }
 
     public ConsumeRegisterOutcome RegisterConsumer(string vhost, string queue, IQueueConsumer consumer)
@@ -528,49 +618,88 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
         }
 
         List<WriteCommand> batch = [];
+        AddEnqueuedCommands(batch, delta.Enqueued);
+        AddRemovedCommands(batch, delta.Removed);
+        AddDeletedQueueCommands(batch, delta.DeletedQueues);
+        WriteDeltaBatch(batch);
+    }
 
-        foreach (var queued in delta.Enqueued)
+    private static void AddEnqueuedCommands(
+        List<WriteCommand> batch,
+        IReadOnlyList<QueuedMessage> enqueued)
+    {
+        foreach (var queued in enqueued)
         {
             var message = queued.Message;
             batch.Add(WriteCommand.Enqueue(
                 queued.Vhost, queued.Queue, message.EnvelopeId, message.Exchange, message.RoutingKey,
                 message.Body, message.Props, message.Expiration, message.DeliveryCount, message.Redelivered));
         }
+    }
 
-        foreach (var group in
-                 delta.Removed.GroupBy(removed => (removed.Vhost, removed.Queue)))
+    private void AddRemovedCommands(
+        List<WriteCommand> batch,
+        IReadOnlyList<QueuedMessageRef> removed)
+    {
+        foreach (var group in removed.GroupBy(entry => (entry.Vhost, entry.Queue)))
         {
-            List<RedisValue> streamIds = [];
-            lock (_streamIdsLock)
-            {
-                foreach (var removed in group)
-                {
-                    if (_streamIds.TryGetValue((group.Key.Vhost, group.Key.Queue, removed.EnvelopeId), out var streamId))
-                    {
-                        streamIds.Add(streamId);
-                    }
-                }
-            }
+            AddRemovedCommandForGroup(batch, group.Key.Vhost, group.Key.Queue, group);
+        }
+    }
 
-            if (streamIds.Count > 0)
-            {
-                batch.Add(WriteCommand.RemoveStreamIds(
-                    group.Key.Vhost, group.Key.Queue, [.. streamIds.Select(id => id.ToString())]));
-            }
+    private void AddRemovedCommandForGroup(
+        List<WriteCommand> batch,
+        string vhost,
+        string queue,
+        IEnumerable<QueuedMessageRef> group)
+    {
+        List<RedisValue> streamIds = [];
+        lock (_streamIdsLock)
+        {
+            CollectStreamIds(streamIds, vhost, queue, group);
         }
 
-        foreach (var (vhost, name) in delta.DeletedQueues)
+        if (streamIds.Count > 0)
+        {
+            batch.Add(WriteCommand.RemoveStreamIds(
+                vhost, queue, [.. streamIds.Select(id => id.ToString())]));
+        }
+    }
+
+    private void CollectStreamIds(
+        List<RedisValue> streamIds,
+        string vhost,
+        string queue,
+        IEnumerable<QueuedMessageRef> group)
+    {
+        foreach (var removed in group)
+        {
+            if (_streamIds.TryGetValue((vhost, queue, removed.EnvelopeId), out var streamId))
+            {
+                streamIds.Add(streamId);
+            }
+        }
+    }
+
+    private static void AddDeletedQueueCommands(
+        List<WriteCommand> batch,
+        IReadOnlyList<(string Vhost, string Name)> deletedQueues)
+    {
+        foreach (var (vhost, name) in deletedQueues)
         {
             batch.Add(WriteCommand.DeleteQueue(vhost, name));
         }
+    }
 
+    private void WriteDeltaBatch(List<WriteCommand> batch)
+    {
         if (batch.Count == 0)
         {
             return;
         }
 
         var outgoing = batch.Count == 1 ? batch[0] : WriteCommand.Delta([.. batch]);
-        if (!_channel.Writer.TryWrite(outgoing))
+        if (!_channel!.Writer.TryWrite(outgoing))
         {
             CountMirrorDropped(outgoing);
         }
@@ -685,63 +814,85 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
         List<WriteCommand> batch = new(_drainerBatchSize);
         await foreach (var first in _channel!.Reader.ReadAllAsync(ct))
         {
-            batch.Clear();
-            batch.Add(first);
-            while (batch.Count < _drainerBatchSize
-                   && _channel.Reader.TryRead(out var next)
-                   && next is not null)
-            {
-                batch.Add(next);
-            }
-
+            FillBatch(batch, first);
             _diagnostics.Measure(
                 _diagnostics.RedisMirrorBatchSize,
                 batch.Count,
                 new TagList());
-
-            var index = 0;
-            while (index < batch.Count)
-            {
-                // Shutdown stops starting new mirror writes. Commands already issued
-                // below still complete; commands still buffered here are abandoned so
-                // no publisher waits on a write the disposed drainer will not run.
-                if (ct.IsCancellationRequested)
-                {
-                    for (; index < batch.Count; index++)
-                    {
-                        AbandonWrite(batch[index]);
-                    }
-
-                    break;
-                }
-
-                if (batch[index].Kind == WriteCommandKind.ResyncTopology)
-                {
-                    await ProcessResyncAsync(ct);
-                    index++;
-                    continue;
-                }
-
-                if (IsBarrier(batch[index]))
-                {
-                    await ProcessSingleAsync(batch[index], ct);
-                    index++;
-                    continue;
-                }
-
-                List<(WriteCommand Command, Task Write, long Started)> pending = [];
-                while (index < batch.Count && !IsBarrier(batch[index]))
-                {
-                    var command = batch[index++];
-                    pending.Add((command, WriteCommandToRedisAsync(command), Stopwatch.GetTimestamp()));
-                }
-
-                foreach (var (command, write, started) in pending)
-                {
-                    await CompleteAsync(command, write, started, ct);
-                }
-            }
+            await ProcessBatchAsync(batch, ct);
         }
+    }
+
+    private void FillBatch(List<WriteCommand> batch, WriteCommand first)
+    {
+        batch.Clear();
+        batch.Add(first);
+        while (batch.Count < _drainerBatchSize
+               && _channel!.Reader.TryRead(out var next)
+               && next is not null)
+        {
+            batch.Add(next);
+        }
+    }
+
+    private async Task ProcessBatchAsync(List<WriteCommand> batch, CancellationToken ct)
+    {
+        var index = 0;
+        while (index < batch.Count)
+        {
+            // Shutdown stops starting new mirror writes. Commands already issued
+            // below still complete; commands still buffered here are abandoned so
+            // no publisher waits on a write the disposed drainer will not run.
+            if (ct.IsCancellationRequested)
+            {
+                AbandonBatchFrom(batch, index);
+                break;
+            }
+
+            if (batch[index].Kind == WriteCommandKind.ResyncTopology)
+            {
+                await ProcessResyncAsync(ct);
+                index++;
+                continue;
+            }
+
+            if (IsBarrier(batch[index]))
+            {
+                await ProcessSingleAsync(batch[index], ct);
+                index++;
+                continue;
+            }
+
+            index = await ProcessPipelineAsync(batch, index, ct);
+        }
+    }
+
+    private void AbandonBatchFrom(List<WriteCommand> batch, int index)
+    {
+        for (; index < batch.Count; index++)
+        {
+            AbandonWrite(batch[index]);
+        }
+    }
+
+    private async Task<int> ProcessPipelineAsync(
+        List<WriteCommand> batch,
+        int index,
+        CancellationToken ct)
+    {
+        List<(WriteCommand Command, Task Write, long Started)> pending = [];
+        while (index < batch.Count && !IsBarrier(batch[index]))
+        {
+            var command = batch[index++];
+            pending.Add((command, WriteCommandToRedisAsync(command), Stopwatch.GetTimestamp()));
+        }
+
+        foreach (var (command, write, started) in pending)
+        {
+            await CompleteAsync(command, write, started, ct);
+        }
+
+        return index;
     }
 
     /// <summary>Commands whose Redis effect depends on the completion of an earlier
@@ -750,13 +901,18 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
     /// leave the replayed log in the wrong order; they are rare, so the lost
     /// pipelining is not on a measured path.</summary>
     private static bool IsBarrier(WriteCommand command) =>
-        command.Kind is WriteCommandKind.Delta
+        IsMessageBarrierKind(command.Kind) || IsTopologyBarrierKind(command.Kind);
+
+    private static bool IsMessageBarrierKind(WriteCommandKind kind) =>
+        kind is WriteCommandKind.Delta
             or WriteCommandKind.Remove
             or WriteCommandKind.XClaim
             or WriteCommandKind.DeleteQueue
             or WriteCommandKind.EnsureConsumerGroup
-            or WriteCommandKind.ResyncTopology
-            or WriteCommandKind.DeclareExchange
+            or WriteCommandKind.ResyncTopology;
+
+    private static bool IsTopologyBarrierKind(WriteCommandKind kind) =>
+        kind is WriteCommandKind.DeclareExchange
             or WriteCommandKind.DeclareQueue
             or WriteCommandKind.Bind
             or WriteCommandKind.Unbind;
@@ -821,85 +977,109 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
         var succeeded = false;
         try
         {
-            var completed = false;
-            Exception? failure = null;
-            try
-            {
-                completed = await ExecuteWithRetriesAsync(command, write, ct);
-            }
-            catch (Exception ex)
-            {
-                failure = ex;
-            }
-
+            var (completed, failure) = await TryExecuteWriteAsync(command, write, ct);
             if (completed)
             {
                 succeeded = true;
-                if (_failureEpisode)
-                {
-                    _failureEpisode = false;
-                    MarkRecovered();
-                    if (_diagnostics.IsLogEnabled(BrokerLogLevel.Information))
-                    {
-                        _diagnostics.WriteLog(
-                            BrokerLogLevel.Information,
-                            BrokerLogEvent.RedisMirrorRecovered,
-                            "redis mirror recovered");
-                    }
-                }
+                HandleMirrorSuccess();
             }
             else if (failure is not null)
             {
-                // Drainer is best-effort: memory is the system of record. A
-                // transient Redis failure drops the mirrored write; the in-memory
-                // state is already updated, and a waiting publisher is told the
-                // truth (basic.nack) rather than a lie.
-                Interlocked.Increment(ref _mirrorFailures);
-                MarkTopologyDirty(command);
-                var error = SanitizeMirrorError(failure);
-                lock (_healthLock)
-                {
-                    _lastMirrorFailureUtc = DateTimeOffset.UtcNow;
-                    _lastError = error;
-                }
-
-                if (!_failureEpisode)
-                {
-                    _failureEpisode = true;
-                    if (_diagnostics.IsLogEnabled(BrokerLogLevel.Error))
-                    {
-                        _diagnostics.WriteLog(
-                            BrokerLogLevel.Error,
-                            BrokerLogEvent.RedisMirrorFailed,
-                            "redis mirror write failed",
-                            failure,
-                            new KeyValuePair<string, object?>("kind", command.Kind.ToString()),
-                            new KeyValuePair<string, object?>("error", error));
-                    }
-                }
+                HandleMirrorFailure(command, failure);
             }
         }
         finally
         {
-            if (command.ReservedDrainerSlot)
-            {
-                _drainerSlots!.Release();
-            }
-
-            _diagnostics.Count(
-                _diagnostics.RedisMirrorCommands,
-                new TagList
-                {
-                    { "kind", command.Kind.ToString() },
-                    { "outcome", succeeded ? "success" : "failure" },
-                });
-            _diagnostics.Measure(
-                _diagnostics.RedisMirrorDuration,
-                Stopwatch.GetElapsedTime(started).TotalSeconds,
-                new TagList { { "kind", command.Kind.ToString() } });
-
-            command.Completion?.TrySetResult(succeeded);
+            CompleteWriteTelemetry(command, started, succeeded);
         }
+    }
+
+    private async Task<(bool Completed, Exception? Failure)> TryExecuteWriteAsync(
+        WriteCommand command,
+        Task write,
+        CancellationToken ct)
+    {
+        try
+        {
+            return (await ExecuteWithRetriesAsync(command, write, ct), null);
+        }
+        catch (Exception ex)
+        {
+            return (false, ex);
+        }
+    }
+
+    private void HandleMirrorSuccess()
+    {
+        if (!_failureEpisode)
+        {
+            return;
+        }
+
+        _failureEpisode = false;
+        MarkRecovered();
+        if (_diagnostics.IsLogEnabled(BrokerLogLevel.Information))
+        {
+            _diagnostics.WriteLog(
+                BrokerLogLevel.Information,
+                BrokerLogEvent.RedisMirrorRecovered,
+                "redis mirror recovered");
+        }
+    }
+
+    private void HandleMirrorFailure(WriteCommand command, Exception failure)
+    {
+        // Drainer is best-effort: memory is the system of record. A
+        // transient Redis failure drops the mirrored write; the in-memory
+        // state is already updated, and a waiting publisher is told the
+        // truth (basic.nack) rather than a lie.
+        Interlocked.Increment(ref _mirrorFailures);
+        MarkTopologyDirty(command);
+        var error = SanitizeMirrorError(failure);
+        lock (_healthLock)
+        {
+            _lastMirrorFailureUtc = DateTimeOffset.UtcNow;
+            _lastError = error;
+        }
+
+        if (_failureEpisode)
+        {
+            return;
+        }
+
+        _failureEpisode = true;
+        if (_diagnostics.IsLogEnabled(BrokerLogLevel.Error))
+        {
+            _diagnostics.WriteLog(
+                BrokerLogLevel.Error,
+                BrokerLogEvent.RedisMirrorFailed,
+                "redis mirror write failed",
+                failure,
+                new KeyValuePair<string, object?>("kind", command.Kind.ToString()),
+                new KeyValuePair<string, object?>("error", error));
+        }
+    }
+
+    private void CompleteWriteTelemetry(WriteCommand command, long started, bool succeeded)
+    {
+        if (command.ReservedDrainerSlot)
+        {
+            _drainerSlots!.Release();
+        }
+
+        _diagnostics.Count(
+            _diagnostics.RedisMirrorCommands,
+            new TagList
+            {
+                { "kind", command.Kind.ToString() },
+                { "outcome", succeeded ? "success" : "failure" },
+            });
+        _diagnostics.Measure(
+            _diagnostics.RedisMirrorDuration,
+            Stopwatch.GetElapsedTime(started).TotalSeconds,
+            new TagList { { "kind", command.Kind.ToString() } });
+
+        command.Completion?.TrySetResult(succeeded);
     }
 
     /// <summary>The first line of a failure message, bounded to 200 characters.
@@ -925,59 +1105,61 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
         }
 
         ArgumentNullException.ThrowIfNull(_redis);
-        var fields = command.Kind is WriteCommandKind.Delta or WriteCommandKind.EnsureConsumerGroup
+        var fields = ResolveStreamFields(command);
+        await DispatchWriteAsync(command, fields);
+    }
+
+    private static (string Field, string Value)[] ResolveStreamFields(WriteCommand command) =>
+        command.Kind is WriteCommandKind.Delta or WriteCommandKind.EnsureConsumerGroup
             ? []
             : command.ToStreamFields();
 
-        switch (command.Kind)
+    private Task DispatchWriteAsync(
+        WriteCommand command,
+        (string Field, string Value)[] fields) =>
+        TryDispatchTopologyWrite(command, fields)
+        ?? TryDispatchMessageWrite(command, fields)
+        ?? TryDispatchControlWrite(command)
+        ?? throw new InvalidOperationException(
+            $"No Redis write handler for command kind {command.Kind}");
+
+    private Task? TryDispatchTopologyWrite(
+        WriteCommand command,
+        (string Field, string Value)[] fields) =>
+        command.Kind switch
         {
-            case WriteCommandKind.DeclareQueue:
-                await WriteDeclareQueueAsync(command, fields);
-                break;
+            WriteCommandKind.DeclareQueue => WriteDeclareQueueAsync(command, fields),
+            WriteCommandKind.DeclareExchange or
+                WriteCommandKind.Bind or WriteCommandKind.Unbind =>
+                WriteTopologyAsync(command, fields),
+            WriteCommandKind.DeleteQueue => WriteDeleteQueueAsync(command, fields),
+            _ => null,
+        };
 
-            case WriteCommandKind.DeclareExchange or
-                 WriteCommandKind.Bind or WriteCommandKind.Unbind:
-                await WriteTopologyAsync(command, fields);
-                break;
+    private Task? TryDispatchMessageWrite(
+        WriteCommand command,
+        (string Field, string Value)[] fields) =>
+        command.Kind switch
+        {
+            WriteCommandKind.Enqueue => WriteEnqueueAsync(command, fields),
+            WriteCommandKind.Remove => RemoveEnvelopeIdsAsync(command),
+            WriteCommandKind.RemoveStreamIds => RemoveStreamIdsAsync(command),
+            WriteCommandKind.XClaim => XClaimStreamIdsAsync(command),
+            _ => null,
+        };
 
-            case WriteCommandKind.Enqueue:
-                await WriteEnqueueAsync(command, fields);
-                break;
-
-            case WriteCommandKind.Remove:
-                await RemoveEnvelopeIdsAsync(command);
-                break;
-
-            case WriteCommandKind.RemoveStreamIds:
-                await RemoveStreamIdsAsync(command);
-                break;
-
-            case WriteCommandKind.DeleteQueue:
-                await WriteDeleteQueueAsync(command, fields);
-                break;
-
-            case WriteCommandKind.EnsureConsumerGroup:
-                await EnsureConsumerGroupAsync(command.Vhost ?? string.Empty, command.Queue ?? string.Empty);
-                break;
-
-            case WriteCommandKind.XClaim:
-                await XClaimStreamIdsAsync(command);
-                break;
-
-            case WriteCommandKind.RegisterConsumer or WriteCommandKind.UnregisterConsumer:
+    private Task? TryDispatchControlWrite(WriteCommand command) =>
+        command.Kind switch
+        {
+            WriteCommandKind.EnsureConsumerGroup => EnsureConsumerGroupAsync(
+                command.Vhost ?? string.Empty, command.Queue ?? string.Empty),
+            WriteCommandKind.RegisterConsumer or WriteCommandKind.UnregisterConsumer =>
                 // Consumer registration is ephemeral and not mirrored; tolerate
                 // legacy topology-log entries without writing anything.
-                break;
-
-            case WriteCommandKind.Delta:
-                await WriteBatchAsync(command);
-                break;
-
-            default:
-                throw new InvalidOperationException(
-                    $"No Redis write handler for command kind {command.Kind}");
-        }
-    }
+                Task.CompletedTask,
+            WriteCommandKind.Delta => WriteBatchAsync(command),
+            _ => null,
+        };
 
     private async Task WriteDeclareQueueAsync(WriteCommand command, (string Field, string Value)[] fields)
     {
@@ -1099,19 +1281,26 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
 
         var vhost = command.Vhost ?? string.Empty;
         var queue = command.Queue ?? string.Empty;
-        RedisValue[] values = [.. streamIds.Select(id => (RedisValue)id)];
+        var values = ToRedisStreamIdValues(streamIds);
         await _redis.StreamDeleteAsync(RedisKeys.QueueKey(vhost, queue), values);
 
         // Acknowledge the old stream IDs in the consumer group so they are removed
         // from the PEL (the message is being re-delivered with a new stream ID).
         await AcknowledgeStreamIdsAsync(vhost, queue, values);
+        ForgetRemovedStreamIds(vhost, queue, streamIds);
+    }
 
+    private static RedisValue[] ToRedisStreamIdValues(string[] streamIds) =>
+        [.. streamIds.Select(id => (RedisValue)id)];
+
+    private void ForgetRemovedStreamIds(string vhost, string queue, string[] streamIds)
+    {
         lock (_streamIdsLock)
         {
-            List<(string, string, ulong)> stale = [];
+            List<(string Vhost, string Queue, ulong EnvelopeId)> stale = [];
             foreach (var (key, value) in _streamIds)
             {
-                if (key.Vhost == vhost && key.Queue == queue && streamIds.Contains(value.ToString()))
+                if (IsStaleStreamId(key, value, vhost, queue, streamIds))
                 {
                     stale.Add(key);
                 }
@@ -1123,6 +1312,16 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
             }
         }
     }
+
+    private static bool IsStaleStreamId(
+        (string Vhost, string Queue, ulong EnvelopeId) key,
+        RedisValue value,
+        string vhost,
+        string queue,
+        string[] streamIds) =>
+        key.Vhost == vhost
+        && key.Queue == queue
+        && streamIds.Contains(value.ToString());
 
     private void ForgetQueue(string vhost, string queue)
     {
@@ -1277,68 +1476,113 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
     private async Task ReplayQueueEntriesAsync(string vhost, string queueName, RedisResult result)
     {
         ArgumentNullException.ThrowIfNull(_redis);
-        List<(string Id, EnvelopeRecord Record)> entries = [];
-        for (var i = 0; i < result.Length; i++)
-        {
-            var entry = result[i]; // RedisResult: [id, [field1, value1, field2, value2, ...]]
-            var id = (string)entry[0]!;
-            var fields = (string[])entry[1]!;
-            var dict = new Dictionary<string, string>(StringComparer.Ordinal);
-            for (var j = 0; j < fields.Length; j += 2)
-            {
-                dict[fields[j]] = fields[j + 1];
-            }
-
-            entries.Add((id, StreamCodec.DecodeEnqueue(dict.Select(kv => (kv.Key, kv.Value)).ToList())));
-        }
-
-        Dictionary<ulong, (string Id, EnvelopeRecord Record)> winners = [];
-        List<RedisValue> stale = [];
-        foreach (var (id, record) in entries)
-        {
-            if (!winners.TryGetValue(record.EnvelopeId, out var current))
-            {
-                winners[record.EnvelopeId] = (id, record);
-                continue;
-            }
-
-            if (IsNewer((id, record), current))
-            {
-                stale.Add(current.Id);
-                winners[record.EnvelopeId] = (id, record);
-            }
-            else
-            {
-                stale.Add(id);
-            }
-        }
+        var entries = DecodeQueueEntries(result);
+        var (winners, stale) = CollapseQueueEntries(entries);
 
         if (stale.Count > 0)
         {
             await _redis.StreamDeleteAsync(RedisKeys.QueueKey(vhost, queueName), [.. stale]);
         }
 
+        ReplayQueueWinners(vhost, queueName, winners);
+    }
+
+    private static List<(string Id, EnvelopeRecord Record)> DecodeQueueEntries(RedisResult result)
+    {
+        List<(string Id, EnvelopeRecord Record)> entries = [];
+        for (var i = 0; i < result.Length; i++)
+        {
+            entries.Add(DecodeQueueEntry(result[i]));
+        }
+
+        return entries;
+    }
+
+    private static (string Id, EnvelopeRecord Record) DecodeQueueEntry(RedisResult entry)
+    {
+        // RedisResult: [id, [field1, value1, field2, value2, ...]]
+        var id = (string)entry[0]!;
+        var fields = (string[])entry[1]!;
+        var dict = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (var j = 0; j < fields.Length; j += 2)
+        {
+            dict[fields[j]] = fields[j + 1];
+        }
+
+        return (id, StreamCodec.DecodeEnqueue(dict.Select(kv => (kv.Key, kv.Value)).ToList()));
+    }
+
+    private static (
+        Dictionary<ulong, (string Id, EnvelopeRecord Record)> Winners,
+        List<RedisValue> Stale) CollapseQueueEntries(
+        List<(string Id, EnvelopeRecord Record)> entries)
+    {
+        Dictionary<ulong, (string Id, EnvelopeRecord Record)> winners = [];
+        List<RedisValue> stale = [];
+        foreach (var (id, record) in entries)
+        {
+            SelectQueueEntryWinner(winners, stale, id, record);
+        }
+
+        return (winners, stale);
+    }
+
+    private static void SelectQueueEntryWinner(
+        Dictionary<ulong, (string Id, EnvelopeRecord Record)> winners,
+        List<RedisValue> stale,
+        string id,
+        EnvelopeRecord record)
+    {
+        if (!winners.TryGetValue(record.EnvelopeId, out var current))
+        {
+            winners[record.EnvelopeId] = (id, record);
+            return;
+        }
+
+        if (IsNewer((id, record), current))
+        {
+            stale.Add(current.Id);
+            winners[record.EnvelopeId] = (id, record);
+        }
+        else
+        {
+            stale.Add(id);
+        }
+    }
+
+    private void ReplayQueueWinners(
+        string vhost,
+        string queueName,
+        Dictionary<ulong, (string Id, EnvelopeRecord Record)> winners)
+    {
         foreach (var winner in winners)
         {
-            var envelopeId = winner.Key;
-            var streamId = winner.Value.Id;
-            var record = winner.Value.Record;
-            var message = new InMemoryMessage(
-                record.Properties,
-                record.Body,
-                record.Exchange,
-                record.RoutingKey,
-                envelopeId,
-                record.Redelivered,
-                record.ExpiresAt,
-                record.DeliveryCount);
-            _memory.ReplayEnqueue(vhost, queueName, message);
-            _diagnostics.Count(_diagnostics.RedisReplayMessages, new TagList());
+            ReplayQueueWinner(vhost, queueName, winner.Key, winner.Value.Id, winner.Value.Record);
+        }
+    }
 
-            lock (_streamIdsLock)
-            {
-                _streamIds[(vhost, queueName, envelopeId)] = streamId;
-            }
+    private void ReplayQueueWinner(
+        string vhost,
+        string queueName,
+        ulong envelopeId,
+        string streamId,
+        EnvelopeRecord record)
+    {
+        var message = new InMemoryMessage(
+            record.Properties,
+            record.Body,
+            record.Exchange,
+            record.RoutingKey,
+            envelopeId,
+            record.Redelivered,
+            record.ExpiresAt,
+            record.DeliveryCount);
+        _memory.ReplayEnqueue(vhost, queueName, message);
+        _diagnostics.Count(_diagnostics.RedisReplayMessages, new TagList());
+
+        lock (_streamIdsLock)
+        {
+            _streamIds[(vhost, queueName, envelopeId)] = streamId;
         }
     }
 

@@ -292,7 +292,12 @@ internal static class RedisCapabilityClassifier
         }
 
         var value = host.Trim().TrimEnd('.').ToLowerInvariant();
-        if (value.EndsWith(".upstash.io", StringComparison.Ordinal) || value == "upstash.io")
+        return MatchProviderHost(value);
+    }
+
+    private static string? MatchProviderHost(string value)
+    {
+        if (IsUpstashHost(value))
         {
             return "Upstash";
         }
@@ -307,21 +312,30 @@ internal static class RedisCapabilityClassifier
             return "Memorystore";
         }
 
-        if (value.EndsWith(".redis.cache.windows.net", StringComparison.Ordinal)
-            || value.EndsWith(".redisenterprise.cache.azure.net", StringComparison.Ordinal))
+        if (IsAzureCacheHost(value))
         {
             return "Azure Cache";
         }
 
-        if (value.EndsWith(".redislabs.com", StringComparison.Ordinal)
-            || value.EndsWith(".redislabscloud.com", StringComparison.Ordinal)
-            || value.EndsWith(".redis-cloud.com", StringComparison.Ordinal))
+        if (IsRedisCloudHost(value))
         {
             return "Redis Cloud";
         }
 
         return null;
     }
+
+    private static bool IsUpstashHost(string value) =>
+        value.EndsWith(".upstash.io", StringComparison.Ordinal) || value == "upstash.io";
+
+    private static bool IsAzureCacheHost(string value) =>
+        value.EndsWith(".redis.cache.windows.net", StringComparison.Ordinal)
+        || value.EndsWith(".redisenterprise.cache.azure.net", StringComparison.Ordinal);
+
+    private static bool IsRedisCloudHost(string value) =>
+        value.EndsWith(".redislabs.com", StringComparison.Ordinal)
+        || value.EndsWith(".redislabscloud.com", StringComparison.Ordinal)
+        || value.EndsWith(".redis-cloud.com", StringComparison.Ordinal);
 
     internal static string? DetectProviderFromInfo(string? info)
     {

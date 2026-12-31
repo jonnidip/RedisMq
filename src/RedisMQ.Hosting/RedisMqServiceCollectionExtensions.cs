@@ -24,31 +24,11 @@ public static class RedisMqServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configuration);
 
-        var section = configuration.GetSection(sectionName);
-        var options = section.Get<RedisMqOptions>() ?? new RedisMqOptions();
-
-        // The binder appends configured elements to the property's initialized
-        // default, so a configured vhost list would otherwise come back as
-        // ["/", ...configured]. A configured list replaces the default.
-        var vhosts = section.GetSection("Broker:Vhosts");
-        if (vhosts.Exists())
-        {
-            options.Broker.Vhosts = vhosts.Get<string[]>() ?? [];
-        }
-
-        configure?.Invoke(options);
+        var options = BindBrokerOptions(configuration, sectionName, configure);
 
         services.TryAddSingleton(options);
         services.TryAddSingleton(options.Broker);
-
-        if (!string.IsNullOrWhiteSpace(options.Redis.ConnectionString))
-        {
-            var redisConfiguration =
-                ConfigurationOptions.Parse(options.Redis.ConnectionString);
-            redisConfiguration.AbortOnConnectFail = false;
-            services.TryAddSingleton<IConnectionMultiplexer>(
-                _ => ConnectionMultiplexer.Connect(redisConfiguration));
-        }
+        AddRedisConnection(services, options);
 
         services.TryAddSingleton(CreateDiagnostics);
         services.TryAddSingleton<IReadOnlyList<IListenerTransport>>(provider =>
@@ -66,6 +46,41 @@ public static class RedisMqServiceCollectionExtensions
         services.TryAddEnumerable(
             ServiceDescriptor.Singleton<IHostedService, BrokerServerHostedService>());
         return services;
+    }
+
+    private static RedisMqOptions BindBrokerOptions(
+        IConfiguration configuration,
+        string sectionName,
+        Action<RedisMqOptions>? configure)
+    {
+        var section = configuration.GetSection(sectionName);
+        var options = section.Get<RedisMqOptions>() ?? new RedisMqOptions();
+
+        // The binder appends configured elements to the property's initialized
+        // default, so a configured vhost list would otherwise come back as
+        // ["/", ...configured]. A configured list replaces the default.
+        var vhosts = section.GetSection("Broker:Vhosts");
+        if (vhosts.Exists())
+        {
+            options.Broker.Vhosts = vhosts.Get<string[]>() ?? [];
+        }
+
+        configure?.Invoke(options);
+        return options;
+    }
+
+    private static void AddRedisConnection(IServiceCollection services, RedisMqOptions options)
+    {
+        if (string.IsNullOrWhiteSpace(options.Redis.ConnectionString))
+        {
+            return;
+        }
+
+        var redisConfiguration =
+            ConfigurationOptions.Parse(options.Redis.ConnectionString);
+        redisConfiguration.AbortOnConnectFail = false;
+        services.TryAddSingleton<IConnectionMultiplexer>(
+            _ => ConnectionMultiplexer.Connect(redisConfiguration));
     }
 
     /// <summary>Registers the optional HTTP management API and a hosted service that

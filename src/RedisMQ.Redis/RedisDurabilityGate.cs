@@ -14,46 +14,79 @@ public static class RedisDurabilityGate
         ArgumentNullException.ThrowIfNull(capabilities);
 
         List<RedisDurabilityIssue> issues = [];
-
-        if (!string.IsNullOrWhiteSpace(capabilities.ProbeError))
-        {
-            issues.Add(new RedisDurabilityIssue(
-                RedisDurabilityIssueKind.ProbeFailed,
-                $"Capability probe failed ({capabilities.ProbeError}); ensure Redis is reachable " +
-                "before starting or set the durability policy to Warn or Off."));
-        }
-
-        if (RedisCapabilityClassifier.IsUnsafeEvictionPolicy(capabilities.MaxMemoryPolicy))
-        {
-            issues.Add(new RedisDurabilityIssue(
-                RedisDurabilityIssueKind.Eviction,
-                $"maxmemory-policy '{capabilities.MaxMemoryPolicy}' may evict durable data; " +
-                "set maxmemory-policy noeviction."));
-        }
-
-        var aofUnsafe = capabilities.AofEnabled == false
-                        || string.Equals(capabilities.AofFsync, "no", StringComparison.OrdinalIgnoreCase);
-
-        if (aofUnsafe && capabilities.Profile == RedisDeploymentProfile.Standard)
-        {
-            issues.Add(new RedisDurabilityIssue(
-                RedisDurabilityIssueKind.MissingAof,
-                "AOF persistence is disabled or appendfsync is 'no', so publisher confirms have " +
-                "no bounded acknowledgement window; enable appendonly yes with appendfsync " +
-                "everysec or always."));
-        }
-
-        if (aofUnsafe
-            && capabilities.Profile == RedisDeploymentProfile.Cluster
-            && !capabilities.PersistenceGovernedByService)
-        {
-            issues.Add(new RedisDurabilityIssue(
-                RedisDurabilityIssueKind.ClusterNonAof,
-                "This self-managed Redis cluster has no AOF durability, so TTL-limited data can " +
-                "be lost on failover; enable appendonly yes with appendfsync everysec or always."));
-        }
-
+        AddProbeFailureIssue(capabilities, issues);
+        AddEvictionIssue(capabilities, issues);
+        AddMissingAofIssue(capabilities, issues);
+        AddClusterNonAofIssue(capabilities, issues);
         return issues;
+    }
+
+    private static void AddProbeFailureIssue(
+        RedisCapabilities capabilities,
+        List<RedisDurabilityIssue> issues)
+    {
+        if (string.IsNullOrWhiteSpace(capabilities.ProbeError))
+        {
+            return;
+        }
+
+        issues.Add(new RedisDurabilityIssue(
+            RedisDurabilityIssueKind.ProbeFailed,
+            $"Capability probe failed ({capabilities.ProbeError}); ensure Redis is reachable " +
+            "before starting or set the durability policy to Warn or Off."));
+    }
+
+    private static void AddEvictionIssue(
+        RedisCapabilities capabilities,
+        List<RedisDurabilityIssue> issues)
+    {
+        if (!RedisCapabilityClassifier.IsUnsafeEvictionPolicy(capabilities.MaxMemoryPolicy))
+        {
+            return;
+        }
+
+        issues.Add(new RedisDurabilityIssue(
+            RedisDurabilityIssueKind.Eviction,
+            $"maxmemory-policy '{capabilities.MaxMemoryPolicy}' may evict durable data; " +
+            "set maxmemory-policy noeviction."));
+    }
+
+    private static bool IsAofUnsafe(RedisCapabilities capabilities) =>
+        capabilities.AofEnabled == false
+        || string.Equals(capabilities.AofFsync, "no", StringComparison.OrdinalIgnoreCase);
+
+    private static void AddMissingAofIssue(
+        RedisCapabilities capabilities,
+        List<RedisDurabilityIssue> issues)
+    {
+        if (!IsAofUnsafe(capabilities)
+            || capabilities.Profile != RedisDeploymentProfile.Standard)
+        {
+            return;
+        }
+
+        issues.Add(new RedisDurabilityIssue(
+            RedisDurabilityIssueKind.MissingAof,
+            "AOF persistence is disabled or appendfsync is 'no', so publisher confirms have " +
+            "no bounded acknowledgement window; enable appendonly yes with appendfsync " +
+            "everysec or always."));
+    }
+
+    private static void AddClusterNonAofIssue(
+        RedisCapabilities capabilities,
+        List<RedisDurabilityIssue> issues)
+    {
+        if (!IsAofUnsafe(capabilities)
+            || capabilities.Profile != RedisDeploymentProfile.Cluster
+            || capabilities.PersistenceGovernedByService)
+        {
+            return;
+        }
+
+        issues.Add(new RedisDurabilityIssue(
+            RedisDurabilityIssueKind.ClusterNonAof,
+            "This self-managed Redis cluster has no AOF durability, so TTL-limited data can " +
+            "be lost on failover; enable appendonly yes with appendfsync everysec or always."));
     }
 
     internal static void Enforce(

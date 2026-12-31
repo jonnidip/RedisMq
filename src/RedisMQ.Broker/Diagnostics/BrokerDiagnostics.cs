@@ -451,59 +451,13 @@ public sealed class BrokerDiagnostics : IDisposable
 
         public IEnumerable<Measurement<long>> Observe()
         {
-            Func<IEnumerable<Measurement<long>>>[] callbacks;
-            lock (_owner._gaugeLock)
-            {
-                callbacks = [.. Callbacks];
-            }
-
+            var callbacks = SnapshotCallbacks();
             Dictionary<string, (long Value, KeyValuePair<string, object?>[] Tags)> sums =
                 new(StringComparer.Ordinal);
 
             foreach (var callback in callbacks)
             {
-                IEnumerable<Measurement<long>> measurements;
-                try
-                {
-                    measurements = callback();
-                }
-                catch
-                {
-                    continue; // one bad source must not blank the whole gauge
-                }
-
-                foreach (var measurement in measurements)
-                {
-                    List<KeyValuePair<string, object?>> tags = [];
-                    foreach (var tag in measurement.Tags)
-                    {
-                        if (tag.Key == InstanceTag)
-                        {
-                            continue;
-                        }
-
-                        tags.Add(tag);
-                    }
-
-                    tags.Add(new KeyValuePair<string, object?>(InstanceTag, _owner.InstanceId));
-                    tags.Sort(static (left, right) => string.CompareOrdinal(left.Key, right.Key));
-                    // Escape both halves: an unescaped join would let a queue name that
-                    // contains '=' or '|' collide with a different tag set and merge two
-                    // gauge series.
-                    var key = string.Join(
-                        '|',
-                        tags.Select(tag =>
-                            $"{Uri.EscapeDataString(tag.Key)}={Uri.EscapeDataString(Convert.ToString(tag.Value, CultureInfo.InvariantCulture) ?? string.Empty)}"));
-
-                    if (sums.TryGetValue(key, out var existing))
-                    {
-                        sums[key] = (existing.Value + measurement.Value, existing.Tags);
-                    }
-                    else
-                    {
-                        sums[key] = (measurement.Value, [.. tags]);
-                    }
-                }
+                CollectMeasurements(callback, sums);
             }
 
             foreach (var sum in sums.Values)
@@ -511,6 +465,78 @@ public sealed class BrokerDiagnostics : IDisposable
                 yield return new Measurement<long>(sum.Value, sum.Tags);
             }
         }
+
+        private Func<IEnumerable<Measurement<long>>>[] SnapshotCallbacks()
+        {
+            lock (_owner._gaugeLock)
+            {
+                return [.. Callbacks];
+            }
+        }
+
+        private void CollectMeasurements(
+            Func<IEnumerable<Measurement<long>>> callback,
+            Dictionary<string, (long Value, KeyValuePair<string, object?>[] Tags)> sums)
+        {
+            IEnumerable<Measurement<long>> measurements;
+            try
+            {
+                measurements = callback();
+            }
+            catch
+            {
+                return; // one bad source must not blank the whole gauge
+            }
+
+            foreach (var measurement in measurements)
+            {
+                AddMeasurement(measurement, sums);
+            }
+        }
+
+        private void AddMeasurement(
+            Measurement<long> measurement,
+            Dictionary<string, (long Value, KeyValuePair<string, object?>[] Tags)> sums)
+        {
+            var tags = BuildTags(measurement);
+            var key = BuildKey(tags);
+
+            if (sums.TryGetValue(key, out var existing))
+            {
+                sums[key] = (existing.Value + measurement.Value, existing.Tags);
+            }
+            else
+            {
+                sums[key] = (measurement.Value, [.. tags]);
+            }
+        }
+
+        private List<KeyValuePair<string, object?>> BuildTags(Measurement<long> measurement)
+        {
+            List<KeyValuePair<string, object?>> tags = [];
+            foreach (var tag in measurement.Tags)
+            {
+                if (tag.Key == InstanceTag)
+                {
+                    continue;
+                }
+
+                tags.Add(tag);
+            }
+
+            tags.Add(new KeyValuePair<string, object?>(InstanceTag, _owner.InstanceId));
+            tags.Sort(static (left, right) => string.CompareOrdinal(left.Key, right.Key));
+            return tags;
+        }
+
+        private static string BuildKey(List<KeyValuePair<string, object?>> tags) =>
+            // Escape both halves: an unescaped join would let a queue name that
+            // contains '=' or '|' collide with a different tag set and merge two
+            // gauge series.
+            string.Join(
+                '|',
+                tags.Select(tag =>
+                    $"{Uri.EscapeDataString(tag.Key)}={Uri.EscapeDataString(Convert.ToString(tag.Value, CultureInfo.InvariantCulture) ?? string.Empty)}"));
     }
 
     private sealed class GaugeHandle : IDisposable

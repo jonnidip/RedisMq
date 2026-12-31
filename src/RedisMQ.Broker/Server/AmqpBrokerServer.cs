@@ -85,10 +85,28 @@ public sealed class AmqpBrokerServer
     public BrokerHealth GetHealth()
     {
         var engineDiagnostics = _engine as IEngineDiagnostics;
-        var engine = engineDiagnostics?.GetEngineHealth()
-                     ?? new EngineHealth("custom", false, null, 0, 0, 0, null, null, null);
-
+        var engine = ResolveEngineHealth(engineDiagnostics);
         var snapshots = engineDiagnostics?.QueueSnapshots() ?? [];
+        var queues = BuildQueueHealth(snapshots);
+        var (live, ready, detail) = ResolveLiveness(engine);
+
+        return new BrokerHealth(
+            live,
+            ready,
+            detail,
+            DateTimeOffset.UtcNow,
+            _runtime.ActiveConnections,
+            _runtime.ActiveChannels,
+            queues,
+            engine);
+    }
+
+    private static EngineHealth ResolveEngineHealth(IEngineDiagnostics? engineDiagnostics) =>
+        engineDiagnostics?.GetEngineHealth()
+        ?? new EngineHealth("custom", false, null, 0, 0, 0, null, null, null);
+
+    private List<QueueSnapshot> BuildQueueHealth(IReadOnlyList<QueueSnapshot> snapshots)
+    {
         Dictionary<(string Vhost, string Queue), long> unacked = [];
         foreach (var entry in _runtime.UnackedSnapshot())
         {
@@ -109,31 +127,25 @@ public sealed class AmqpBrokerServer
 
         // A deleted queue must never leave a stale unacked series in health.
         _runtime.PruneUnacked(liveQueues);
+        return queues;
+    }
 
+    private (bool Live, bool Ready, string? Detail) ResolveLiveness(EngineHealth engine)
+    {
         var started = Volatile.Read(ref _started);
         var live = started && Volatile.Read(ref _acceptFaulted) == 0;
-        var ready = live;
-        string? detail = null;
         if (!live)
         {
-            detail = started ? "listener failed" : "server is not started";
-        }
-        else if (engine.Kind == "redis" && engine.Durable && engine.RedisConnected == false)
-        {
-            // New publishes cannot honour the durability promise while Redis is down.
-            ready = false;
-            detail = engine.LastError ?? "redis disconnected";
+            return (live, live, started ? "listener failed" : "server is not started");
         }
 
-        return new BrokerHealth(
-            live,
-            ready,
-            detail,
-            DateTimeOffset.UtcNow,
-            _runtime.ActiveConnections,
-            _runtime.ActiveChannels,
-            queues,
-            engine);
+        if (engine.Kind == "redis" && engine.Durable && engine.RedisConnected == false)
+        {
+            // New publishes cannot honour the durability promise while Redis is down.
+            return (live, false, engine.LastError ?? "redis disconnected");
+        }
+
+        return (live, true, null);
     }
 
     /// <summary>

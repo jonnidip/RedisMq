@@ -120,23 +120,41 @@ public static class RedisCapabilityProbe
 
     private static void ProbeClusterInfo(IDatabase redis, RedisProbeFacts facts, ref string? probeError)
     {
-        string? clusterInfo = null;
-        var result = TryExecute(redis, "CLUSTER", out var error, "INFO");
-        if (error is null && result is not null && !result.IsNull)
-        {
-            clusterInfo = result.ToString();
-        }
-        else if (error is not null && IsConnectionFailure(error))
-        {
-            probeError ??= Sanitize(error);
-        }
-
+        var clusterInfo = TryGetClusterInfo(redis, ref probeError);
         clusterInfo ??= TryInfoSection(redis, "cluster", ref probeError);
         if (clusterInfo is null)
         {
             return;
         }
 
+        ApplyClusterInfo(clusterInfo, facts);
+    }
+
+    private static string? TryGetClusterInfo(IDatabase redis, ref string? probeError)
+    {
+        var result = TryExecute(redis, "CLUSTER", out var error, "INFO");
+        if (error is not null)
+        {
+            RecordClusterProbeError(error, ref probeError);
+            return null;
+        }
+
+        return ReadClusterInfoResult(result);
+    }
+
+    private static void RecordClusterProbeError(Exception error, ref string? probeError)
+    {
+        if (IsConnectionFailure(error))
+        {
+            probeError ??= Sanitize(error);
+        }
+    }
+
+    private static string? ReadClusterInfoResult(RedisResult? result) =>
+        result is not null && !result.IsNull ? result.ToString() : null;
+
+    private static void ApplyClusterInfo(string clusterInfo, RedisProbeFacts facts)
+    {
         var enabled = ParseEnabled(RedisCapabilityClassifier.TryParseInfo(clusterInfo, "cluster_enabled"));
         if (enabled is not null)
         {
@@ -155,15 +173,7 @@ public static class RedisCapabilityProbe
         var policy = TryExecute(redis, "CONFIG", out var error, "GET", "maxmemory-policy");
         if (error is not null)
         {
-            if (IsConnectionFailure(error))
-            {
-                // A connection failure says nothing about CONFIG being restricted;
-                // leave the fact unknown so the profile is not misclassified.
-                probeError ??= Sanitize(error);
-                return null;
-            }
-
-            return false;
+            return ConfigProbeFailure(error, ref probeError);
         }
 
         bool? accessible = true;
@@ -173,38 +183,54 @@ public static class RedisCapabilityProbe
             facts.MaxMemoryPolicy = facts.MaxMemoryPolicy.Trim().ToLowerInvariant();
         }
 
-        var appendonly = TryExecute(redis, "CONFIG", out var appendonlyError, "GET", "appendonly");
-        if (appendonlyError is null)
+        accessible = ProbeAppendOnlyConfig(redis, facts, accessible, ref probeError);
+        accessible = ProbeAppendFsyncConfig(redis, facts, accessible, ref probeError);
+        return accessible;
+    }
+
+    private static bool? ConfigProbeFailure(Exception error, ref string? probeError)
+    {
+        if (IsConnectionFailure(error))
         {
-            facts.AofEnabled = ParseYesNo(ReadConfigValue(appendonly));
-        }
-        else if (IsConnectionFailure(appendonlyError))
-        {
-            probeError ??= Sanitize(appendonlyError);
-            accessible = null;
-        }
-        else
-        {
-            accessible = false;
+            // A connection failure says nothing about CONFIG being restricted;
+            // leave the fact unknown so the profile is not misclassified.
+            probeError ??= Sanitize(error);
+            return null;
         }
 
-        var appendfsync = TryExecute(
-            redis, "CONFIG", out var fsyncError, "GET", "appendfsync");
-        if (fsyncError is null)
+        return false;
+    }
+
+    private static bool? ProbeAppendOnlyConfig(
+        IDatabase redis,
+        RedisProbeFacts facts,
+        bool? accessible,
+        ref string? probeError)
+    {
+        var appendonly = TryExecute(redis, "CONFIG", out var error, "GET", "appendonly");
+        if (error is not null)
         {
-            var fsync = ReadConfigValue(appendfsync);
-            facts.AofFsync = string.IsNullOrWhiteSpace(fsync) ? null : fsync.Trim().ToLowerInvariant();
-        }
-        else if (IsConnectionFailure(fsyncError))
-        {
-            probeError ??= Sanitize(fsyncError);
-            accessible = null;
-        }
-        else
-        {
-            accessible = false;
+            return ConfigProbeFailure(error, ref probeError);
         }
 
+        facts.AofEnabled = ParseYesNo(ReadConfigValue(appendonly));
+        return accessible;
+    }
+
+    private static bool? ProbeAppendFsyncConfig(
+        IDatabase redis,
+        RedisProbeFacts facts,
+        bool? accessible,
+        ref string? probeError)
+    {
+        var appendfsync = TryExecute(redis, "CONFIG", out var error, "GET", "appendfsync");
+        if (error is not null)
+        {
+            return ConfigProbeFailure(error, ref probeError);
+        }
+
+        var fsync = ReadConfigValue(appendfsync);
+        facts.AofFsync = string.IsNullOrWhiteSpace(fsync) ? null : fsync.Trim().ToLowerInvariant();
         return accessible;
     }
 

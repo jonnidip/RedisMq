@@ -195,7 +195,10 @@ public sealed class ByteWriter
         WriteCompoundFieldValue(value, depth);
     }
 
-    private bool TryWriteIntegralFieldValue(object raw)
+    private bool TryWriteIntegralFieldValue(object raw) =>
+        TryWriteSmallIntegralFieldValue(raw) || TryWriteWideIntegralFieldValue(raw);
+
+    private bool TryWriteSmallIntegralFieldValue(object raw)
     {
         switch (raw)
         {
@@ -219,6 +222,15 @@ public sealed class ByteWriter
                 WriteOctet((byte)'u');
                 WriteUShort(v);
                 return true;
+            default:
+                return false;
+        }
+    }
+
+    private bool TryWriteWideIntegralFieldValue(object raw)
+    {
+        switch (raw)
+        {
             case int v:
                 WriteOctet((byte)'I');
                 WriteLong(v);
