@@ -932,29 +932,16 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
         switch (command.Kind)
         {
             case WriteCommandKind.DeclareQueue:
-                var declaredVhost = command.Vhost ?? string.Empty;
-                var declaredQueue = command.Name ?? string.Empty;
-                await _redis.StreamAddAsync(RedisKeys.TopologyKey(declaredVhost), ToEntries(fields));
-                // Create the queue's consumer group in the same drainer step so a
-                // healthy queue declaration does not enqueue a second barrier command
-                // (a setup burst of 1000 queues would otherwise overflow the bounded
-                // channel). BUSYGROUP is benign and idempotent.
-                await EnsureConsumerGroupAsync(declaredVhost, declaredQueue);
+                await WriteDeclareQueueAsync(command, fields);
                 break;
 
             case WriteCommandKind.DeclareExchange or
                  WriteCommandKind.Bind or WriteCommandKind.Unbind:
-                await _redis.StreamAddAsync(RedisKeys.TopologyKey(command.Vhost ?? string.Empty), ToEntries(fields));
+                await WriteTopologyAsync(command, fields);
                 break;
 
             case WriteCommandKind.Enqueue:
-                var queueKey = RedisKeys.QueueKey(command.Vhost ?? string.Empty, command.Queue ?? string.Empty);
-                var streamId = await _redis.StreamAddAsync(queueKey, ToEntries(fields));
-                lock (_streamIdsLock)
-                {
-                    _streamIds[(command.Vhost ?? string.Empty, command.Queue ?? string.Empty, command.EnvelopeId)] = streamId;
-                }
-
+                await WriteEnqueueAsync(command, fields);
                 break;
 
             case WriteCommandKind.Remove:
@@ -966,9 +953,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
                 break;
 
             case WriteCommandKind.DeleteQueue:
-                await _redis.StreamAddAsync(RedisKeys.TopologyKey(command.Vhost ?? string.Empty), ToEntries(fields));
-                await _redis.KeyDeleteAsync(RedisKeys.QueueKey(command.Vhost ?? string.Empty, command.Queue ?? string.Empty));
-                ForgetQueue(command.Vhost ?? string.Empty, command.Queue ?? string.Empty);
+                await WriteDeleteQueueAsync(command, fields);
                 break;
 
             case WriteCommandKind.EnsureConsumerGroup:
@@ -985,16 +970,54 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
                 break;
 
             case WriteCommandKind.Delta:
-                foreach (var child in command.Batch ?? [])
-                {
-                    await WriteCommandToRedisAsync(child);
-                }
-
+                await WriteBatchAsync(command);
                 break;
 
             default:
                 throw new InvalidOperationException(
                     $"No Redis write handler for command kind {command.Kind}");
+        }
+    }
+
+    private async Task WriteDeclareQueueAsync(WriteCommand command, (string Field, string Value)[] fields)
+    {
+        var vhost = command.Vhost ?? string.Empty;
+        await _redis!.StreamAddAsync(RedisKeys.TopologyKey(vhost), ToEntries(fields));
+        // Create the queue's consumer group in the same drainer step so a
+        // healthy queue declaration does not enqueue a second barrier command
+        // (a setup burst of 1000 queues would otherwise overflow the bounded
+        // channel). BUSYGROUP is benign and idempotent.
+        await EnsureConsumerGroupAsync(vhost, command.Name ?? string.Empty);
+    }
+
+    private async Task WriteTopologyAsync(WriteCommand command, (string Field, string Value)[] fields) =>
+        await _redis!.StreamAddAsync(RedisKeys.TopologyKey(command.Vhost ?? string.Empty), ToEntries(fields));
+
+    private async Task WriteEnqueueAsync(WriteCommand command, (string Field, string Value)[] fields)
+    {
+        var vhost = command.Vhost ?? string.Empty;
+        var queue = command.Queue ?? string.Empty;
+        var streamId = await _redis!.StreamAddAsync(RedisKeys.QueueKey(vhost, queue), ToEntries(fields));
+        lock (_streamIdsLock)
+        {
+            _streamIds[(vhost, queue, command.EnvelopeId)] = streamId;
+        }
+    }
+
+    private async Task WriteDeleteQueueAsync(WriteCommand command, (string Field, string Value)[] fields)
+    {
+        var vhost = command.Vhost ?? string.Empty;
+        var queue = command.Queue ?? string.Empty;
+        await _redis!.StreamAddAsync(RedisKeys.TopologyKey(vhost), ToEntries(fields));
+        await _redis.KeyDeleteAsync(RedisKeys.QueueKey(vhost, queue));
+        ForgetQueue(vhost, queue);
+    }
+
+    private async Task WriteBatchAsync(WriteCommand command)
+    {
+        foreach (var child in command.Batch ?? [])
+        {
+            await WriteCommandToRedisAsync(child);
         }
     }
 
@@ -1163,7 +1186,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
         for (var i = 0; i < result.Length; i++)
         {
             var entry = result[i]; // RedisResult: [id, [field1, value1, field2, value2, ...]]
-            var id = (string)entry[0]!;
+            _ = (string)entry[0]!;
             var fields = (string[])entry[1]!;
             var dict = new Dictionary<string, string>(StringComparer.Ordinal);
             for (var j = 0; j < fields.Length; j += 2)
@@ -1177,49 +1200,19 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
             switch (kind)
             {
                 case nameof(WriteCommandKind.DeclareExchange):
-                    _memory.DeclareExchange(new ExchangeInfo(
-                        vhost,
-                        dict.GetValueOrDefault("exchange") ?? string.Empty,
-                        dict.GetValueOrDefault("type") ?? string.Empty,
-                        WriteCommand.ParseFlag(dict.GetValueOrDefault("durable")),
-                        WriteCommand.ParseFlag(dict.GetValueOrDefault("auto-delete")),
-                        WriteCommand.ParseFlag(dict.GetValueOrDefault("internal"))));
+                    ReplayDeclareExchange(vhost, dict);
                     break;
 
                 case nameof(WriteCommandKind.DeclareQueue):
-                    _memory.DeclareQueue(new QueueInfo(
-                        vhost,
-                        dict.GetValueOrDefault("queue") ?? string.Empty,
-                        WriteCommand.ParseFlag(dict.GetValueOrDefault("durable")),
-                        WriteCommand.ParseFlag(dict.GetValueOrDefault("exclusive")),
-                        WriteCommand.ParseFlag(dict.GetValueOrDefault("auto-delete")),
-                        int.TryParse(dict.GetValueOrDefault("x-expires"), out var ex)
-                            ? TimeSpan.FromMilliseconds(ex)
-                            : null,
-                        int.TryParse(dict.GetValueOrDefault("x-max-length"), out var ml) ? ml : null,
-                        dict.GetValueOrDefault("x-dead-letter-exchange"),
-                        dict.GetValueOrDefault("x-dead-letter-routing-key"),
-                        int.TryParse(dict.GetValueOrDefault("x-delivery-limit"), out var dl) ? dl : null,
-                        dict.GetValueOrDefault("x-overflow") == "reject-publish"
-                            ? QueueOverflow.RejectPublish
-                            : QueueOverflow.DropHead));
+                    ReplayDeclareQueue(vhost, dict);
                     break;
 
                 case nameof(WriteCommandKind.Bind):
-                    _memory.Bind(
-                        vhost,
-                        dict.GetValueOrDefault("exchange") ?? string.Empty,
-                        dict.GetValueOrDefault("queue") ?? string.Empty,
-                        dict.GetValueOrDefault("routing-key") ?? string.Empty,
-                        WriteCommand.DecodeArguments(dict.GetValueOrDefault("arguments")));
+                    ReplayBind(vhost, dict);
                     break;
 
                 case nameof(WriteCommandKind.Unbind):
-                    _memory.Unbind(
-                        vhost,
-                        dict.GetValueOrDefault("exchange") ?? string.Empty,
-                        dict.GetValueOrDefault("queue") ?? string.Empty,
-                        dict.GetValueOrDefault("routing-key") ?? string.Empty);
+                    ReplayUnbind(vhost, dict);
                     break;
 
                 case nameof(WriteCommandKind.DeleteQueue):
@@ -1228,6 +1221,52 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
             }
         }
     }
+
+    private void ReplayDeclareExchange(string vhost, Dictionary<string, string> dict) =>
+        _memory.DeclareExchange(new ExchangeInfo(
+            vhost,
+            dict.GetValueOrDefault("exchange") ?? string.Empty,
+            dict.GetValueOrDefault("type") ?? string.Empty,
+            WriteCommand.ParseFlag(dict.GetValueOrDefault("durable")),
+            WriteCommand.ParseFlag(dict.GetValueOrDefault("auto-delete")),
+            WriteCommand.ParseFlag(dict.GetValueOrDefault("internal"))));
+
+    private void ReplayDeclareQueue(string vhost, Dictionary<string, string> dict) =>
+        _memory.DeclareQueue(new QueueInfo(
+            vhost,
+            dict.GetValueOrDefault("queue") ?? string.Empty,
+            WriteCommand.ParseFlag(dict.GetValueOrDefault("durable")),
+            WriteCommand.ParseFlag(dict.GetValueOrDefault("exclusive")),
+            WriteCommand.ParseFlag(dict.GetValueOrDefault("auto-delete")),
+            ParseOptionalExpiration(dict.GetValueOrDefault("x-expires")),
+            ParseOptionalInt(dict.GetValueOrDefault("x-max-length")),
+            dict.GetValueOrDefault("x-dead-letter-exchange"),
+            dict.GetValueOrDefault("x-dead-letter-routing-key"),
+            ParseOptionalInt(dict.GetValueOrDefault("x-delivery-limit")),
+            dict.GetValueOrDefault("x-overflow") == "reject-publish"
+                ? QueueOverflow.RejectPublish
+                : QueueOverflow.DropHead));
+
+    private void ReplayBind(string vhost, Dictionary<string, string> dict) =>
+        _memory.Bind(
+            vhost,
+            dict.GetValueOrDefault("exchange") ?? string.Empty,
+            dict.GetValueOrDefault("queue") ?? string.Empty,
+            dict.GetValueOrDefault("routing-key") ?? string.Empty,
+            WriteCommand.DecodeArguments(dict.GetValueOrDefault("arguments")));
+
+    private void ReplayUnbind(string vhost, Dictionary<string, string> dict) =>
+        _memory.Unbind(
+            vhost,
+            dict.GetValueOrDefault("exchange") ?? string.Empty,
+            dict.GetValueOrDefault("queue") ?? string.Empty,
+            dict.GetValueOrDefault("routing-key") ?? string.Empty);
+
+    private static int? ParseOptionalInt(string? text) =>
+        int.TryParse(text, out var value) ? value : null;
+
+    private static TimeSpan? ParseOptionalExpiration(string? text) =>
+        int.TryParse(text, out var value) ? TimeSpan.FromMilliseconds(value) : null;
 
     /// <summary>
     /// Rebuilds one queue's ready buffer and collapses crash-window duplicates:

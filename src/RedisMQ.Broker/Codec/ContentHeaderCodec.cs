@@ -81,20 +81,20 @@ public static class ContentHeaderCodec
                 "basic property list this codec speaks");
         }
 
-        var contentType = FlagSet(flags, FlagContentType) ? reader.ReadShortstr() : null;
-        var contentEncoding = FlagSet(flags, FlagContentEncoding) ? reader.ReadShortstr() : null;
+        var contentType = ReadShortstrIf(ref reader, flags, FlagContentType);
+        var contentEncoding = ReadShortstrIf(ref reader, flags, FlagContentEncoding);
         var headers = ReadHeaders(ref reader, flags);
-        byte? deliveryMode = FlagSet(flags, FlagDeliveryMode) ? reader.ReadOctet() : null;
-        byte? priority = FlagSet(flags, FlagPriority) ? reader.ReadOctet() : null;
-        var correlationId = FlagSet(flags, FlagCorrelationId) ? reader.ReadShortstr() : null;
-        var replyTo = FlagSet(flags, FlagReplyTo) ? reader.ReadShortstr() : null;
-        var expiration = FlagSet(flags, FlagExpiration) ? reader.ReadShortstr() : null;
-        var messageId = FlagSet(flags, FlagMessageId) ? reader.ReadShortstr() : null;
-        DateTimeOffset? timestamp = FlagSet(flags, FlagTimestamp) ? reader.ReadTimestamp() : null;
-        var type = FlagSet(flags, FlagType) ? reader.ReadShortstr() : null;
-        var userId = FlagSet(flags, FlagUserId) ? reader.ReadShortstr() : null;
-        var appId = FlagSet(flags, FlagAppId) ? reader.ReadShortstr() : null;
-        var clusterId = FlagSet(flags, FlagClusterId) ? reader.ReadShortstr() : null;
+        var deliveryMode = ReadOctetIf(ref reader, flags, FlagDeliveryMode);
+        var priority = ReadOctetIf(ref reader, flags, FlagPriority);
+        var correlationId = ReadShortstrIf(ref reader, flags, FlagCorrelationId);
+        var replyTo = ReadShortstrIf(ref reader, flags, FlagReplyTo);
+        var expiration = ReadShortstrIf(ref reader, flags, FlagExpiration);
+        var messageId = ReadShortstrIf(ref reader, flags, FlagMessageId);
+        var timestamp = ReadTimestampIf(ref reader, flags, FlagTimestamp);
+        var type = ReadShortstrIf(ref reader, flags, FlagType);
+        var userId = ReadShortstrIf(ref reader, flags, FlagUserId);
+        var appId = ReadShortstrIf(ref reader, flags, FlagAppId);
+        var clusterId = ReadShortstrIf(ref reader, flags, FlagClusterId);
 
         return new ContentHeader(
             classId,
@@ -125,94 +125,74 @@ public static class ContentHeaderCodec
         writer.WriteLongLong(bodySize);
         writer.WriteUShort(flags);
 
-        if (properties.ContentType is not null)
-        {
-            writer.WriteShortstr(properties.ContentType);
-        }
-
-        if (properties.ContentEncoding is not null)
-        {
-            writer.WriteShortstr(properties.ContentEncoding);
-        }
-
+        WriteShortstrIfPresent(writer, properties.ContentType);
+        WriteShortstrIfPresent(writer, properties.ContentEncoding);
         if (properties.Headers is not null)
         {
             writer.WriteFieldTable(properties.Headers);
         }
 
-        if (properties.DeliveryMode is not null)
-        {
-            writer.WriteOctet(properties.DeliveryMode.Value);
-        }
-
-        if (properties.Priority is not null)
-        {
-            writer.WriteOctet(properties.Priority.Value);
-        }
-
-        if (properties.CorrelationId is not null)
-        {
-            writer.WriteShortstr(properties.CorrelationId);
-        }
-
-        if (properties.ReplyTo is not null)
-        {
-            writer.WriteShortstr(properties.ReplyTo);
-        }
-
-        if (properties.Expiration is not null)
-        {
-            writer.WriteShortstr(properties.Expiration);
-        }
-
-        if (properties.MessageId is not null)
-        {
-            writer.WriteShortstr(properties.MessageId);
-        }
-
+        WriteOctetIfPresent(writer, properties.DeliveryMode);
+        WriteOctetIfPresent(writer, properties.Priority);
+        WriteShortstrIfPresent(writer, properties.CorrelationId);
+        WriteShortstrIfPresent(writer, properties.ReplyTo);
+        WriteShortstrIfPresent(writer, properties.Expiration);
+        WriteShortstrIfPresent(writer, properties.MessageId);
         if (properties.Timestamp is not null)
         {
             writer.WriteTimestamp(properties.Timestamp.Value);
         }
 
-        if (properties.Type is not null)
-        {
-            writer.WriteShortstr(properties.Type);
-        }
-
-        if (properties.UserId is not null)
-        {
-            writer.WriteShortstr(properties.UserId);
-        }
-
-        if (properties.AppId is not null)
-        {
-            writer.WriteShortstr(properties.AppId);
-        }
-
-        if (properties.ClusterId is not null)
-        {
-            writer.WriteShortstr(properties.ClusterId);
-        }
+        WriteShortstrIfPresent(writer, properties.Type);
+        WriteShortstrIfPresent(writer, properties.UserId);
+        WriteShortstrIfPresent(writer, properties.AppId);
+        WriteShortstrIfPresent(writer, properties.ClusterId);
     }
 
     private static bool FlagSet(ushort flags, ushort flag) => (flags & flag) != 0;
 
+    private static string? ReadShortstrIf(ref ByteReader reader, ushort flags, ushort flag) =>
+        FlagSet(flags, flag) ? reader.ReadShortstr() : null;
+
+    private static byte? ReadOctetIf(ref ByteReader reader, ushort flags, ushort flag) =>
+        FlagSet(flags, flag) ? reader.ReadOctet() : null;
+
+    private static DateTimeOffset? ReadTimestampIf(ref ByteReader reader, ushort flags, ushort flag) =>
+        FlagSet(flags, flag) ? reader.ReadTimestamp() : null;
+
+    private static void WriteShortstrIfPresent(ByteWriter writer, string? value)
+    {
+        if (value is not null)
+        {
+            writer.WriteShortstr(value);
+        }
+    }
+
+    private static void WriteOctetIfPresent(ByteWriter writer, byte? value)
+    {
+        if (value is not null)
+        {
+            writer.WriteOctet(value.Value);
+        }
+    }
+
+    private static ushort FlagIfPresent(object? value, ushort flag) => value is null ? (ushort)0 : flag;
+
     private static ushort FlagsOf(ContentProperties properties) => (ushort)(
-        (properties.ContentType is null ? 0 : FlagContentType)
-        | (properties.ContentEncoding is null ? 0 : FlagContentEncoding)
-        | (properties.Headers is null ? 0 : FlagHeaders)
-        | (properties.DeliveryMode is null ? 0 : FlagDeliveryMode)
-        | (properties.Priority is null ? 0 : FlagPriority)
-        | (properties.CorrelationId is null ? 0 : FlagCorrelationId)
-        | (properties.ReplyTo is null ? 0 : FlagReplyTo)
-        | (properties.Expiration is null ? 0 : FlagExpiration)
-        | (properties.MessageId is null ? 0 : FlagMessageId)
-        | (properties.Timestamp is null ? 0 : FlagTimestamp)
-        | (properties.Type is null ? 0 : FlagType)
-        | (properties.UserId is null ? 0 : FlagUserId)
-        | (properties.AppId is null ? 0 : FlagAppId)
-        | (properties.ClusterId is null ? 0 : FlagClusterId));
+        FlagIfPresent(properties.ContentType, FlagContentType)
+        | FlagIfPresent(properties.ContentEncoding, FlagContentEncoding)
+        | FlagIfPresent(properties.Headers, FlagHeaders)
+        | FlagIfPresent(properties.DeliveryMode, FlagDeliveryMode)
+        | FlagIfPresent(properties.Priority, FlagPriority)
+        | FlagIfPresent(properties.CorrelationId, FlagCorrelationId)
+        | FlagIfPresent(properties.ReplyTo, FlagReplyTo)
+        | FlagIfPresent(properties.Expiration, FlagExpiration)
+        | FlagIfPresent(properties.MessageId, FlagMessageId)
+        | FlagIfPresent(properties.Timestamp, FlagTimestamp)
+        | FlagIfPresent(properties.Type, FlagType)
+        | FlagIfPresent(properties.UserId, FlagUserId)
+        | FlagIfPresent(properties.AppId, FlagAppId)
+        | FlagIfPresent(properties.ClusterId, FlagClusterId));
 
     private static FieldTable? ReadHeaders(ref ByteReader reader, ushort flags)
     {

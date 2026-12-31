@@ -196,98 +196,138 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
             new TagList { { "listener", _listenerKind } });
         try
         {
-            if (await RunHandshakeAsync(ct))
-            {
-                StartConsumerTimeoutMonitor();
-                await RunFrameLoopAsync(ct);
-            }
-
-            // A server-initiated close waits for the client's close-ok (RabbitMQ's
-            // closing state); a client-initiated close already sent ours.
-            if (_state == ConnectionState.ClosingByServer)
-            {
-                await WaitForCloseOkAsync(ct);
-            }
+            await RunSessionAsync(ct);
         }
-        catch (OperationCanceledException) when (_heartbeatCts.IsCancellationRequested && _watchdog?.TimedOut == true)
+        catch (Exception ex) when (IsHandledRunException(ex))
+        {
+            await HandleRunExceptionAsync(ex, cancellationToken, ct);
+        }
+        finally
+        {
+            await CleanupConnectionAsync();
+        }
+    }
+
+    private static bool IsHandledRunException(Exception exception) =>
+        exception is OperationCanceledException
+            or AmqpProtocolException
+            or AmqpDecodeException
+            or AmqpEncodeException
+            or IOException;
+
+    private async Task RunSessionAsync(CancellationToken ct)
+    {
+        if (await RunHandshakeAsync(ct))
+        {
+            StartConsumerTimeoutMonitor();
+            await RunFrameLoopAsync(ct);
+        }
+
+        // A server-initiated close waits for the client's close-ok (RabbitMQ's
+        // closing state); a client-initiated close already sent ours.
+        if (_state == ConnectionState.ClosingByServer)
+        {
+            await WaitForCloseOkAsync(ct);
+        }
+    }
+
+    private async Task HandleRunExceptionAsync(
+        Exception exception,
+        CancellationToken cancellationToken,
+        CancellationToken ct)
+    {
+        switch (exception)
+        {
+            case OperationCanceledException:
+                // Stopped externally (server shutdown, transport completion), by a
+                // heartbeat silence, or by the handshake deadline. Only external
+                // cancellation is an error for the closed-reason tag.
+                _closeReason = ClassifyCancellation(cancellationToken);
+                break;
+
+            case AmqpProtocolException protocol:
+                // Frame-layer hard error: frame-error close carrying the decoder's message.
+                await SendErrorCloseAsync(
+                    AmqpConstants.FrameError, "FRAME_ERROR - " + protocol.Message, ct);
+                break;
+
+            case AmqpDecodeException decode:
+                await SendErrorCloseAsync(
+                    AmqpConstants.SyntaxError, "SYNTAX_ERROR - " + decode.Message, ct);
+                break;
+
+            case AmqpEncodeException encode:
+                await SendErrorCloseAsync(
+                    AmqpConstants.InternalError, "INTERNAL_ERROR - " + encode.Message, ct);
+                break;
+
+            case IOException:
+                // Transport faulted mid-wait/write; nothing left to say on it.
+                _closeReason = "error";
+                break;
+        }
+    }
+
+    private string ClassifyCancellation(CancellationToken cancellationToken)
+    {
+        if (_heartbeatCts.IsCancellationRequested && _watchdog?.TimedOut == true)
         {
             // Heartbeat silence: RabbitMQ closes the socket without a close frame.
-            _closeReason = "heartbeat";
+            return "heartbeat";
         }
-        catch (OperationCanceledException) when (_handshakeCts.IsCancellationRequested
-            && !cancellationToken.IsCancellationRequested)
+
+        if (_handshakeCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             // A peer that stalls anywhere before connection.open-ok (protocol header,
             // start-ok, tune-ok or open) holds a socket and a read buffer without ever
             // authenticating. Drop it like a heartbeat-silent connection: no close frame.
-            _closeReason = "handshake";
+            return "handshake";
         }
-        catch (OperationCanceledException)
+
+        return cancellationToken.IsCancellationRequested ? _closeReason : "error";
+    }
+
+    private async Task SendErrorCloseAsync(ushort replyCode, string replyText, CancellationToken ct)
+    {
+        _closeReason = "error";
+        await SendCloseReplyThenCompleteAsync(replyCode, replyText, ct);
+    }
+
+    private async Task CleanupConnectionAsync()
+    {
+        // Connection end sweeps the survivors: every live channel's consumers die
+        // and requeue their unacked deliveries (RabbitMQ's connection-cleanup).
+        foreach (var channel in _channels.Values)
         {
-            // Stopped externally (server shutdown, transport completion). A cancellation
-            // the server did not ask for is an error for the closed-reason tag.
-            if (!cancellationToken.IsCancellationRequested)
-            {
-                _closeReason = "error";
-            }
+            channel.MarkClosed("connection");
         }
-        catch (AmqpProtocolException ex)
+
+        if (!_disposed)
         {
-            // Frame-layer hard error: frame-error close carrying the decoder's message.
-            _closeReason = "error";
-            await SendCloseReplyThenCompleteAsync(AmqpConstants.FrameError, "FRAME_ERROR - " + ex.Message, ct);
-        }
-        catch (AmqpDecodeException ex)
-        {
-            _closeReason = "error";
-            await SendCloseReplyThenCompleteAsync(AmqpConstants.SyntaxError, "SYNTAX_ERROR - " + ex.Message, ct);
-        }
-        catch (AmqpEncodeException ex)
-        {
-            _closeReason = "error";
-            await SendCloseReplyThenCompleteAsync(AmqpConstants.InternalError, "INTERNAL_ERROR - " + ex.Message, ct);
-        }
-        catch (IOException)
-        {
-            // Transport faulted mid-wait/write; nothing left to say on it.
-            _closeReason = "error";
-        }
-        finally
-        {
-            // Connection end sweeps the survivors: every live channel's consumers die
-            // and requeue their unacked deliveries (RabbitMQ's connection-cleanup).
             foreach (var channel in _channels.Values)
             {
-                channel.MarkClosed("connection");
+                channel.TearDownActiveConsumers();
             }
 
-            if (!_disposed)
-            {
-                foreach (var channel in _channels.Values)
-                {
-                    channel.TearDownActiveConsumers();
-                }
-
-                // Reconcile exclusive/auto-delete queue ownership on connection end.
-                Routes.ReconcileConnection(_connectionId);
-            }
-
-            _runtime.ConnectionClosed();
-            _diagnostics.Count(
-                _diagnostics.ConnectionsClosed,
-                new TagList { { "reason", _closeReason } });
-            if (_closeReason is not ("auth_refused" or "vhost_refused" or "heartbeat" or "error")
-                && _diagnostics.IsLogEnabled(BrokerLogLevel.Information))
-            {
-                _diagnostics.WriteLog(
-                    BrokerLogLevel.Information,
-                    BrokerLogEvent.ConnectionClosed,
-                    "connection closed",
-                    data: [new KeyValuePair<string, object?>("reason", _closeReason)]);
-            }
-
-            await DisposeAsync();
+            // Reconcile exclusive/auto-delete queue ownership on connection end.
+            Routes.ReconcileConnection(_connectionId);
         }
+
+        _runtime.ConnectionClosed();
+        _diagnostics.Count(
+            _diagnostics.ConnectionsClosed,
+            new TagList { { "reason", _closeReason } });
+        if (_closeReason is not ("auth_refused" or "vhost_refused" or "heartbeat" or "error")
+            && _diagnostics.IsLogEnabled(BrokerLogLevel.Information))
+        {
+            _diagnostics.WriteLog(
+                BrokerLogLevel.Information,
+                BrokerLogEvent.ConnectionClosed,
+                "connection closed",
+                data: [new KeyValuePair<string, object?>("reason", _closeReason)]);
+        }
+
+        await DisposeAsync();
     }
 
     /// <summary>Completes the transport and stops the timers. Concurrent calls are safe.</summary>
@@ -956,45 +996,11 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
     /// without inventing an outcome.</summary>
     private async Task<ConfirmOutcome> ProcessConfirmAsync(PendingConfirm confirm, CancellationToken ct)
     {
-        bool ack;
-        var timedOut = false;
-        try
-        {
-            if (confirm.Receipts.Count == 0)
-            {
-                ack = true; // nothing to persist (unroutable): it is handled by turn order
-            }
-            else
-            {
-                var pending = new Task<bool>[confirm.Receipts.Count];
-                for (var index = 0; index < pending.Length; index++)
-                {
-                    pending[index] = confirm.Receipts[index].Durable.AsTask();
-                }
-
-                var results = await Task.WhenAll(pending).WaitAsync(_options.ConfirmTimeout, ct);
-                ack = Array.TrueForAll(results, static durable => durable);
-            }
-        }
-        catch (TimeoutException)
-        {
-            ack = false;
-            timedOut = true;
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw; // teardown: discard rather than answer
-        }
-        catch
-        {
-            ack = false; // faulted receipt: never a false ack
-        }
+        var (ack, timedOut) = await AwaitConfirmReceiptsAsync(confirm, ct);
 
         // Liveness: channels are retired and re-created under the same number, so the
         // entry is only valid for the same live context it was created on.
-        if (!_channels.TryGetValue(confirm.ChannelNumber, out var current)
-            || !ReferenceEquals(current, confirm.Channel)
-            || !current.IsOpen)
+        if (!IsConfirmChannelLive(confirm))
         {
             return ConfirmOutcome.Dropped;
         }
@@ -1002,6 +1008,59 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
         var outcome = timedOut
             ? ConfirmOutcome.Timeout
             : ack ? ConfirmOutcome.Ack : ConfirmOutcome.Nack;
+        RecordConfirmOutcome(confirm, outcome);
+
+        if (confirm.ReturnFirst is { } returned)
+        {
+            confirm.Channel.ScheduleConfirmReturn(returned);
+        }
+
+        confirm.Channel.ScheduleConfirmResult(confirm.Sequence, ack);
+        await confirm.Channel.FlushWriterChainAsync(ct);
+        return outcome;
+    }
+
+    private async Task<(bool Ack, bool TimedOut)> AwaitConfirmReceiptsAsync(
+        PendingConfirm confirm,
+        CancellationToken ct)
+    {
+        try
+        {
+            if (confirm.Receipts.Count == 0)
+            {
+                return (true, false); // nothing to persist (unroutable): it is handled by turn order
+            }
+
+            var pending = new Task<bool>[confirm.Receipts.Count];
+            for (var index = 0; index < pending.Length; index++)
+            {
+                pending[index] = confirm.Receipts[index].Durable.AsTask();
+            }
+
+            var results = await Task.WhenAll(pending).WaitAsync(_options.ConfirmTimeout, ct);
+            return (Array.TrueForAll(results, static durable => durable), false);
+        }
+        catch (TimeoutException)
+        {
+            return (false, true);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw; // teardown: discard rather than answer
+        }
+        catch
+        {
+            return (false, false); // faulted receipt: never a false ack
+        }
+    }
+
+    private bool IsConfirmChannelLive(PendingConfirm confirm) =>
+        _channels.TryGetValue(confirm.ChannelNumber, out var current)
+        && ReferenceEquals(current, confirm.Channel)
+        && current.IsOpen;
+
+    private void RecordConfirmOutcome(PendingConfirm confirm, ConfirmOutcome outcome)
+    {
         var outcomeName = outcome switch
         {
             ConfirmOutcome.Ack => "ack",
@@ -1023,29 +1082,17 @@ public sealed class WireConnection : IAsyncDisposable, IChannelDeliveryHost
         if ((outcome is ConfirmOutcome.Nack or ConfirmOutcome.Timeout)
             && _diagnostics.IsLogEnabled(BrokerLogLevel.Warning))
         {
+            var timedOut = outcome is ConfirmOutcome.Timeout;
             _diagnostics.WriteLog(
                 BrokerLogLevel.Warning,
-                outcome is ConfirmOutcome.Timeout
-                    ? BrokerLogEvent.ConfirmTimeout
-                    : BrokerLogEvent.ConfirmNack,
-                outcome is ConfirmOutcome.Timeout
-                    ? "publish confirm timed out"
-                    : "publish confirm refused",
+                timedOut ? BrokerLogEvent.ConfirmTimeout : BrokerLogEvent.ConfirmNack,
+                timedOut ? "publish confirm timed out" : "publish confirm refused",
                 data:
                 [
                     new KeyValuePair<string, object?>("sequence", confirm.Sequence),
                     new KeyValuePair<string, object?>("channel", confirm.ChannelNumber),
                 ]);
         }
-
-        if (confirm.ReturnFirst is { } returned)
-        {
-            confirm.Channel.ScheduleConfirmReturn(returned);
-        }
-
-        confirm.Channel.ScheduleConfirmResult(confirm.Sequence, ack);
-        await confirm.Channel.FlushWriterChainAsync(ct);
-        return outcome;
     }
 
     /// <summary>Sends the server's channel.close for a soft error; the channel stays

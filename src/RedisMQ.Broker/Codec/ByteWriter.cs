@@ -187,64 +187,92 @@ public sealed class ByteWriter
             throw new AmqpEncodeException("Uninitialized field value (default): build values with the FieldValue factories");
         }
 
+        if (TryWriteIntegralFieldValue(raw) || TryWriteOtherFieldValue(raw))
+        {
+            return;
+        }
+
+        WriteCompoundFieldValue(value, depth);
+    }
+
+    private bool TryWriteIntegralFieldValue(object raw)
+    {
         switch (raw)
         {
             case bool bit:
                 WriteOctet((byte)'t');
                 WriteOctet(bit ? (byte)1 : (byte)0);
-                break;
+                return true;
             case sbyte v:
                 WriteOctet((byte)'b');
                 WriteOctet((byte)v);
-                break;
+                return true;
             case byte v:
                 WriteOctet((byte)'B');
                 WriteOctet(v);
-                break;
+                return true;
             case short v:
                 WriteOctet((byte)'s');
                 WriteShort(v);
-                break;
+                return true;
             case ushort v:
                 WriteOctet((byte)'u');
                 WriteUShort(v);
-                break;
+                return true;
             case int v:
                 WriteOctet((byte)'I');
                 WriteLong(v);
-                break;
+                return true;
             case long v:
                 WriteOctet((byte)'l');
                 WriteLongLong(v);
-                break;
+                return true;
             case ulong v:
                 WriteOctet((byte)'L');
                 WriteLongLong(unchecked((long)v));
-                break;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private bool TryWriteOtherFieldValue(object raw)
+    {
+        switch (raw)
+        {
             case float v:
                 WriteOctet((byte)'f');
                 WriteSingle(v);
-                break;
+                return true;
             case double v:
                 WriteOctet((byte)'d');
                 WriteDouble(v);
-                break;
+                return true;
             case decimal v:
                 WriteOctet((byte)'D');
                 WriteDecimal(v);
-                break;
+                return true;
             case string v:
                 WriteOctet((byte)'S');
                 WriteLongstr(Encoding.UTF8.GetBytes(v));
-                break;
+                return true;
             case byte[] v:
                 WriteOctet((byte)'x');
                 WriteLongstr(v);
-                break;
+                return true;
             case DateTimeOffset v:
                 WriteOctet((byte)'T');
                 WriteTimestamp(v);
-                break;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private void WriteCompoundFieldValue(FieldValue value, int depth)
+    {
+        switch (value.Raw)
+        {
             case FieldTable v:
                 WriteOctet((byte)'F');
                 WriteFieldTableBody(v, depth + 1);

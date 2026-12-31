@@ -472,38 +472,53 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
             return false; // no message headers to match against
         }
 
-        // Extract x-match from binding args
-        var matchAll = bindingArgs.TryGetValue("x-match", out var xMatchVal)
-                       && xMatchVal.TypeLetter == 'S'
-                       && xMatchVal.Raw is string xMatchRaw
-                       && xMatchRaw == "any";
+        return IsMatchAny(bindingArgs)
+            ? MatchesAny(bindingArgs, messageHeaders)
+            : MatchesAll(bindingArgs, messageHeaders);
+    }
 
-        if (matchAll)
+    private static bool IsMatchAny(FieldTable bindingArgs) =>
+        bindingArgs.TryGetValue("x-match", out var xMatchVal)
+        && xMatchVal.TypeLetter == 'S'
+        && xMatchVal.Raw is string xMatchRaw
+        && xMatchRaw == "any";
+
+    private static bool MatchesAny(FieldTable bindingArgs, FieldTable messageHeaders)
+    {
+        // any: at least one binding arg must match a message header
+        foreach (var kv in bindingArgs)
         {
-            // any: at least one binding arg must match a message header
-            foreach (var kv in bindingArgs)
+            if (kv.Key == "x-match")
             {
-                if (kv.Key == "x-match") continue;
-                if (messageHeaders.TryGetValue(kv.Key, out var msgVal) && msgVal.Equals(kv.Value))
-                {
-                    return true;
-                }
+                continue;
             }
-            return false;
+
+            if (messageHeaders.TryGetValue(kv.Key, out var msgVal) && msgVal.Equals(kv.Value))
+            {
+                return true;
+            }
         }
-        else
+
+        return false;
+    }
+
+    private static bool MatchesAll(FieldTable bindingArgs, FieldTable messageHeaders)
+    {
+        // all: every binding arg must be present and equal in message headers
+        foreach (var kv in bindingArgs)
         {
-            // all: every binding arg must be present and equal in message headers
-            foreach (var kv in bindingArgs)
+            if (kv.Key == "x-match")
             {
-                if (kv.Key == "x-match") continue;
-                if (!messageHeaders.TryGetValue(kv.Key, out var msgVal) || !msgVal.Equals(kv.Value))
-                {
-                    return false;
-                }
+                continue;
             }
-            return true;
+
+            if (!messageHeaders.TryGetValue(kv.Key, out var msgVal) || !msgVal.Equals(kv.Value))
+            {
+                return false;
+            }
         }
+
+        return true;
     }
 
     /// <summary>The declared queue names of a vhost, most-helpful for engine-state
@@ -1071,17 +1086,26 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
 
         foreach (var entry in entries)
         {
-            if (entry.Raw is FieldTable table
-                && table.TryGetValue("queue", out var deathQueue)
-                && deathQueue.Raw as string == queue
-                && table.TryGetValue("reason", out var deathReason)
-                && deathReason.Raw as string == reason)
+            if (IsDeathFor(entry, queue, reason))
             {
                 return true;
             }
         }
 
         return false;
+    }
+
+    private static bool IsDeathFor(FieldValue value, string queue, string reason)
+    {
+        if (value.Raw is not FieldTable table)
+        {
+            return false;
+        }
+
+        return table.TryGetValue("queue", out var deathQueue)
+            && deathQueue.Raw as string == queue
+            && table.TryGetValue("reason", out var deathReason)
+            && deathReason.Raw as string == reason;
     }
 
     /// <summary>
@@ -1098,50 +1122,12 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
         string reason,
         DateTimeOffset now)
     {
-        var headers = new FieldTable();
-        if (properties.Headers is not null)
-        {
-            foreach (var (key, value) in properties.Headers)
-            {
-                headers.Add(key, value);
-            }
-        }
-
-        List<FieldValue> deaths = [];
-        if (headers.TryGetValue("x-death", out var existing) && existing.Raw is FieldValue[] entries)
-        {
-            deaths.AddRange(entries);
-        }
-
-        var match = -1;
-        for (var index = 0; index < deaths.Count; index++)
-        {
-            if (deaths[index].Raw is FieldTable table
-                && table.TryGetValue("queue", out var deathQueue)
-                && deathQueue.Raw as string == queue
-                && table.TryGetValue("reason", out var deathReason)
-                && deathReason.Raw as string == reason)
-            {
-                match = index;
-                break;
-            }
-        }
-
+        var headers = CloneTable(properties.Headers);
+        var deaths = ReadDeaths(headers);
+        var match = FindDeath(deaths, queue, reason);
         if (match >= 0)
         {
-            var updated = new FieldTable();
-            foreach (var (key, value) in (FieldTable)deaths[match].Raw!)
-            {
-                updated.Add(key, value);
-            }
-
-            var count = updated.TryGetValue("count", out var countValue)
-                        && countValue.Raw is long parsed
-                ? parsed + 1
-                : 2;
-            updated.Add("count", FieldValue.From(count));
-            updated.Add("time", FieldValue.From(now));
-            deaths[match] = FieldValue.From(updated);
+            deaths[match] = IncrementDeath(deaths[match], now);
         }
         else
         {
@@ -1155,22 +1141,70 @@ public sealed class InMemoryEngine : IRouteEngine, IEngineDiagnostics, IVhostLif
         }
 
         headers.Add("x-death", FieldValue.List([.. deaths]));
-        if (!headers.ContainsKey("x-first-death-queue"))
-        {
-            headers.Add("x-first-death-queue", FieldValue.From(queue));
-        }
-
-        if (!headers.ContainsKey("x-first-death-reason"))
-        {
-            headers.Add("x-first-death-reason", FieldValue.From(reason));
-        }
-
-        if (!headers.ContainsKey("x-first-death-exchange"))
-        {
-            headers.Add("x-first-death-exchange", FieldValue.From(exchange));
-        }
-
+        AddFirstDeathHeader(headers, "x-first-death-queue", queue);
+        AddFirstDeathHeader(headers, "x-first-death-reason", reason);
+        AddFirstDeathHeader(headers, "x-first-death-exchange", exchange);
         return properties with { Headers = headers, Expiration = null };
+    }
+
+    private static FieldTable CloneTable(FieldTable? source)
+    {
+        var copy = new FieldTable();
+        if (source is null)
+        {
+            return copy;
+        }
+
+        foreach (var (key, value) in source)
+        {
+            copy.Add(key, value);
+        }
+
+        return copy;
+    }
+
+    private static List<FieldValue> ReadDeaths(FieldTable headers)
+    {
+        List<FieldValue> deaths = [];
+        if (headers.TryGetValue("x-death", out var existing) && existing.Raw is FieldValue[] entries)
+        {
+            deaths.AddRange(entries);
+        }
+
+        return deaths;
+    }
+
+    private static int FindDeath(List<FieldValue> deaths, string queue, string reason)
+    {
+        for (var index = 0; index < deaths.Count; index++)
+        {
+            if (IsDeathFor(deaths[index], queue, reason))
+            {
+                return index;
+            }
+        }
+
+        return -1;
+    }
+
+    private static FieldValue IncrementDeath(FieldValue death, DateTimeOffset now)
+    {
+        var updated = CloneTable((FieldTable)death.Raw!);
+        var count = updated.TryGetValue("count", out var countValue)
+                    && countValue.Raw is long parsed
+            ? parsed + 1
+            : 2;
+        updated.Add("count", FieldValue.From(count));
+        updated.Add("time", FieldValue.From(now));
+        return FieldValue.From(updated);
+    }
+
+    private static void AddFirstDeathHeader(FieldTable headers, string key, string value)
+    {
+        if (!headers.ContainsKey(key))
+        {
+            headers.Add(key, FieldValue.From(value));
+        }
     }
 
     private static EngineDelta RemovedDelta(string vhost, string queue, InMemoryMessage message) =>

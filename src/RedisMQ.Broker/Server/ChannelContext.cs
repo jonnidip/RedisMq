@@ -649,30 +649,6 @@ public sealed class ChannelContext
         var handedOff = false;
         var buffered = false;
 
-        // One count (and one span tag) per dispatch, whatever path it takes.
-        void RecordOutcome()
-        {
-            if (recorded)
-            {
-                return;
-            }
-
-            recorded = true;
-            TagList tags = new() { { "vhost", _vhost }, { "outcome", outcome } };
-            if (exchangeName.Length > 0)
-            {
-                tags.Add("exchange", exchangeName);
-            }
-
-            if (resolvedExchange is not null)
-            {
-                tags.Add("exchange_type", resolvedExchange.Type);
-            }
-
-            _diagnostics.Count(_diagnostics.Publishes, tags);
-            activity?.SetTag("redismq.publish.outcome", outcome);
-        }
-
         try
         {
             var refusal = ResolvePublishExchange(
@@ -684,33 +660,21 @@ public sealed class ChannelContext
 
             var resolved = exchange!;
             resolvedExchange = resolved;
-
-            // rabbit_exchange's default-exchange clause: the queue resource NAMED by the
-            // routing key, no binding table — an absent queue is unroutable, NOT a
-            // not-found (verified in the source; see the Task 6 report).
-            var targets = exchangeName.Length == 0
-                ? (_engine.GetQueue(_vhost, routingKey) is null ? [] : [routingKey])
-                : _engine.RouteTo(resolved, header.Properties, routingKey);
+            var targets = ResolvePublishTargets(resolved, exchangeName, routingKey, header.Properties);
 
             // Transactional channel: the routing decision is frozen now, the copies land
             // only when tx.commit arrives. The span and the outcome measurement stay with
             // the buffered publish so a rollback leaves no trace.
             if (_tx is not null)
             {
-                _tx.Publishes.Add(new TxPublish(
-                    header,
-                    body,
-                    targets,
-                    exchangeName,
-                    resolved.Type,
-                    routingKey,
-                    Mandatory: method.Get("mandatory") is true,
-                    Activity: activity));
+                BufferTransactionalPublish(
+                    header, body, targets, exchangeName, resolved.Type, routingKey, method, activity);
                 buffered = true;
                 return new ChannelOutcomeSilent();
             }
 
-            var returnFirst = RoutePublishTargets(targets, method, exchangeName, routingKey, header, body, out var receipts, out outcome);
+            var returnFirst = RoutePublishTargets(
+                targets, method, exchangeName, routingKey, header, body, out var receipts, out outcome);
 
             if (!_confirmMode)
             {
@@ -723,7 +687,7 @@ public sealed class ChannelContext
             // (if any) followed by basic.ack/nack for this sequence. Record before the
             // hand-off so the span carries the dispatch outcome even if the loop stops it
             // immediately.
-            RecordOutcome();
+            RecordPublishOutcome(ref recorded, outcome, exchangeName, resolvedExchange, activity);
             var sequence = pendingConfirmSequence ?? ++_confirmSequence;
             _host.EnqueueConfirm(new PendingConfirm(
                 this,
@@ -743,16 +707,96 @@ public sealed class ChannelContext
         }
         finally
         {
-            if (!buffered)
-            {
-                RecordOutcome();
-            }
+            CompletePublishDispatch(
+                ref recorded, buffered, handedOff, outcome, exchangeName, resolvedExchange, activity);
+        }
+    }
 
-            if (!handedOff && !buffered)
-            {
-                BrokerDiagnostics.StopActivity(
-                    activity, outcome, error: outcome is "refused" or "error");
-            }
+    private IReadOnlyList<string> ResolvePublishTargets(
+        ExchangeInfo exchange,
+        string exchangeName,
+        string routingKey,
+        ContentProperties properties)
+    {
+        // rabbit_exchange's default-exchange clause: the queue resource NAMED by the
+        // routing key, no binding table — an absent queue is unroutable, NOT a
+        // not-found (verified in the source; see the Task 6 report).
+        if (exchangeName.Length == 0)
+        {
+            return _engine.GetQueue(_vhost, routingKey) is null ? [] : [routingKey];
+        }
+
+        return _engine.RouteTo(exchange, properties, routingKey);
+    }
+
+    private void BufferTransactionalPublish(
+        ContentHeader header,
+        byte[] body,
+        IReadOnlyList<string> targets,
+        string exchangeName,
+        string exchangeType,
+        string routingKey,
+        AmqpMethod method,
+        Activity? activity)
+    {
+        _tx!.Publishes.Add(new TxPublish(
+            header,
+            body,
+            targets,
+            exchangeName,
+            exchangeType,
+            routingKey,
+            Mandatory: method.Get("mandatory") is true,
+            Activity: activity));
+    }
+
+    // One count (and one span tag) per dispatch, whatever path it takes.
+    private void RecordPublishOutcome(
+        ref bool recorded,
+        string outcome,
+        string exchangeName,
+        ExchangeInfo? resolvedExchange,
+        Activity? activity)
+    {
+        if (recorded)
+        {
+            return;
+        }
+
+        recorded = true;
+        TagList tags = new() { { "vhost", _vhost }, { "outcome", outcome } };
+        if (exchangeName.Length > 0)
+        {
+            tags.Add("exchange", exchangeName);
+        }
+
+        if (resolvedExchange is not null)
+        {
+            tags.Add("exchange_type", resolvedExchange.Type);
+        }
+
+        _diagnostics.Count(_diagnostics.Publishes, tags);
+        activity?.SetTag("redismq.publish.outcome", outcome);
+    }
+
+    private void CompletePublishDispatch(
+        ref bool recorded,
+        bool buffered,
+        bool handedOff,
+        string outcome,
+        string exchangeName,
+        ExchangeInfo? resolvedExchange,
+        Activity? activity)
+    {
+        if (!buffered)
+        {
+            RecordPublishOutcome(ref recorded, outcome, exchangeName, resolvedExchange, activity);
+        }
+
+        if (!handedOff && !buffered)
+        {
+            BrokerDiagnostics.StopActivity(
+                activity, outcome, error: outcome is "refused" or "error");
         }
     }
 
@@ -894,90 +938,111 @@ public sealed class ChannelContext
 
     // ---------- exchange.declare (rabbit_exchange order) ----------
 
+    private readonly record struct ExchangeDeclareRequest(
+        string Name,
+        string Type,
+        bool Passive,
+        bool Durable,
+        bool AutoDelete,
+        bool Internal,
+        bool NoWait,
+        FieldTable Arguments)
+    {
+        public static ExchangeDeclareRequest Read(AmqpMethod method) => new(
+            method.Get("exchange") as string ?? string.Empty,
+            method.Get("type") as string ?? string.Empty,
+            method.Get("passive") is true,
+            method.Get("durable") is true,
+            method.Get("auto-delete") is true,
+            method.Get("internal") is true,
+            method.Get("nowait") is true,
+            method.Get("arguments") as FieldTable ?? new FieldTable());
+    }
+
     private ChannelOutcome OnExchangeDeclare(AmqpMethod method)
     {
-        var name = method.Get("exchange") as string ?? string.Empty;
-        var type = method.Get("type") as string ?? string.Empty;
-        var passive = method.Get("passive") is true;
-        var durable = method.Get("durable") is true;
-        var autoDelete = method.Get("auto-delete") is true;
-        var internalExchange = method.Get("internal") is true;
-        var nowait = method.Get("nowait") is true;
-        var arguments = method.Get("arguments") as FieldTable ?? new FieldTable();
-
-        if (!passive && arguments.Count > 0)
+        var request = ExchangeDeclareRequest.Read(method);
+        if (!request.Passive && request.Arguments.Count > 0)
         {
             return NotSupportedArguments(method);
         }
 
-        if (passive)
+        return request.Passive
+            ? PassiveExchangeDeclare(method, request)
+            : DeclareExchange(method, request);
+    }
+
+    private ChannelOutcome PassiveExchangeDeclare(AmqpMethod method, ExchangeDeclareRequest request)
+    {
+        // rabbit_channel's passive arm: default-exchange check, then existence;
+        // no type check, no equivalence.
+        if (request.Name.Length == 0)
         {
-            // rabbit_channel's passive arm: default-exchange check, then existence;
-            // no type check, no equivalence.
-            if (name.Length == 0)
-            {
-                return DefaultExchangeRefused(method);
-            }
-
-            if (!CanConfigure(name))
-            {
-                return PermissionRefused("configure", "exchange", name, method);
-            }
-
-            var existing = _engine.GetExchange(_vhost, name);
-            if (existing is null)
-            {
-                return NotFound(kind: "exchange", name, method);
-            }
-
-            return DeclareOk(nowait, "exchange.declare-ok", name);
+            return DefaultExchangeRefused(method);
         }
 
+        if (!CanConfigure(request.Name))
+        {
+            return PermissionRefused("configure", "exchange", request.Name, method);
+        }
+
+        var existing = _engine.GetExchange(_vhost, request.Name);
+        if (existing is null)
+        {
+            return NotFound(kind: "exchange", request.Name, method);
+        }
+
+        return DeclareOk(request.NoWait, "exchange.declare-ok", request.Name);
+    }
+
+    private ChannelOutcome DeclareExchange(AmqpMethod method, ExchangeDeclareRequest request)
+    {
         // rabbit_exchange:check_type runs before everything else. M3 understands the
         // four standard types; 'direct' keeps exact-key routing, 'fanout' ignores the
         // key, 'topic' honours * / # and 'headers' matches the binding arguments.
-        if (!IsKnownExchangeType(type))
+        if (!IsKnownExchangeType(request.Type))
         {
-            return Soft(method, AmqpConstants.PreconditionFailed, $"PRECONDITION_FAILED - unknown exchange type '{type}'");
+            return Soft(method, AmqpConstants.PreconditionFailed, $"PRECONDITION_FAILED - unknown exchange type '{request.Type}'");
         }
 
-        if (name.Length == 0)
+        if (request.Name.Length == 0)
         {
             return DefaultExchangeRefused(method);
         }
 
         // check_configure_permitted runs before any existence/equivalence lookup.
-        if (!CanConfigure(name))
+        if (!CanConfigure(request.Name))
         {
-            return PermissionRefused("configure", "exchange", name, method);
+            return PermissionRefused("configure", "exchange", request.Name, method);
         }
 
-        var declared = _engine.GetExchange(_vhost, name);
+        var declared = _engine.GetExchange(_vhost, request.Name);
         if (declared is not null)
         {
-            return DeclaredExchangeOutcome(method, name, declared, type, durable, autoDelete, internalExchange, nowait);
+            return DeclaredExchangeOutcome(method, request, declared);
         }
 
         // amq.* is reserved, but only on actual creation (predeclared amq.* is exempt).
-        if (name.StartsWith("amq.", StringComparison.Ordinal))
+        if (request.Name.StartsWith("amq.", StringComparison.Ordinal))
         {
             return Soft(
                 method,
                 AmqpConstants.AccessRefused,
-                $"ACCESS_REFUSED - exchange name '{name}' contains reserved prefix 'amq.*'");
+                $"ACCESS_REFUSED - exchange name '{request.Name}' contains reserved prefix 'amq.*'");
         }
 
         // Creation-only compare-and-set: on the miss path the insert happens under the
         // engine's single lock, so a racing creator with different flags cannot
         // overwrite it — the loser sees the winner's record and re-runs the equivalence
         // ladder against it (last-write-wins is unreachable).
-        var prior = _engine.DeclareExchange(new ExchangeInfo(_vhost, name, type, durable, autoDelete, internalExchange));
+        var prior = _engine.DeclareExchange(new ExchangeInfo(
+            _vhost, request.Name, request.Type, request.Durable, request.AutoDelete, request.Internal));
         if (prior is not null)
         {
-            return DeclaredExchangeOutcome(method, name, prior, type, durable, autoDelete, internalExchange, nowait);
+            return DeclaredExchangeOutcome(method, request, prior);
         }
 
-        return DeclareOk(nowait, "exchange.declare-ok", name);
+        return DeclareOk(request.NoWait, "exchange.declare-ok", request.Name);
     }
 
     /// <summary>The assert-equivalence ladder for a stored exchange, shared by the
@@ -985,35 +1050,30 @@ public sealed class ChannelContext
     /// internal (rabbit_exchange's assert_equivalence order), then declare-ok.</summary>
     private ChannelOutcome DeclaredExchangeOutcome(
         AmqpMethod method,
-        string name,
-        ExchangeInfo declared,
-        string type,
-        bool durable,
-        bool autoDelete,
-        bool internalExchange,
-        bool nowait)
+        ExchangeDeclareRequest request,
+        ExchangeInfo declared)
     {
-        if (declared.Type != type)
+        if (declared.Type != request.Type)
         {
-            return InequivalentExchange(method, name, "type", type, declared.Type);
+            return InequivalentExchange(method, request.Name, "type", request.Type, declared.Type);
         }
 
-        if (declared.Durable != durable)
+        if (declared.Durable != request.Durable)
         {
-            return InequivalentExchange(method, name, "durable", durable, declared.Durable);
+            return InequivalentExchange(method, request.Name, "durable", request.Durable, declared.Durable);
         }
 
-        if (declared.AutoDelete != autoDelete)
+        if (declared.AutoDelete != request.AutoDelete)
         {
-            return InequivalentExchange(method, name, "auto-delete", autoDelete, declared.AutoDelete);
+            return InequivalentExchange(method, request.Name, "auto-delete", request.AutoDelete, declared.AutoDelete);
         }
 
-        if (declared.Internal != internalExchange)
+        if (declared.Internal != request.Internal)
         {
-            return InequivalentExchange(method, name, "internal", internalExchange, declared.Internal);
+            return InequivalentExchange(method, request.Name, "internal", request.Internal, declared.Internal);
         }
 
-        return DeclareOk(nowait, "exchange.declare-ok", name);
+        return DeclareOk(request.NoWait, "exchange.declare-ok", request.Name);
     }
 
     private ChannelOutcome InequivalentExchange(AmqpMethod method, string name, string key, object received, object current) =>
@@ -1025,59 +1085,79 @@ public sealed class ChannelContext
 
     // ---------- queue.declare ----------
 
+    private readonly record struct QueueDeclareRequest(
+        string Name,
+        bool Passive,
+        bool Durable,
+        bool Exclusive,
+        bool AutoDelete,
+        bool NoWait,
+        FieldTable Arguments)
+    {
+        public static QueueDeclareRequest Read(AmqpMethod method) => new(
+            method.Get("queue") as string ?? string.Empty,
+            method.Get("passive") is true,
+            method.Get("durable") is true,
+            method.Get("exclusive") is true,
+            method.Get("auto-delete") is true,
+            method.Get("nowait") is true,
+            method.Get("arguments") as FieldTable ?? new FieldTable());
+    }
+
     private ChannelOutcome OnQueueDeclare(AmqpMethod method)
     {
-        var name = method.Get("queue") as string ?? string.Empty;
-        var passive = method.Get("passive") is true;
-        var durable = method.Get("durable") is true;
-        var exclusive = method.Get("exclusive") is true;
-        var autoDelete = method.Get("auto-delete") is true;
-        var nowait = method.Get("nowait") is true;
-        var arguments = method.Get("arguments") as FieldTable ?? new FieldTable();
+        var request = QueueDeclareRequest.Read(method);
 
         // M4: queue.declare accepts x-max-length, x-expires, x-delivery-limit and the
         // two dead-letter arguments. Unknown arguments keep the M0 not_implemented
         // deviation; invalid values are the soft precondition failure RabbitMQ raises.
         QueueDeclareArguments parsed = default;
-        if (!passive && arguments.Count > 0)
+        if (!request.Passive && request.Arguments.Count > 0)
         {
-            if (!TryReadQueueArguments(method, name, arguments, out parsed, out var failure))
+            if (!TryReadQueueArguments(method, request.Name, request.Arguments, out parsed, out var failure))
             {
                 return failure!;
             }
         }
 
-        if (passive)
+        return request.Passive
+            ? PassiveQueueDeclare(method, request)
+            : DeclareQueue(method, request, parsed);
+    }
+
+    private ChannelOutcome PassiveQueueDeclare(AmqpMethod method, QueueDeclareRequest request)
+    {
+        // No "" shortcut on declares: an empty name looks up the empty queue and
+        // reports the ordinary not-found ("/" vhost wording with '' quoted).
+        if (!CanConfigure(request.Name))
         {
-            // No "" shortcut on declares: an empty name looks up the empty queue and
-            // reports the ordinary not-found ("/" vhost wording with '' quoted).
-            if (!CanConfigure(name))
-            {
-                return PermissionRefused("configure", "queue", name, method);
-            }
-
-            var existing = _engine.GetQueue(_vhost, name);
-            if (existing is null)
-            {
-                return NotFound(kind: "queue", name, method);
-            }
-
-            return DeclareOk(nowait, "queue.declare-ok", name, updateMrdq: name);
+            return PermissionRefused("configure", "queue", request.Name, method);
         }
 
+        var existing = _engine.GetQueue(_vhost, request.Name);
+        if (existing is null)
+        {
+            return NotFound(kind: "queue", request.Name, method);
+        }
+
+        return DeclareOk(request.NoWait, "queue.declare-ok", request.Name, updateMrdq: request.Name);
+    }
+
+    private ChannelOutcome DeclareQueue(AmqpMethod method, QueueDeclareRequest request, QueueDeclareArguments parsed)
+    {
         // The reserved-prefix check runs BEFORE any lookup for queues (unlike
         // exchanges, whose check sits on the creation path only).
-        if (name.Length > 0 && name.StartsWith("amq.", StringComparison.Ordinal))
+        if (request.Name.Length > 0 && request.Name.StartsWith("amq.", StringComparison.Ordinal))
         {
             return Soft(
                 method,
                 AmqpConstants.AccessRefused,
-                $"ACCESS_REFUSED - queue name '{name}' contains reserved prefix 'amq.*'");
+                $"ACCESS_REFUSED - queue name '{request.Name}' contains reserved prefix 'amq.*'");
         }
 
         // Server-generated names bypass the reserved check the way RabbitMQ's
         // generation arm does (it is a sibling pendant of check_name).
-        var actual = name;
+        var actual = request.Name;
         if (actual.Length == 0)
         {
             actual = $"amq.gen-{Guid.NewGuid():N}"; // rabbit_guid's amq.gen + token
@@ -1093,7 +1173,7 @@ public sealed class ChannelContext
         var declared = _engine.GetQueue(_vhost, actual);
         if (declared is not null)
         {
-            return DeclaredQueueOutcome(method, actual, declared, durable, exclusive, autoDelete, parsed, nowait);
+            return DeclaredQueueOutcome(method, actual, declared, request, parsed);
         }
 
         // Creation-only compare-and-set (see the exchange arm): a racing creator's
@@ -1102,9 +1182,9 @@ public sealed class ChannelContext
         var prior = _engine.DeclareQueue(new QueueInfo(
             _vhost,
             actual,
-            durable,
-            exclusive,
-            autoDelete,
+            request.Durable,
+            request.Exclusive,
+            request.AutoDelete,
             parsed.Expiration,
             parsed.MaxLength,
             parsed.DeadLetterExchange,
@@ -1113,16 +1193,16 @@ public sealed class ChannelContext
             parsed.Overflow ?? QueueOverflow.DropHead));
         if (prior is not null)
         {
-            return DeclaredQueueOutcome(method, actual, prior, durable, exclusive, autoDelete, parsed, nowait);
+            return DeclaredQueueOutcome(method, actual, prior, request, parsed);
         }
 
         // Track exclusive queue ownership for connection teardown reconciliation.
-        if (exclusive)
+        if (request.Exclusive)
         {
             _engine.RegisterExclusiveQueueOwner(_vhost, actual, _connectionId);
         }
 
-        return DeclareOk(nowait, "queue.declare-ok", actual, updateMrdq: actual);
+        return DeclareOk(request.NoWait, "queue.declare-ok", actual, updateMrdq: actual);
     }
 
     /// <summary>The assert-equivalence ladder for a stored queue, shared by the
@@ -1134,13 +1214,10 @@ public sealed class ChannelContext
         AmqpMethod method,
         string name,
         QueueInfo declared,
-        bool durable,
-        bool exclusive,
-        bool autoDelete,
-        QueueDeclareArguments arguments,
-        bool nowait)
+        QueueDeclareRequest request,
+        QueueDeclareArguments arguments)
     {
-        if (declared.Exclusive != exclusive)
+        if (declared.Exclusive != request.Exclusive)
         {
             return Soft(
                 method,
@@ -1150,14 +1227,14 @@ public sealed class ChannelContext
                 "value does not match that of the original declaration.");
         }
 
-        if (declared.Durable != durable)
+        if (declared.Durable != request.Durable)
         {
-            return InequivalentQueue(method, name, "durable", durable, declared.Durable);
+            return InequivalentQueue(method, name, "durable", request.Durable, declared.Durable);
         }
 
-        if (declared.AutoDelete != autoDelete)
+        if (declared.AutoDelete != request.AutoDelete)
         {
-            return InequivalentQueue(method, name, "auto-delete", autoDelete, declared.AutoDelete);
+            return InequivalentQueue(method, name, "auto-delete", request.AutoDelete, declared.AutoDelete);
         }
 
         if (declared.Expiration != arguments.Expiration)
@@ -1199,7 +1276,7 @@ public sealed class ChannelContext
                 OverflowName(receivedOverflow), OverflowName(declared.Overflow));
         }
 
-        return DeclareOk(nowait, "queue.declare-ok", name, updateMrdq: name);
+        return DeclareOk(request.NoWait, "queue.declare-ok", name, updateMrdq: name);
     }
 
     /// <summary>The parsed queue.declare arguments; default = "none supplied".</summary>
@@ -1376,35 +1453,29 @@ public sealed class ChannelContext
     private ChannelOutcome OnQueueUnbind(AmqpMethod method) =>
         BindingAction(method, add: false);
 
+    private readonly record struct BindingRequest(
+        string Queue,
+        string Exchange,
+        string RoutingKey,
+        FieldTable Arguments)
+    {
+        public static BindingRequest Read(AmqpMethod method) => new(
+            method.Get("queue") as string ?? string.Empty,
+            method.Get("exchange") as string ?? string.Empty,
+            method.Get("routing-key") as string ?? string.Empty,
+            method.Get("arguments") as FieldTable ?? new FieldTable());
+    }
+
     private ChannelOutcome BindingAction(AmqpMethod method, bool add)
     {
-        var queue = method.Get("queue") as string ?? string.Empty;
-        var exchange = method.Get("exchange") as string ?? string.Empty;
-        var routingKey = method.Get("routing-key") as string ?? string.Empty;
-        var arguments = method.Get("arguments") as FieldTable ?? new FieldTable();
-
+        var request = BindingRequest.Read(method);
         // M3: queue.bind carries the binding arguments (headers exchanges match on
         // them); nothing is refused here.
 
-        // expand_shortcuts runs before any handle_method check in RabbitMQ: the ""
-        // queue expands to the most recently declared queue or dies with
-        // "no previously declared queue"; the routing key expands only when the
-        // original queue name and key were both empty.
-        var queueName = queue;
-        if (queueName.Length == 0)
+        var nameFailure = ExpandBindingNames(method, request, out var queueName, out var key);
+        if (nameFailure is not null)
         {
-            if (_mostRecentlyDeclaredQueue.Length == 0)
-            {
-                return Soft(method, AmqpConstants.NotFound, "NOT_FOUND - no previously declared queue");
-            }
-
-            queueName = _mostRecentlyDeclaredQueue;
-        }
-
-        var key = routingKey;
-        if (queue.Length == 0 && key.Length == 0)
-        {
-            key = _mostRecentlyDeclaredQueue; // reached only when the queue expansion succeeded
+            return nameFailure;
         }
 
         // check_configure_permitted(queue) then check_write_permitted(exchange),
@@ -1416,20 +1487,20 @@ public sealed class ChannelContext
 
         // check_not_default_exchange: refused before any resource lookup — even when
         // the queue named does not exist either.
-        if (exchange.Length == 0)
+        if (request.Exchange.Length == 0)
         {
             return DefaultExchangeRefused(method);
         }
 
-        if (!CanWrite(exchange))
+        if (!CanWrite(request.Exchange))
         {
-            return PermissionRefused("write", "exchange", exchange, method);
+            return PermissionRefused("write", "exchange", request.Exchange, method);
         }
 
-        var source = _engine.GetExchange(_vhost, exchange);
+        var source = _engine.GetExchange(_vhost, request.Exchange);
         if (source is null)
         {
-            return NotFound(kind: "exchange", exchange, method); // the exchange side resolves first
+            return NotFound(kind: "exchange", request.Exchange, method); // the exchange side resolves first
         }
 
         var destination = _engine.GetQueue(_vhost, queueName);
@@ -1438,23 +1509,62 @@ public sealed class ChannelContext
             return NotFound(kind: "queue", queueName, method);
         }
 
+        ApplyBinding(add, request, queueName, key);
+        return BindingReply(method, add);
+    }
+
+    private ChannelOutcome? ExpandBindingNames(
+        AmqpMethod method,
+        BindingRequest request,
+        out string queueName,
+        out string key)
+    {
+        // expand_shortcuts runs before any handle_method check in RabbitMQ: the ""
+        // queue expands to the most recently declared queue or dies with
+        // "no previously declared queue"; the routing key expands only when the
+        // original queue name and key were both empty.
+        queueName = request.Queue;
+        if (queueName.Length == 0)
+        {
+            if (_mostRecentlyDeclaredQueue.Length == 0)
+            {
+                key = request.RoutingKey;
+                return Soft(method, AmqpConstants.NotFound, "NOT_FOUND - no previously declared queue");
+            }
+
+            queueName = _mostRecentlyDeclaredQueue;
+        }
+
+        key = request.RoutingKey;
+        if (request.Queue.Length == 0 && key.Length == 0)
+        {
+            key = _mostRecentlyDeclaredQueue; // reached only when the queue expansion succeeded
+        }
+
+        return null;
+    }
+
+    private void ApplyBinding(bool add, BindingRequest request, string queueName, string key)
+    {
         if (add)
         {
-            _engine.Bind(_vhost, exchange, queueName, key, arguments); // duplicates are a no-op
+            _engine.Bind(_vhost, request.Exchange, queueName, key, request.Arguments); // duplicates are a no-op
         }
         else
         {
-            _engine.Unbind(_vhost, exchange, queueName, key); // removing an absent binding is ok
+            _engine.Unbind(_vhost, request.Exchange, queueName, key); // removing an absent binding is ok
         }
+    }
 
+    private ChannelOutcome BindingReply(AmqpMethod method, bool add)
+    {
         // queue.bind honors nowait; queue.unbind has no nowait field and always answers.
-        var replyName = add ? "queue.bind-ok" : "queue.unbind-ok";
         if (add && method.Get("nowait") is true)
         {
             return new ChannelOutcomeSilent();
         }
 
-        return new ChannelOutcomeReply(NewMethod(replyName));
+        return new ChannelOutcomeReply(NewMethod(add ? "queue.bind-ok" : "queue.unbind-ok"));
     }
 
     // ---------- basic.qos / basic.consume / basic.cancel / basic.get (Task 7) ----------

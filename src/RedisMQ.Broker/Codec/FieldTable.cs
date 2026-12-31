@@ -160,32 +160,27 @@ public readonly struct FieldValue : IEquatable<FieldValue>
     {
         var hasher = new HashCode();
         hasher.Add(TypeLetter);
-        switch (Raw)
+        AddRawHash(ref hasher, Raw);
+        return hasher.ToHashCode();
+    }
+
+    private static void AddRawHash(ref HashCode hasher, object? raw)
+    {
+        switch (raw)
         {
             case null:
                 break;
-            case bool v: hasher.Add(v); break;
-            case sbyte v: hasher.Add(v); break;
-            case byte v: hasher.Add(v); break;
-            case short v: hasher.Add(v); break;
-            case ushort v: hasher.Add(v); break;
-            case int v: hasher.Add(v); break;
-            case long v: hasher.Add(v); break;
-            case ulong v: hasher.Add(v); break;
-            case float v: hasher.Add(v); break;
-            case double v: hasher.Add(v); break;
-            case decimal v: hasher.Add(v); break;
-            case string v: hasher.Add(v); break;
-            case byte[] v: hasher.AddBytes(v); break;
-            case DateTimeOffset v: hasher.Add(v.UtcTicks); break;
-            case FieldTable v:
-                // Tables are unordered maps: combine entry hashes order-insensitively.
-                var sum = 0;
-                foreach (var (key, entry) in v)
-                {
-                    sum = unchecked(sum + key.GetHashCode() * 31 + entry.GetHashCode());
-                }
-                hasher.Add(sum);
+            case string value:
+                hasher.Add(value);
+                break;
+            case byte[] bytes:
+                hasher.AddBytes(bytes);
+                break;
+            case DateTimeOffset timestamp:
+                hasher.Add(timestamp.UtcTicks);
+                break;
+            case FieldTable table:
+                hasher.Add(TableHash(table));
                 break;
             case FieldValue[] items:
                 foreach (var item in items)
@@ -193,8 +188,21 @@ public readonly struct FieldValue : IEquatable<FieldValue>
                     hasher.Add(item);
                 }
                 break;
+            default:
+                hasher.Add(raw.GetHashCode());
+                break;
         }
-        return hasher.ToHashCode();
+    }
+
+    private static int TableHash(FieldTable table)
+    {
+        // Tables are unordered maps: combine entry hashes order-insensitively.
+        var sum = 0;
+        foreach (var (key, entry) in table)
+        {
+            sum = unchecked(sum + key.GetHashCode() * 31 + entry.GetHashCode());
+        }
+        return sum;
     }
 
     public override string ToString() => Raw switch
@@ -217,40 +225,36 @@ public readonly struct FieldValue : IEquatable<FieldValue>
             return false;
         }
 
-        switch (left)
+        return left switch
         {
-            case bool l: return l == (bool)right;
-            case sbyte l: return l == (sbyte)right;
-            case byte l: return l == (byte)right;
-            case short l: return l == (short)right;
-            case ushort l: return l == (ushort)right;
-            case int l: return l == (int)right;
-            case long l: return l == (long)right;
-            case ulong l: return l == (ulong)right;
-            case float l: return l == (float)right;
-            case double l: return l == (double)right;
-            case decimal l: return l == (decimal)right;
-            case string l: return string.Equals(l, (string)right, StringComparison.Ordinal);
-            case byte[] l: return l.AsSpan().SequenceEqual((byte[])right);
-            case DateTimeOffset l: return l.UtcTicks == ((DateTimeOffset)right).UtcTicks;
-            case FieldTable l: return TablesEqual(l, (FieldTable)right);
-            case FieldValue[] items:
-                var other = (FieldValue[])right;
-                if (items.Length != other.Length)
-                {
-                    return false;
-                }
-                for (var i = 0; i < items.Length; i++)
-                {
-                    if (!items[i].Equals(other[i]))
-                    {
-                        return false;
-                    }
-                }
-                return true;
-            default:
-                return false;
+            bool or sbyte or byte or short or ushort or int or long or ulong or decimal or string
+                => left.Equals(right),
+            float l => l == (float)right,
+            double l => l == (double)right,
+            byte[] l => l.AsSpan().SequenceEqual((byte[])right),
+            DateTimeOffset l => l.UtcTicks == ((DateTimeOffset)right).UtcTicks,
+            FieldTable l => TablesEqual(l, (FieldTable)right),
+            FieldValue[] l => ArraysEqual(l, (FieldValue[])right),
+            _ => false,
+        };
+    }
+
+    private static bool ArraysEqual(FieldValue[] left, FieldValue[] right)
+    {
+        if (left.Length != right.Length)
+        {
+            return false;
         }
+
+        for (var i = 0; i < left.Length; i++)
+        {
+            if (!left[i].Equals(right[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static bool TablesEqual(FieldTable left, FieldTable right)
@@ -325,27 +329,88 @@ internal static class FieldTableCodec
     private static FieldValue ReadValue(ref ByteReader reader, int depth)
     {
         var letter = reader.ReadOctet();
-        return letter switch
+        if (TryReadFixedWidthValue(letter, ref reader, out var fixedWidth))
         {
-            (byte)'t' => new FieldValue('t', reader.ReadOctet() != 0),
-            (byte)'b' => new FieldValue('b', unchecked((sbyte)reader.ReadOctet())),
-            (byte)'B' => new FieldValue('B', reader.ReadOctet()),
-            (byte)'s' => new FieldValue('s', reader.ReadShort()),
-            (byte)'u' => new FieldValue('u', reader.ReadUShort()),
-            (byte)'I' => new FieldValue('I', reader.ReadLong()),
-            (byte)'l' => new FieldValue('l', reader.ReadLongLong()),
-            (byte)'L' => new FieldValue('L', unchecked((ulong)reader.ReadLongLong())),
-            (byte)'f' => new FieldValue('f', reader.ReadSingle()),
-            (byte)'d' => new FieldValue('d', reader.ReadDouble()),
-            (byte)'D' => ReadDecimalValue(ref reader),
-            (byte)'S' => new FieldValue('S', Encoding.UTF8.GetString(reader.ReadLongstr())),
-            (byte)'x' => new FieldValue('x', reader.ReadLongstr()),
-            (byte)'T' => new FieldValue('T', reader.ReadTimestamp()),
-            (byte)'F' => ReadNestedTable(ref reader, depth),
-            (byte)'A' => ReadNestedArray(ref reader, depth),
-            (byte)'V' => FieldValue.Null,
-            _ => throw new AmqpDecodeException($"Unrecognised field-table type letter '{(char)letter}' (0x{letter:X2})"),
-        };
+            return fixedWidth;
+        }
+
+        if (TryReadVariableWidthValue(letter, ref reader, depth, out var variableWidth))
+        {
+            return variableWidth;
+        }
+
+        throw new AmqpDecodeException($"Unrecognised field-table type letter '{(char)letter}' (0x{letter:X2})");
+    }
+
+    private static bool TryReadFixedWidthValue(byte letter, ref ByteReader reader, out FieldValue value)
+    {
+        switch (letter)
+        {
+            case (byte)'t':
+                value = new FieldValue('t', reader.ReadOctet() != 0);
+                return true;
+            case (byte)'b':
+                value = new FieldValue('b', unchecked((sbyte)reader.ReadOctet()));
+                return true;
+            case (byte)'B':
+                value = new FieldValue('B', reader.ReadOctet());
+                return true;
+            case (byte)'s':
+                value = new FieldValue('s', reader.ReadShort());
+                return true;
+            case (byte)'u':
+                value = new FieldValue('u', reader.ReadUShort());
+                return true;
+            case (byte)'I':
+                value = new FieldValue('I', reader.ReadLong());
+                return true;
+            case (byte)'l':
+                value = new FieldValue('l', reader.ReadLongLong());
+                return true;
+            case (byte)'L':
+                value = new FieldValue('L', unchecked((ulong)reader.ReadLongLong()));
+                return true;
+            case (byte)'f':
+                value = new FieldValue('f', reader.ReadSingle());
+                return true;
+            case (byte)'d':
+                value = new FieldValue('d', reader.ReadDouble());
+                return true;
+            case (byte)'T':
+                value = new FieldValue('T', reader.ReadTimestamp());
+                return true;
+            case (byte)'V':
+                value = FieldValue.Null;
+                return true;
+            default:
+                value = default;
+                return false;
+        }
+    }
+
+    private static bool TryReadVariableWidthValue(byte letter, ref ByteReader reader, int depth, out FieldValue value)
+    {
+        switch (letter)
+        {
+            case (byte)'D':
+                value = ReadDecimalValue(ref reader);
+                return true;
+            case (byte)'S':
+                value = new FieldValue('S', Encoding.UTF8.GetString(reader.ReadLongstr()));
+                return true;
+            case (byte)'x':
+                value = new FieldValue('x', reader.ReadLongstr());
+                return true;
+            case (byte)'F':
+                value = ReadNestedTable(ref reader, depth);
+                return true;
+            case (byte)'A':
+                value = ReadNestedArray(ref reader, depth);
+                return true;
+            default:
+                value = default;
+                return false;
+        }
     }
 
     private static FieldValue ReadNestedTable(ref ByteReader reader, int depth)
