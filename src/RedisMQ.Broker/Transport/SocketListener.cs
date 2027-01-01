@@ -102,22 +102,31 @@ public sealed class SocketListener : IListenerTransport, IAsyncDisposable
 /// </summary>
 internal static class SocketBinder
 {
-    internal static (Socket Socket, int Port) Bind(int port, int backlog = 128)
+    internal static (Socket Socket, int Port) Bind(int port, int backlog = 128) =>
+        Bind(port, backlog, NewDualModeSocket, static (socket, endpoint) => socket.Bind(endpoint));
+
+    internal static (Socket Socket, int Port) Bind(
+        int port,
+        int backlog,
+        Func<Socket> createDualModeSocket,
+        Action<Socket, EndPoint> bind)
     {
+        ArgumentNullException.ThrowIfNull(createDualModeSocket);
+        ArgumentNullException.ThrowIfNull(bind);
         // Dual-mode IPv6 covers both ::1 and 127.0.0.1 on the loopback; a fallback
         // to plain IPv4 keeps it usable where v6 is unavailable.
-        var socket = NewDualModeSocket();
+        var socket = createDualModeSocket();
         try
         {
             try
             {
-                socket.Bind(new IPEndPoint(IPAddress.IPv6Any, port));
+                bind(socket, new IPEndPoint(IPAddress.IPv6Any, port));
             }
             catch (SocketException ex) when (ex.SocketErrorCode is SocketError.AddressFamilyNotSupported or SocketError.ProtocolNotSupported or SocketError.AddressNotAvailable)
             {
                 socket.Dispose();
                 socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-                socket.Bind(new IPEndPoint(IPAddress.Loopback, port));
+                bind(socket, new IPEndPoint(IPAddress.Loopback, port));
             }
 
             socket.Listen(backlog);

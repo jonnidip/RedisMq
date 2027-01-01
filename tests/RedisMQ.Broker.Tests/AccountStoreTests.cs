@@ -27,6 +27,21 @@ public sealed class AccountStoreTests
     }
 
     [Fact]
+    public void Startup_directory_rejects_duplicate_user_names()
+    {
+        var users = new[]
+        {
+            BrokerUser.FullAccess("alice", "first", "/"),
+            BrokerUser.FullAccess("alice", "second", "/"),
+        };
+
+        var failure = Assert.Throws<BrokerConfigurationException>(
+            () => new BrokerAccountStore(["/"], users));
+
+        Assert.Contains("Duplicate broker user 'alice'", failure.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Set_user_rejects_ambiguous_credentials()
     {
         var store = new BrokerAccountStore(["/"], []);

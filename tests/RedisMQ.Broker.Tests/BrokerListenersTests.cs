@@ -1,9 +1,12 @@
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Reflection;
+using RedisMQ.Broker.Diagnostics;
 using RedisMQ.Broker.Memory;
 using RedisMQ.Broker.Server;
 using RedisMQ.Broker.Transport;
+using RedisMQ.Broker.Tests.TestHelpers;
 using Xunit;
 
 namespace RedisMQ.Broker.Tests;
@@ -95,6 +98,29 @@ public sealed class BrokerListenersTests
         finally
         {
             await DisposeAsync(listeners);
+        }
+    }
+
+    [Fact]
+    public void Socket_binder_falls_back_to_ipv4_when_ipv6_is_unavailable()
+    {
+        var (socket, port) = SocketBinder.Bind(
+            0,
+            128,
+            () => new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp),
+            (candidate, endpoint) =>
+            {
+                if (candidate.AddressFamily == AddressFamily.InterNetworkV6)
+                {
+                    throw new SocketException((int)SocketError.AddressFamilyNotSupported);
+                }
+
+                candidate.Bind(endpoint);
+            });
+        using (socket)
+        {
+            Assert.Equal(AddressFamily.InterNetwork, socket.AddressFamily);
+            Assert.Equal(port, ((IPEndPoint)socket.LocalEndPoint!).Port);
         }
     }
 
@@ -200,6 +226,91 @@ public sealed class BrokerListenersTests
     }
 
     [Fact]
+    public async Task Stop_observes_faulted_accept_reaper_and_connection_tasks()
+    {
+        var options = PlainOptions();
+        options.ReaperInterval = TimeSpan.Zero;
+        using var engine = new InMemoryEngine(options.Vhosts);
+        using var diagnostics = new BrokerDiagnostics("stop-faulted-tasks");
+        var server = new AmqpBrokerServer(options, engine, diagnostics: diagnostics);
+        Assert.Same(diagnostics, server.Diagnostics);
+        await server.StartAsync();
+
+        typeof(AmqpBrokerServer).GetField("_acceptTasks", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(server, new[] { Task.FromException(new InvalidOperationException("accept failed")) });
+        typeof(AmqpBrokerServer).GetField("_reaperTask", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(server, Task.FromException(new InvalidOperationException("reaper failed")));
+        var connections = Assert.IsType<List<Task>>(
+            typeof(AmqpBrokerServer).GetField("_connectionTasks", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(server));
+        connections.Add(Task.FromException(new InvalidOperationException("connection failed")));
+
+        await server.StopAsync();
+
+        Assert.False(server.GetHealth().Live);
+    }
+
+    [Fact]
+    public async Task Track_connection_after_stop_closes_the_accepted_transport()
+    {
+        var options = PlainOptions();
+        using var engine = new InMemoryEngine(options.Vhosts);
+        var server = new AmqpBrokerServer(options, engine, Array.Empty<IListenerTransport>());
+        await server.StartAsync();
+        await server.StopAsync();
+        var pair = TransportPair.Create();
+        var trackConnection = typeof(AmqpBrokerServer).GetMethod(
+            "TrackConnection", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        trackConnection.Invoke(server, [pair.TransportServer, "test", CancellationToken.None, null]);
+
+        var result = await pair.TransportClient.Reader.ReadAsync(TestContext.Current.CancellationToken)
+            .AsTask().WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.True(result.IsCompleted);
+        await pair.TransportClient.CompleteAsync();
+    }
+
+    [Fact]
+    public async Task Reaper_returns_when_the_engine_cancels_an_active_sweep()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var engine = DispatchProxy.Create<IRouteEngine, BlockingReaperDispatchProxy>();
+        var reaperEngine = (BlockingReaperDispatchProxy)(object)engine;
+        reaperEngine.Cancellation = cancellation.Token;
+        var options = PlainOptions();
+        using var diagnostics = new BrokerDiagnostics("reaper-cancelled-sweep");
+        var server = new AmqpBrokerServer(
+            options, engine, Array.Empty<IListenerTransport>(), diagnostics);
+        var runReaper = typeof(AmqpBrokerServer).GetMethod(
+            "RunReaperAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var reaper = (Task)runReaper.Invoke(
+            server, [TimeSpan.FromMilliseconds(10), cancellation.Token])!;
+
+        await reaperEngine.ReapStarted.Task.WaitAsync(
+            TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        cancellation.Cancel();
+        await reaper.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task Run_connection_swallows_connection_construction_failures()
+    {
+        var options = PlainOptions();
+        using var engine = new InMemoryEngine(options.Vhosts);
+        var server = new AmqpBrokerServer(options, engine, Array.Empty<IListenerTransport>());
+        typeof(AmqpBrokerServer).GetField("_options", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(server, null);
+        var pair = TransportPair.Create();
+        var runConnection = typeof(AmqpBrokerServer).GetMethod(
+            "RunConnectionAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        await (Task)runConnection.Invoke(
+            server, [pair.TransportServer, "test", CancellationToken.None, null])!;
+
+        await pair.TransportClient.CompleteAsync();
+    }
+
+    [Fact]
     public async Task Disposed_listener_ends_pending_and_future_accepts_with_null()
     {
         await using var listener = new SocketListener(0);
@@ -213,7 +324,93 @@ public sealed class BrokerListenersTests
         Assert.Null(await listener.AcceptAsync(TestContext.Current.CancellationToken));
     }
 
+    [Fact]
+    public async Task Accept_returns_null_when_its_socket_snapshot_was_disposed()
+    {
+        var listener = new SocketListener(0);
+        var socketField = typeof(SocketListener).GetField(
+            "_socket", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var original = Assert.IsType<Socket>(socketField.GetValue(listener));
+        original.Dispose();
+        var disposed = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        disposed.Dispose();
+        socketField.SetValue(listener, disposed);
+
+        Assert.Null(await listener.AcceptAsync(TestContext.Current.CancellationToken));
+
+        await listener.DisposeAsync();
+    }
+
+    [Fact]
+    public void Dispose_swallows_listener_disposal_errors_and_interface_port_defaults_to_null()
+    {
+        var listener = new ThrowingAsyncListener();
+        Assert.Null(((IListenerTransport)listener).AnnouncedPort);
+        var listeners = new List<IListenerTransport> { listener };
+        var disposeAll = typeof(BrokerListeners).GetMethod(
+            "DisposeAll", BindingFlags.Static | BindingFlags.NonPublic)!;
+
+        disposeAll.Invoke(null, [listeners]);
+
+        Assert.True(listener.DisposeAttempted);
+    }
+
+    [Fact]
+    public async Task Close_quietly_swallows_transport_completion_errors()
+    {
+        var closeQuietly = typeof(AmqpBrokerServer).GetMethod(
+            "CloseQuietlyAsync", BindingFlags.Static | BindingFlags.NonPublic)!;
+
+        await (Task)closeQuietly.Invoke(null, [null])!;
+    }
+
+    [Fact]
+    public async Task Socket_listener_swallows_socket_disposal_errors()
+    {
+        var listener = new SocketListener(0);
+        var socketField = typeof(SocketListener).GetField(
+            "_socket", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        Assert.IsType<Socket>(socketField.GetValue(listener)).Dispose();
+        socketField.SetValue(listener, new ThrowingDisposeSocket());
+
+        await listener.DisposeAsync();
+    }
+
     // ---------- harness ----------
+
+    private sealed class ThrowingAsyncListener : IListenerTransport, IAsyncDisposable
+    {
+        public bool DisposeAttempted { get; private set; }
+
+        public ValueTask<TransportSide?> AcceptAsync(CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult<TransportSide?>(null);
+
+        public ValueTask DisposeAsync()
+        {
+            DisposeAttempted = true;
+            return ValueTask.FromException(new InvalidOperationException("dispose failed"));
+        }
+    }
+
+    private class BlockingReaperDispatchProxy : DispatchProxy
+    {
+        public CancellationToken Cancellation { get; set; }
+        public TaskCompletionSource ReapStarted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            if (targetMethod?.Name == nameof(IRouteEngine.Reap))
+            {
+                ReapStarted.TrySetResult();
+                Cancellation.WaitHandle.WaitOne();
+                throw new OperationCanceledException(Cancellation);
+            }
+
+            throw new NotSupportedException($"Unexpected engine call {targetMethod?.Name}");
+        }
+    }
+
 
     private static BrokerServerOptions PlainOptions() => new()
     {

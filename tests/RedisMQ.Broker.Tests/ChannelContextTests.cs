@@ -1,4 +1,6 @@
+using System.Collections;
 using System.Diagnostics;
+using System.Reflection;
 using System.Text;
 using RedisMQ.Broker.Codec;
 using RedisMQ.Broker.Diagnostics;
@@ -13,6 +15,7 @@ namespace RedisMQ.Broker.Tests;
 // These paths need a write to fail after the channel already admitted a delivery, or
 // teardown to win between the claim and its write; the deterministic host double lets
 // the test force either ordering without racing a socket.
+[Collection("ActivitySource")]
 public sealed class ChannelContextTests
 {
     private static CancellationToken Cancellation => TestContext.Current.CancellationToken;
@@ -205,6 +208,38 @@ public sealed class ChannelContextTests
         Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "q", out var requeued, out _));
         Assert.True(requeued!.Redelivered);
         Assert.Equal([0x55], requeued.Body);
+    }
+
+    [Fact]
+    public void Teardown_abandons_a_queued_consumer_delivery_and_requeues_it()
+    {
+        using var activities = new ActivityCollector();
+        using var diag = new BrokerDiagnostics("ctx-consumer-abandon");
+        using var engine = new InMemoryEngine(["/"], diag);
+        var host = new FakeDeliveryHost();
+        var runtime = new BrokerRuntimeState();
+        engine.DeclareQueue(new QueueInfo("/", "q"));
+        var channel = Open(engine, host, diag, runtime);
+
+        Assert.IsType<ChannelOutcomeSilent>(channel.OnMethod(BasicConsume("q", "ct", noAck: false, nowait: true)));
+        var entries = Assert.IsAssignableFrom<IDictionary>(
+            typeof(ChannelContext).GetField(
+                "_consumerEntries", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(channel));
+        var message = new InMemoryMessage(
+            new ContentProperties(), [0x71], "", "q", 71UL, false, null, 0);
+        var consumer = Assert.IsAssignableFrom<IQueueConsumer>(entries["ct"]);
+        Assert.True(consumer.TryAdmitForDelivery(message));
+
+        channel.TearDownActiveConsumers();
+
+        Assert.Empty(host.DeliveryWrites);
+        var stopped = Assert.Single(DeliverSpans(activities, "ctx-consumer-abandon"));
+        Assert.Equal("abandoned", stopped.GetTagItem("redismq.outcome"));
+        Assert.Empty(runtime.UnackedSnapshot());
+        Assert.Equal(GetClaimOutcome.Claimed, engine.TryClaimForGet("/", "q", out var requeued, out _));
+        Assert.True(requeued!.Redelivered);
+        Assert.Equal([0x71], requeued.Body);
     }
 
     [Fact]
@@ -401,6 +436,107 @@ public sealed class ChannelContextTests
             Assert.Equal(AmqpConstants.NotImplemented, outcome.Code);
             Assert.Contains("NOT_IMPLEMENTED", outcome.Text, StringComparison.Ordinal);
         }
+    }
+
+    [Theory]
+    [InlineData(20, 41)]
+    [InlineData(40, 20)]
+    [InlineData(60, 35)]
+    [InlineData(60, 100)]
+    [InlineData(85, 20)]
+    [InlineData(90, 40)]
+    public void Unsupported_method_ids_in_running_classes_return_not_implemented(
+        int classId,
+        int methodId)
+    {
+        using var diag = new BrokerDiagnostics("ctx-unimplemented-id");
+        using var engine = new InMemoryEngine(["/"], diag);
+        var channel = Open(engine, new FakeDeliveryHost(), diag, new BrokerRuntimeState());
+        var method = new AmqpMethod(new MethodSchema(
+            (ushort)classId, (ushort)methodId,
+            $"test.unsupported-{classId}-{methodId}", Direction.ClientToServer, []));
+
+        var outcome = Assert.IsType<ChannelOutcomeHardError>(channel.OnMethod(method));
+
+        Assert.Equal(AmqpConstants.NotImplemented, outcome.Code);
+        Assert.Contains("NOT_IMPLEMENTED", outcome.Text, StringComparison.Ordinal);
+        Assert.Equal(classId, outcome.ClassId);
+        Assert.Equal(methodId, outcome.MethodId);
+    }
+
+    [Fact]
+    public void Empty_transaction_settlement_batch_is_ignored()
+    {
+        using var diag = new BrokerDiagnostics("ctx-empty-tx-settlement");
+        using var engine = new InMemoryEngine(["/"], diag);
+        var channel = Open(engine, new FakeDeliveryHost(), diag, new BrokerRuntimeState());
+        var transactionType = typeof(ChannelContext).GetNestedType(
+            "TransactionState", BindingFlags.NonPublic)!;
+        var transaction = Activator.CreateInstance(transactionType, nonPublic: true)!;
+        var settlementType = typeof(ChannelContext).GetNestedType("TxSettle", BindingFlags.NonPublic)!;
+        var emptyBatch = Activator.CreateInstance(typeof(List<>).MakeGenericType(settlementType))!;
+        var batches = (IList)transactionType.GetProperty("SettleBatches")!.GetValue(transaction)!;
+        batches.Add(emptyBatch);
+        var apply = typeof(ChannelContext).GetMethod(
+            "ApplyTxSettlements", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        apply.Invoke(channel, [transaction]);
+    }
+
+    [Fact]
+    public void Missing_method_registry_entry_is_reported_by_the_channel_factory()
+    {
+        var factory = typeof(ChannelContext).GetMethod(
+            "NewMethod", BindingFlags.Static | BindingFlags.NonPublic)!;
+
+        var failure = Assert.Throws<TargetInvocationException>(
+            () => factory.Invoke(null, ["missing.channel.method", null]));
+
+        Assert.IsType<InvalidOperationException>(failure.InnerException);
+    }
+
+    [Fact]
+    public void Concurrent_teardown_returns_when_another_teardown_wins_the_lock()
+    {
+        using var diag = new BrokerDiagnostics("ctx-teardown-race");
+        using var engine = new InMemoryEngine(["/"], diag);
+        var channel = Open(engine, new FakeDeliveryHost(), diag, new BrokerRuntimeState());
+        var deliveryLock = typeof(ChannelContext).GetField(
+            "_deliveryLock", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(channel)!;
+        var tornDown = typeof(ChannelContext).GetField(
+            "_consumersTornDown", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        using var attempted = new ManualResetEventSlim();
+        Exception? failure = null;
+        var worker = new Thread(() =>
+        {
+            attempted.Set();
+            try
+            {
+                channel.TearDownActiveConsumers();
+            }
+            catch (Exception exception)
+            {
+                failure = exception;
+            }
+        });
+
+        Monitor.Enter(deliveryLock);
+        try
+        {
+            worker.Start();
+            Assert.True(attempted.Wait(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+            Assert.True(SpinWait.SpinUntil(
+                () => (worker.ThreadState & System.Threading.ThreadState.WaitSleepJoin) != 0,
+                TimeSpan.FromSeconds(5)));
+            tornDown.SetValue(channel, true);
+        }
+        finally
+        {
+            Monitor.Exit(deliveryLock);
+        }
+
+        Assert.True(worker.Join(TimeSpan.FromSeconds(5)));
+        Assert.Null(failure);
     }
 
     [Fact]

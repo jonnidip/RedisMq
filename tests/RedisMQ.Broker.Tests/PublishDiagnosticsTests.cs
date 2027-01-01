@@ -9,6 +9,7 @@ namespace RedisMQ.Broker.Tests;
 // span. Every completed content dispatch counts one outcome and one body size, the
 // span is owned by the channel (inline) or by the connection's confirm loop, and each
 // span is stopped exactly once even when admission or retirement drops it.
+[Collection("ActivitySource")]
 public sealed class PublishDiagnosticsTests
 {
     [Fact]

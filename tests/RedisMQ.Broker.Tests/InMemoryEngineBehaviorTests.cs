@@ -1,3 +1,4 @@
+using System.Reflection;
 using RedisMQ.Broker.Codec;
 using RedisMQ.Broker.Diagnostics;
 using RedisMQ.Broker.Memory;
@@ -285,6 +286,48 @@ public sealed class InMemoryEngineBehaviorTests
 
         var message = Assert.Single(engine.PeekQueue("q"));
         Assert.Null(message.Expiration);
+    }
+
+    [Fact]
+    public void Vhost_removal_refuses_orphaned_delivery_state()
+    {
+        using var engine = new InMemoryEngine(["/"]);
+        var deliveryField = typeof(InMemoryEngine).GetField(
+            "_delivery", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var delivery = Assert.IsType<Dictionary<(string Vhost, string Queue), InMemoryQueue>>(
+            deliveryField.GetValue(engine));
+        delivery.Add(("orphan", "q"), new InMemoryQueue(new object()));
+
+        Assert.Throws<InvalidOperationException>(() => engine.RemoveVhost("orphan"));
+        engine.Dispose();
+        engine.Dispose();
+    }
+
+    [Fact]
+    public void Contains_envelope_tracks_ready_messages_and_empty_delta_is_available()
+    {
+        using var engine = new InMemoryEngine(["/"]);
+        engine.DeclareQueue(new QueueInfo("/", "q"));
+        var receipt = engine.Enqueue("/", "q", new ContentProperties(), [1], "", "q");
+
+        Assert.True(engine.ContainsEnvelope("/", "q", receipt.EnvelopeId));
+        Assert.False(engine.ContainsEnvelope("/", "q", 99));
+        Assert.False(engine.ContainsEnvelope("/", "missing", 99));
+        Assert.Empty(EngineDelta.Empty.Enqueued);
+        Assert.Empty(EngineDelta.Empty.Removed);
+        Assert.Empty(EngineDelta.Empty.DeletedQueues);
+    }
+
+    [Fact]
+    public void In_memory_queue_detects_an_already_buffered_envelope_id()
+    {
+        var queue = new InMemoryQueue(new object());
+        var message = new InMemoryMessage(
+            new ContentProperties(), [1], "", "", 42UL, false, null, 0);
+        queue.AppendAlreadyLocked(message);
+
+        Assert.True(queue.ContainsEnvelopeAlreadyLocked(42));
+        Assert.False(queue.ContainsEnvelopeAlreadyLocked(99));
     }
 
     private sealed class TestConsumer(string tag, bool exclusive = false) : IQueueConsumer

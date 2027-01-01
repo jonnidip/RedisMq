@@ -395,20 +395,31 @@ public static class MethodRegistry
 
     static MethodRegistry()
     {
-        _byKey = new Dictionary<int, MethodSchema>(_all.Length);
-        _byName = new Dictionary<string, MethodSchema>(_all.Length, StringComparer.Ordinal);
-        foreach (var schema in _all)
+        var indexes = BuildIndexes(_all);
+        _byKey = indexes.ByKey;
+        _byName = indexes.ByName;
+    }
+
+    internal static (Dictionary<int, MethodSchema> ByKey, Dictionary<string, MethodSchema> ByName)
+        BuildIndexes(IReadOnlyList<MethodSchema> schemas)
+    {
+        ArgumentNullException.ThrowIfNull(schemas);
+        var byKey = new Dictionary<int, MethodSchema>(schemas.Count);
+        var byName = new Dictionary<string, MethodSchema>(schemas.Count, StringComparer.Ordinal);
+        foreach (var schema in schemas)
         {
-            if (!_byKey.TryAdd((schema.ClassId << 16) | schema.MethodId, schema))
+            if (!byKey.TryAdd((schema.ClassId << 16) | schema.MethodId, schema))
             {
                 throw new InvalidOperationException($"Duplicate method table entry: class {schema.ClassId} method {schema.MethodId} ({schema.Name})");
             }
 
-            if (!_byName.TryAdd(schema.Name, schema))
+            if (!byName.TryAdd(schema.Name, schema))
             {
                 throw new InvalidOperationException($"Duplicate method name: {schema.Name}");
             }
         }
+
+        return (byKey, byName);
     }
 
     /// <summary>Table row factory: keeps the generated table one field per line readable.</summary>

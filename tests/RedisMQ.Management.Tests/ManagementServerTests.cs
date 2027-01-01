@@ -1,4 +1,6 @@
 using System.Net;
+using System.Net.Sockets;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using RedisMQ.Broker.Diagnostics;
@@ -9,6 +11,13 @@ namespace RedisMQ.Management.Tests;
 public sealed class ManagementServerTests
 {
     private static CancellationToken Cancellation => TestContext.Current.CancellationToken;
+
+    private static int FreePort()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        return ((IPEndPoint)listener.LocalEndpoint).Port;
+    }
 
     [Fact]
     public async Task Requests_without_the_api_key_are_rejected()
@@ -93,6 +102,58 @@ public sealed class ManagementServerTests
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Empty(await response.Content.ReadAsByteArrayAsync(Cancellation));
+    }
+
+    [Fact]
+    public async Task Stop_waits_for_completed_in_flight_requests()
+    {
+        await using var host = await TestManagementHost.StartAsync();
+        var inFlight = Assert.IsType<HashSet<Task>>(
+            typeof(BrokerManagementServer).GetField(
+                "_inFlight", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(host.Management));
+        inFlight.Add(Task.CompletedTask);
+
+        await host.Management.StopAsync(Cancellation);
+    }
+
+    [Fact]
+    public async Task Accept_loop_returns_when_listener_is_stopped_or_disposed()
+    {
+        var stoppedHost = await TestManagementHost.StartAsync();
+        await stoppedHost.Management.StopAsync(Cancellation);
+        var acceptLoop = typeof(BrokerManagementServer).GetMethod(
+            "AcceptLoopAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        await (Task)acceptLoop.Invoke(
+            stoppedHost.Management, [CancellationToken.None])!;
+        await stoppedHost.DisposeAsync();
+
+        var disposedHost = await TestManagementHost.StartAsync();
+        await disposedHost.Management.DisposeAsync();
+        await (Task)acceptLoop.Invoke(
+            disposedHost.Management, [CancellationToken.None])!;
+        await disposedHost.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Try_write_error_swallows_already_closed_response_failures()
+    {
+        var port = FreePort();
+        var prefix = $"http://127.0.0.1:{port}/";
+        using var listener = new HttpListener();
+        listener.Prefixes.Add(prefix);
+        listener.Start();
+        using var client = new HttpClient { BaseAddress = new Uri(prefix) };
+        var request = client.GetAsync("", Cancellation);
+        var context = await listener.GetContextAsync().WaitAsync(
+            TimeSpan.FromSeconds(5), Cancellation);
+        context.Response.Close();
+        using var response = await request;
+        var tryWriteError = typeof(BrokerManagementServer).GetMethod(
+            "TryWriteErrorAsync", BindingFlags.Static | BindingFlags.NonPublic)!;
+
+        await (Task)tryWriteError.Invoke(null, [context, 500, "failure", "response already closed"])!;
+        await (Task)tryWriteError.Invoke(null, [null, 500, "failure", "missing context"])!;
     }
 
     [Fact]

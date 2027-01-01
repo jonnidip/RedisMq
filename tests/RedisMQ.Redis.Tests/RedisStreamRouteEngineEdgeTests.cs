@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Diagnostics.Metrics;
 using System.Reflection;
+using System.Threading.Channels;
 using RedisMQ.Broker.Codec;
 using RedisMQ.Broker.Diagnostics;
 using RedisMQ.Broker.Memory;
@@ -108,6 +109,31 @@ public sealed class RedisStreamRouteEngineEdgeTests
         var thrown = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             engine.ProcessWriteForTestAsync(new WriteCommand { Kind = (WriteCommandKind)999 }));
         Assert.Contains("No Redis write handler for command kind", thrown.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Acknowledge_with_no_stream_ids_skips_redis()
+    {
+        const string vhost = "/edge-empty-ack";
+        var acknowledgeCalls = 0;
+        var db = ScriptedRedis.Create((command, args) =>
+        {
+            if (command.Equals("XACK", StringComparison.OrdinalIgnoreCase))
+            {
+                acknowledgeCalls++;
+                return Text("1");
+            }
+
+            return ProbeHandler(command, args);
+        });
+        await using var engine = new RedisStreamRouteEngine(
+            db, [vhost], replayOnStart: false, enforceEvictionGate: false);
+        var acknowledge = typeof(RedisStreamRouteEngine).GetMethod(
+            "AcknowledgeStreamIdsAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        await (Task)acknowledge.Invoke(engine, [vhost, "q", Array.Empty<RedisValue>()])!;
+
+        Assert.Equal(0, acknowledgeCalls);
     }
 
     [Fact]
@@ -398,6 +424,51 @@ public sealed class RedisStreamRouteEngineEdgeTests
 
         Assert.Equal(0, engine.GetEngineHealth().ReclaimFailures);
         Assert.Equal(GetClaimOutcome.Empty, engine.TryClaimForGet(vhost, "q", out _, out _));
+    }
+
+    [Fact]
+    public async Task Reclaim_replay_stops_after_eight_full_read_pages()
+    {
+        const string vhost = "/edge-replay-page-limit";
+        var entries = Enumerable.Range(1, 64)
+            .Select(index => QueueReadEntry($"{index}-0", (ulong)index))
+            .ToArray();
+        var readReply = RedisResult.Create([
+            RedisResult.Create([
+                RedisResult.Create((RedisValue)RedisKeys.QueueKey(vhost, "q")),
+                RedisResult.Create(entries),
+            ])
+        ]);
+        var readCalls = 0;
+        var db = ScriptedRedis.Create((command, args) =>
+        {
+            if (command.Equals("XREADGROUP", StringComparison.OrdinalIgnoreCase))
+            {
+                Interlocked.Increment(ref readCalls);
+                return readReply;
+            }
+
+            return ProbeHandler(command, args);
+        });
+        await using var engine = new RedisStreamRouteEngine(
+            db, [vhost], replayOnStart: false, enforceEvictionGate: false,
+            mirrorPolicy: new RedisMirrorPolicy
+            {
+                ReclaimInterval = TimeSpan.FromSeconds(10),
+                ResyncTopologyOnReconnect = false,
+            });
+        engine.DeclareQueue(new QueueInfo(vhost, "q"));
+
+        await engine.ReclaimOnceForTestAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(8, Volatile.Read(ref readCalls));
+        var replayed = 0;
+        while (engine.TryClaimForGet(vhost, "q", out _, out _) == GetClaimOutcome.Claimed)
+        {
+            replayed++;
+        }
+
+        Assert.Equal(64, replayed);
     }
 
     [Fact]
@@ -1022,10 +1093,193 @@ public sealed class RedisStreamRouteEngineEdgeTests
         const string vhost = "/edge-replay-null";
         await using var engine = new RedisStreamRouteEngine(
             null, [vhost], replayOnStart: false);
+        Assert.False(engine.CompleteDrainerForTest());
         var replay = typeof(RedisStreamRouteEngine)
             .GetMethod("ReplayAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
 
         await (Task)replay.Invoke(engine, null)!;
+    }
+
+    [Fact]
+    public async Task Reclaim_scheduler_records_an_outer_sweep_failure_and_keeps_running()
+    {
+        const string vhost = "/edge-reclaim-scheduler-failure";
+        await using var engine = new RedisStreamRouteEngine(
+            ScriptedRedis.Create(ProbeHandler), [vhost], replayOnStart: false,
+            enforceEvictionGate: false,
+            mirrorPolicy: new RedisMirrorPolicy
+            {
+                ResyncTopologyOnReconnect = false,
+            });
+        engine.IsConnectedForTest = () => throw new InvalidOperationException("connection probe failed");
+        typeof(RedisStreamRouteEngine).GetField(
+            "_mirrorPolicy", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(engine, new RedisMirrorPolicy
+            {
+                ReclaimInterval = TimeSpan.FromMilliseconds(20),
+                ResyncTopologyOnReconnect = false,
+            });
+        var cancellation = new CancellationTokenSource();
+        var schedulerMethod = typeof(RedisStreamRouteEngine).GetMethod(
+            "ReclaimSchedulerAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var scheduler = (Task)schedulerMethod.Invoke(engine, [cancellation.Token])!;
+        var reclaimFailures = typeof(RedisStreamRouteEngine).GetField(
+            "_reclaimFailures", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        try
+        {
+            await WaitUntilAsync(
+                () => (long)reclaimFailures.GetValue(engine)! > 0,
+                "the reclaim scheduler to record its outer sweep failure");
+        }
+        finally
+        {
+            cancellation.Cancel();
+            await scheduler.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            cancellation.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task Reclaim_scheduler_stops_when_a_sweep_cancels_the_scheduler_token()
+    {
+        const string vhost = "/edge-reclaim-cancelled-sweep";
+        using var cancellation = new CancellationTokenSource();
+        await using var engine = new RedisStreamRouteEngine(
+            ScriptedRedis.Create(ProbeHandler), [vhost], replayOnStart: false,
+            enforceEvictionGate: false,
+            mirrorPolicy: new RedisMirrorPolicy { ResyncTopologyOnReconnect = false });
+        engine.IsConnectedForTest = () =>
+        {
+            cancellation.Cancel();
+            throw new OperationCanceledException(cancellation.Token);
+        };
+        typeof(RedisStreamRouteEngine).GetField(
+            "_mirrorPolicy", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(engine, new RedisMirrorPolicy
+            {
+                ReclaimInterval = TimeSpan.FromMilliseconds(20),
+                ResyncTopologyOnReconnect = false,
+            });
+        var schedulerMethod = typeof(RedisStreamRouteEngine).GetMethod(
+            "ReclaimSchedulerAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        await (Task)schedulerMethod.Invoke(engine, [cancellation.Token])!;
+    }
+
+    [Fact]
+    public async Task Reclaim_scheduler_completes_an_empty_sweep_successfully()
+    {
+        const string vhost = "/edge-reclaim-success";
+        using var cancellation = new CancellationTokenSource();
+        await using var engine = new RedisStreamRouteEngine(
+            ScriptedRedis.Create(ProbeHandler), [vhost], replayOnStart: false,
+            enforceEvictionGate: false,
+            mirrorPolicy: new RedisMirrorPolicy { ResyncTopologyOnReconnect = false });
+        engine.IsConnectedForTest = () => true;
+        typeof(RedisStreamRouteEngine).GetField(
+            "_mirrorPolicy", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(engine, new RedisMirrorPolicy
+            {
+                ReclaimInterval = TimeSpan.FromMilliseconds(20),
+                ResyncTopologyOnReconnect = false,
+            });
+        var schedulerMethod = typeof(RedisStreamRouteEngine).GetMethod(
+            "ReclaimSchedulerAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var scheduler = (Task)schedulerMethod.Invoke(engine, [cancellation.Token])!;
+
+        try
+        {
+            await WaitUntilAsync(
+                () => engine.GetEngineHealth().LastReclaimUtc is not null,
+                "the successful empty reclaim sweep");
+        }
+        finally
+        {
+            cancellation.Cancel();
+            await scheduler.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        }
+    }
+
+    [Fact]
+    public async Task Process_resync_completes_successfully()
+    {
+        const string vhost = "/edge-resync-success";
+        await using var engine = new RedisStreamRouteEngine(
+            ScriptedRedis.Create(ProbeHandler), [vhost], replayOnStart: false,
+            enforceEvictionGate: false,
+            mirrorPolicy: new RedisMirrorPolicy { ResyncTopologyOnReconnect = false });
+        engine.ResyncOverrideForTest = _ => Task.CompletedTask;
+        typeof(RedisStreamRouteEngine).GetField(
+            "_topologyDirty", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(engine, 1);
+
+        await engine.ProcessResyncForTestAsync(TestContext.Current.CancellationToken);
+
+        Assert.False(engine.GetEngineHealth().TopologyResyncPending);
+    }
+
+    [Fact]
+    public async Task Dispose_swallows_faulted_scheduler_tasks()
+    {
+        const string vhost = "/edge-dispose-faulted-schedulers";
+        await using var engine = new RedisStreamRouteEngine(
+            ScriptedRedis.Create(ProbeHandler), [vhost], replayOnStart: false,
+            enforceEvictionGate: false,
+            mirrorPolicy: new RedisMirrorPolicy { ResyncTopologyOnReconnect = false });
+        typeof(RedisStreamRouteEngine).GetField(
+            "_resyncSchedulerTask", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(engine, Task.FromException(new InvalidOperationException("resync failed")));
+        typeof(RedisStreamRouteEngine).GetField(
+            "_reclaimTask", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(engine, Task.FromException(new InvalidOperationException("reclaim failed")));
+
+        await engine.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Abandon_queued_write_releases_its_slot_and_completes_durability()
+    {
+        const string vhost = "/edge-abandon-write";
+        await using var engine = new RedisStreamRouteEngine(
+            null, [vhost], replayOnStart: false,
+            enforceEvictionGate: false,
+            mirrorPolicy: new RedisMirrorPolicy { ResyncTopologyOnReconnect = false });
+        using var slots = new SemaphoreSlim(0, 1);
+        typeof(RedisStreamRouteEngine).GetField(
+            "_drainerSlots", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(engine, slots);
+        var channel = Channel.CreateUnbounded<WriteCommand>();
+        typeof(RedisStreamRouteEngine).GetField(
+            "_channel", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(engine, channel);
+        var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Assert.True(channel.Writer.TryWrite(WriteCommand.RegisterConsumer(vhost, "q", "consumer") with
+        {
+            Completion = completion,
+            ReservedDrainerSlot = true,
+        }));
+        var abandon = typeof(RedisStreamRouteEngine).GetMethod(
+            "AbandonQueuedWrites", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        abandon.Invoke(engine, null);
+
+        Assert.False(await completion.Task.WaitAsync(TestContext.Current.CancellationToken));
+        Assert.Equal(1, slots.CurrentCount);
+        Assert.Equal(1, engine.GetEngineHealth().MirrorDropped);
+        channel.Writer.TryComplete();
+    }
+
+    [Fact]
+    public void Observe_faulted_attaches_a_synchronous_exception_observer()
+    {
+        var observeFaulted = typeof(RedisStreamRouteEngine).GetMethod(
+            "ObserveFaulted", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var task = Task.FromException(new InvalidOperationException("background task failed"));
+
+        observeFaulted.Invoke(null, [task]);
+
+        Assert.True(task.IsFaulted);
     }
 
     [Fact]
@@ -1132,6 +1386,16 @@ public sealed class RedisStreamRouteEngineEdgeTests
 
     private static RedisResult Text(string value) =>
         RedisResult.Create((RedisValue)value);
+
+    private static RedisResult QueueReadEntry(string id, ulong envelopeId)
+    {
+        var fields = StreamCodec.EncodeEnqueue(new EnvelopeRecord(
+            envelopeId, "", "q", [0x01], new ContentProperties(), null, 0, false));
+        var values = fields
+            .SelectMany(field => new RedisValue[] { field.Field, field.Value })
+            .ToArray();
+        return RedisResult.Create([Text(id), RedisResult.Create(values)]);
+    }
 
     private static RedisResult ConfigPair(string key, string value) =>
         RedisResult.Create([key, value]);

@@ -23,6 +23,8 @@ public interface IScriptedMultiplexer : IConnectionMultiplexer
 
     string? Host { get; set; }
 
+    EndPoint[]? EndPoints { get; set; }
+
     bool ThrowOnIsConnected { get; set; }
 
     bool ThrowOnGetEndPoints { get; set; }
@@ -150,6 +152,7 @@ public class ScriptedMultiplexerProxy : DispatchProxy
 {
     private bool _connected = true;
     private string? _host = "127.0.0.1";
+    private EndPoint[]? _endpoints;
     private bool _throwOnIsConnected;
     private bool _throwOnGetEndPoints;
 
@@ -181,6 +184,11 @@ public class ScriptedMultiplexerProxy : DispatchProxy
             case "set_Host":
                 _host = args![0] as string;
                 return null;
+            case "get_EndPoints":
+                return _endpoints;
+            case "set_EndPoints":
+                _endpoints = (EndPoint[]?)args![0];
+                return null;
             case "get_ThrowOnIsConnected":
                 return _throwOnIsConnected;
             case "set_ThrowOnIsConnected":
@@ -204,7 +212,7 @@ public class ScriptedMultiplexerProxy : DispatchProxy
                     throw new InvalidOperationException("endpoint enumeration unavailable");
                 }
 
-                return Endpoints();
+                return _endpoints ?? Endpoints();
         }
 
         var returnType = targetMethod.ReturnType;

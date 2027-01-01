@@ -8,6 +8,7 @@ namespace RedisMQ.Broker.Tests;
 // Observability Task 1: the dependency-free diagnostics core — instance attribution,
 // shared gauge aggregation, and the log-sink contract that must never throw into the
 // broker's hot path.
+[Collection("ActivitySource")]
 public sealed class BrokerDiagnosticsTests
 {
     [Fact]
@@ -39,6 +40,17 @@ public sealed class BrokerDiagnosticsTests
         var record = Assert.Single(meter.ObserveGauges("test.gauge"));
         Assert.Equal(3, record.LongValue);
         Assert.Equal("inst-gauge", record.Tags["broker.instance"]);
+    }
+
+    [Fact]
+    public void Observable_gauge_handle_dispose_is_idempotent()
+    {
+        using var diag = new BrokerDiagnostics("inst-gauge-dispose");
+        var handle = diag.RegisterObservableGauge(
+            "test.gauge.dispose", "{item}", "test", () => []);
+
+        handle.Dispose();
+        handle.Dispose();
     }
 
     [Fact]
@@ -93,6 +105,21 @@ public sealed class BrokerDiagnosticsTests
             diag.WriteLog(BrokerLogLevel.Error, BrokerLogEvent.ReaperFailed, "boom"));
 
         Assert.Null(thrown);
+    }
+
+    [Fact]
+    public void Unsampled_publish_and_delivery_spans_return_null()
+    {
+        using var diag = new BrokerDiagnostics("inst-unsampled");
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == diag.ActivitySource.Name,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.None,
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        Assert.Null(diag.StartPublishActivity("/", "ex", "rk", 1));
+        Assert.Null(diag.StartDeliverActivity("/", "q", 1, false, 1));
     }
 
     [Fact]

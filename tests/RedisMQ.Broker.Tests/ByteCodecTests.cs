@@ -1018,6 +1018,17 @@ public sealed class ByteCodecTests
         Assert.Equal(writer.Length, writer.ToArray().Length);
     }
 
+    [Fact]
+    public void Field_table_supports_nongeneric_enumeration()
+    {
+        var table = new FieldTable([new KeyValuePair<string, FieldValue>("key", FieldValue.From(7))]);
+        var enumerator = ((System.Collections.IEnumerable)table).GetEnumerator();
+
+        Assert.True(enumerator.MoveNext());
+        Assert.Equal(new KeyValuePair<string, FieldValue>("key", FieldValue.From(7)), enumerator.Current);
+        Assert.False(enumerator.MoveNext());
+    }
+
     private static decimal ParseDecimal(string text) =>
         decimal.Parse(text, System.Globalization.CultureInfo.InvariantCulture);
 }

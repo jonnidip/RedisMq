@@ -561,6 +561,204 @@ public sealed class ConnectionFsmTests
     }
 
     [Fact]
+    public async Task Dispatch_in_server_closing_state_rejects_another_connection_method()
+    {
+        var options = NewOptions();
+        using var engine = new InMemoryEngine(options.Vhosts);
+        var pair = TransportPair.Create();
+        var connection = new WireConnection(options, engine, pair.TransportServer, "closing-dispatch");
+        var stateField = typeof(WireConnection).GetField("_state", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        stateField.SetValue(connection, Enum.Parse(stateField.FieldType, "ClosingByServer"));
+        var dispatch = typeof(WireConnection).GetMethod(
+            "DispatchConnectionMethodAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var schema = Assert.IsType<MethodSchema>(MethodRegistry.Schema(10, 11));
+
+        var result = (Task<bool>)dispatch.Invoke(
+            connection,
+            [(ushort)11, NewMethod("connection.start-ok"), schema, TestContext.Current.CancellationToken])!;
+
+        Assert.False(await result);
+        await connection.DisposeAsync();
+        await pair.TransportClient.CompleteAsync();
+    }
+
+    [Fact]
+    public void Method_factory_reports_a_missing_registry_entry()
+    {
+        var factory = typeof(WireConnection).GetMethod("Method", BindingFlags.Static | BindingFlags.NonPublic)!;
+
+        var failure = Assert.Throws<TargetInvocationException>(
+            () => factory.Invoke(null, [null, "missing.method"]));
+
+        Assert.IsType<AmqpEncodeException>(failure.InnerException);
+    }
+
+    [Fact]
+    public async Task Confirm_entry_swallows_a_write_failure_after_transport_shutdown()
+    {
+        var options = NewOptions();
+        using var engine = new InMemoryEngine(options.Vhosts);
+        var pair = TransportPair.Create();
+        var connection = new WireConnection(options, engine, pair.TransportServer, "confirm-after-stop");
+        var channel = new ChannelContext(1, "/", engine, connection);
+        var channelState = typeof(ChannelContext).GetField(
+            "_state", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        channelState.SetValue(channel, Enum.Parse(channelState.FieldType, "Running"));
+        var channels = Assert.IsType<ConcurrentDictionary<ushort, ChannelContext>>(
+            typeof(WireConnection).GetField("_channels", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(connection));
+        Assert.True(channels.TryAdd(1, channel));
+        await connection.DisposeAsync();
+        var confirm = new PendingConfirm(channel, 1, 1, Array.Empty<EnqueueReceipt>(), null);
+        var process = typeof(WireConnection).GetMethod(
+            "ProcessConfirmEntryAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        await (Task)process.Invoke(connection, [confirm, TestContext.Current.CancellationToken])!;
+
+        await pair.TransportClient.CompleteAsync();
+    }
+
+    [Fact]
+    public async Task Confirm_cleanup_observes_faulted_loop_and_releases_slots_best_effort()
+    {
+        var options = NewOptions();
+        using var engine = new InMemoryEngine(options.Vhosts);
+        var pair = TransportPair.Create();
+        var connection = new WireConnection(options, engine, pair.TransportServer, "confirm-cleanup");
+        var slots = new SemaphoreSlim(0, int.MaxValue);
+        typeof(WireConnection).GetField("_confirmSlots", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(connection, slots);
+        typeof(WireConnection).GetField("_confirmLoop", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(connection, Task.FromException(new InvalidOperationException("confirm loop failed")));
+        var releaseSlots = typeof(WireConnection).GetMethod(
+            "ReleaseConfirmSlots", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        releaseSlots.Invoke(connection, null);
+        releaseSlots.Invoke(connection, null);
+        releaseSlots.Invoke(connection, null);
+        slots.Dispose();
+        releaseSlots.Invoke(connection, null);
+        var observeLoop = typeof(WireConnection).GetMethod(
+            "ObserveConfirmLoopAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        await (Task)observeLoop.Invoke(connection, null)!;
+        await connection.DisposeAsync();
+        await pair.TransportClient.CompleteAsync();
+    }
+
+    [Fact]
+    public async Task Run_exception_maps_an_io_failure_to_error_close_reason()
+    {
+        var options = NewOptions();
+        using var engine = new InMemoryEngine(options.Vhosts);
+        var pair = TransportPair.Create();
+        var connection = new WireConnection(options, engine, pair.TransportServer, "io-close-reason");
+        var handleException = typeof(WireConnection).GetMethod(
+            "HandleRunExceptionAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        await (Task)handleException.Invoke(
+            connection,
+            [new IOException("transport failed"), CancellationToken.None, CancellationToken.None])!;
+
+        Assert.Equal(
+            "error",
+            typeof(WireConnection).GetField("_closeReason", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(connection));
+        await connection.DisposeAsync();
+        await pair.TransportClient.CompleteAsync();
+    }
+
+    [Fact]
+    public async Task Unknown_channel_outcome_is_rejected_without_writing()
+    {
+        var options = NewOptions();
+        using var engine = new InMemoryEngine(options.Vhosts);
+        var pair = TransportPair.Create();
+        var connection = new WireConnection(options, engine, pair.TransportServer, "unknown-channel-outcome");
+        var dispatch = typeof(WireConnection).GetMethod(
+            "DispatchChannelOutcomeAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        var result = (Task<bool>)dispatch.Invoke(
+            connection, [(ushort)1, null, null, CancellationToken.None])!;
+
+        Assert.False(await result);
+        await connection.DisposeAsync();
+        await pair.TransportClient.CompleteAsync();
+    }
+
+    [Fact]
+    public async Task Frame_loop_returns_after_a_canceled_completed_read()
+    {
+        var options = NewOptions();
+        using var engine = new InMemoryEngine(options.Vhosts);
+        var transport = new TransportSide(
+            new CanceledCompletedPipeReader(), PipeWriter.Create(Stream.Null));
+        var connection = new WireConnection(options, engine, transport, "frame-loop-eof");
+        var runFrameLoop = typeof(WireConnection).GetMethod(
+            "RunFrameLoopAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        await (Task)runFrameLoop.Invoke(connection, [TestContext.Current.CancellationToken])!;
+
+        await connection.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Close_wait_returns_when_a_completed_stream_contains_only_a_heartbeat()
+    {
+        var options = NewOptions();
+        using var engine = new InMemoryEngine(options.Vhosts);
+        var pipe = new Pipe();
+        pipe.Writer.Write(new byte[] { AmqpFrame.FrameHeartbeat, 0, 0, 0, 0, 0, 0, AmqpFrame.FrameEnd });
+        pipe.Writer.Complete();
+        var transport = new TransportSide(pipe.Reader, PipeWriter.Create(Stream.Null));
+        var connection = new WireConnection(options, engine, transport, "close-wait-heartbeat-eof");
+        var waitForClose = typeof(WireConnection).GetMethod(
+            "WaitForCloseOkAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        await (Task)waitForClose.Invoke(connection, [TestContext.Current.CancellationToken])!;
+
+        await connection.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Unknown_frame_type_is_ignored_by_the_dispatch_fallback()
+    {
+        var options = NewOptions();
+        using var engine = new InMemoryEngine(options.Vhosts);
+        var pair = TransportPair.Create();
+        var connection = new WireConnection(options, engine, pair.TransportServer, "unknown-frame-type");
+        var handleFrame = typeof(WireConnection).GetMethod(
+            "HandleFrameAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        var result = (Task<bool>)handleFrame.Invoke(
+            connection,
+            [new AmqpFrame(99, 0, ReadOnlyMemory<byte>.Empty), TestContext.Current.CancellationToken])!;
+
+        Assert.False(await result);
+        await connection.DisposeAsync();
+        await pair.TransportClient.CompleteAsync();
+    }
+
+    [Fact]
+    public async Task Server_close_reply_stops_cleanly_when_cancelled_mid_write()
+    {
+        var options = NewOptions();
+        using var engine = new InMemoryEngine(options.Vhosts);
+        var pair = TransportPair.Create();
+        var connection = new WireConnection(options, engine, pair.TransportServer, "close-cancelled");
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        var close = typeof(WireConnection).GetMethod(
+            "SendCloseReplyThenCompleteAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        await (Task)close.Invoke(
+            connection,
+            [AmqpConstants.InternalError, "cancelled", cancellation.Token])!;
+
+        await connection.DisposeAsync();
+        await pair.TransportClient.CompleteAsync();
+    }
+
+    [Fact]
     public async Task Mismatched_protocol_header_receives_the_server_header_and_closes()
     {
         var (server, client) = SpawnServer(NewOptions());
@@ -903,6 +1101,38 @@ public sealed class ConnectionFsmTests
     }
 
     // ---------- helpers ----------
+
+    private sealed class CanceledCompletedPipeReader : PipeReader
+    {
+        private static readonly ReadResult Result = new(ReadOnlySequence<byte>.Empty, true, true);
+
+        public override void AdvanceTo(SequencePosition consumed)
+        {
+        }
+
+        public override void AdvanceTo(SequencePosition consumed, SequencePosition examined)
+        {
+        }
+
+        public override void CancelPendingRead()
+        {
+        }
+
+        public override void Complete(Exception? exception = null)
+        {
+        }
+
+        public override ValueTask CompleteAsync(Exception? exception = null) => ValueTask.CompletedTask;
+
+        public override ValueTask<ReadResult> ReadAsync(CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult(Result);
+
+        public override bool TryRead(out ReadResult result)
+        {
+            result = Result;
+            return true;
+        }
+    }
 
     private static BrokerServerOptions NewOptions() => new()
     {

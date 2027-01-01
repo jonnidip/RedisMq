@@ -7,6 +7,7 @@ namespace RedisMQ.Broker.Tests;
 // A settlement reports the effective action (ack/reject/requeue) and the wire method,
 // auto-ack deliveries say so, and the unacked counter falls exactly once on settle,
 // recover and teardown.
+[Collection("ActivitySource")]
 public sealed class DeliveryDiagnosticsTests
 {
     [Fact]

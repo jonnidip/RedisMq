@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Net.Sockets;
 using RedisMQ.Broker.Codec;
 using RedisMQ.Broker.Diagnostics;
 using RedisMQ.Broker.Memory;
@@ -1321,6 +1323,38 @@ public sealed class CapabilityProfileTests
         Assert.Equal(RedisDeploymentProfile.Standard, capabilities.Profile);
         Assert.Null(capabilities.ProbeError);
         Assert.Equal("7.4.12", capabilities.RedisVersion);
+    }
+
+    [Fact]
+    public void Probe_ignores_endpoint_types_without_a_host_name_or_ip_address()
+    {
+        var db = ScriptedRedis.Create(HealthyHandler);
+        ((IScriptedMultiplexer)db.Multiplexer).EndPoints =
+            [new UnixDomainSocketEndPoint("redis.sock")];
+
+        var capabilities = RedisCapabilityProbe.Probe(db);
+
+        Assert.Equal(RedisDeploymentProfile.Standard, capabilities.Profile);
+        Assert.Null(capabilities.Provider);
+        Assert.Equal("7.4.12", capabilities.RedisVersion);
+        Assert.Null(capabilities.ProbeError);
+    }
+
+    [Fact]
+    public void Read_config_value_ignores_scalar_reply_shapes()
+    {
+        var readConfigValue = typeof(RedisCapabilityProbe).GetMethod(
+            "ReadConfigValue", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var replies = new[]
+        {
+            RedisResult.Create((RedisValue)"scalar reply"),
+            RedisResult.Create((RedisValue)42),
+        };
+
+        foreach (var reply in replies)
+        {
+            Assert.Null(readConfigValue.Invoke(null, [reply]));
+        }
     }
 
     [Fact]

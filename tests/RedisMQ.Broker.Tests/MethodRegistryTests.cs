@@ -786,4 +786,32 @@ public sealed class MethodRegistryTests
 
         Assert.Equal("test.describe (2 field(s))", method.ToString());
     }
+
+    [Fact]
+    public void Method_registry_rejects_duplicate_method_keys()
+    {
+        var schemas = new[]
+        {
+            new MethodSchema(99, 1, "test.first", Direction.ClientToServer, []),
+            new MethodSchema(99, 1, "test.second", Direction.ClientToServer, []),
+        };
+
+        var failure = Assert.Throws<InvalidOperationException>(() => MethodRegistry.BuildIndexes(schemas));
+
+        Assert.Contains("Duplicate method table entry", failure.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Method_registry_rejects_duplicate_method_names()
+    {
+        var schemas = new[]
+        {
+            new MethodSchema(99, 1, "test.duplicate", Direction.ClientToServer, []),
+            new MethodSchema(99, 2, "test.duplicate", Direction.ClientToServer, []),
+        };
+
+        var failure = Assert.Throws<InvalidOperationException>(() => MethodRegistry.BuildIndexes(schemas));
+
+        Assert.Contains("Duplicate method name", failure.Message, StringComparison.Ordinal);
+    }
 }
