@@ -169,33 +169,53 @@ internal sealed class InMemoryQueue
         {
             while (true)
             {
-                IQueueConsumer? admitted = null;
-                var wokeAgain = false;
+                (IQueueConsumer Consumer, InMemoryMessage Message)? claimed;
+                bool recheck;
                 lock (_gate)
                 {
-                    admitted = TryClaimOneAlreadyLocked();
-                    if (admitted is null)
+                    claimed = TryClaimOneAlreadyLocked();
+                    if (claimed is not null)
                     {
-                        if (_pumpWake)
-                        {
-                            _pumpWake = false;
-                            wokeAgain = true;
-                        }
-                        else
-                        {
-                            _pumpRunning = false;
-                            return;
-                        }
+                        recheck = false;
+                    }
+                    else if (_pumpWake)
+                    {
+                        _pumpWake = false;
+                        recheck = true;
+                    }
+                    else
+                    {
+                        _pumpRunning = false;
+                        return;
                     }
                 }
 
-                if (wokeAgain)
+                if (recheck)
                 {
                     continue;
                 }
 
+                var (consumer, message) = claimed!.Value;
+
                 // Never hold the engine gate across an await (frame writes included).
-                await admitted!.DrainDeliveryWritesAsync();
+                try
+                {
+                    await consumer.DrainDeliveryWritesAsync();
+                }
+                catch (Exception)
+                {
+                    // The transport died or the connection was cancelled mid-drain.
+                    // The claim removed the message from the ready buffer but the
+                    // delivery never went out, so re-append it at the head so a
+                    // future pump can deliver it instead of silently losing it.
+                    lock (_gate)
+                    {
+                        _ready.Insert(0, message);
+                        _pumpRunning = false;
+                        _pumpWake = false;
+                    }
+                    return;
+                }
             }
         }
         catch (Exception)
@@ -216,7 +236,9 @@ internal sealed class InMemoryQueue
     /// consumer is gated. Caller holds the engine gate; the claim — including the
     /// consumer's channel bookkeeping and its writer-job scheduling — completes
     /// synchronously.</summary>
-    private IQueueConsumer? TryClaimOneAlreadyLocked()
+    /// <returns>The admitted consumer and the message that was removed from the
+    /// ready buffer, or null when nothing could be claimed.</returns>
+    private (IQueueConsumer Consumer, InMemoryMessage Message)? TryClaimOneAlreadyLocked()
     {
         if (_ready.Count == 0 || _consumers.Count == 0)
         {
@@ -237,7 +259,7 @@ internal sealed class InMemoryQueue
                 // registered must still round-robin to the consumer that joins
                 // after it (registration order), so the modulo happens at use.
                 _rrIndex = index + 1;
-                return consumer;
+                return (consumer, claimed);
             }
         }
 

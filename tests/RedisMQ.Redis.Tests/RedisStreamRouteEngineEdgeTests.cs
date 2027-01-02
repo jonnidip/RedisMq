@@ -1317,6 +1317,170 @@ public sealed class RedisStreamRouteEngineEdgeTests
         }
     }
 
+    // ---------- Regression tests for B2-B8 bug fixes ----------
+
+    [Fact]
+    public async Task Abandon_batch_from_completes_pending_publishes_false()
+    {
+        // B2: when the drainer faults mid-batch, commands still in the batch must
+        // complete-false so waiting publishers are told the truth instead of hanging.
+        const string vhost = "/b2-abandon-batch";
+        await using var engine = new RedisStreamRouteEngine(
+            ScriptedRedis.Create(ProbeHandler), [vhost], replayOnStart: false,
+            enforceEvictionGate: false, drainerCapacity: 100);
+
+        var tcs1 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tcs2 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var cmd1 = WriteCommand.Enqueue(vhost, "q", 1UL, "", "q", [1], new ContentProperties())
+            with { Completion = tcs1 };
+        var cmd2 = WriteCommand.Enqueue(vhost, "q", 2UL, "", "q", [2], new ContentProperties())
+            with { Completion = tcs2 };
+
+        var abandonMethod = typeof(RedisStreamRouteEngine).GetMethod(
+            "AbandonBatchFrom", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        abandonMethod.Invoke(engine, new object?[] { new List<WriteCommand> { cmd1, cmd2 }, 0 });
+
+        Assert.False(await tcs1.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.False(await tcs2.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task Rapid_double_requeue_does_not_leak_intermediate_stream_entry()
+    {
+        // B3: two rapid requeues of the same envelope before the drainer processes
+        // either must not cause a second RemoveStreamIds command for a stale id.
+        const string vhost = "/b3-double-requeue";
+        var processed = new System.Collections.Concurrent.ConcurrentBag<WriteCommand>();
+        var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var db = ScriptedRedis.Create(ProbeHandler);
+
+        await using var engine = new RedisStreamRouteEngine(
+            db, [vhost], replayOnStart: false, enforceEvictionGate: false);
+        engine.DeclareQueue(new QueueInfo(vhost, "q"));
+
+        // Let the first Enqueue through, block everything else at the drainer.
+        engine.WriteOverrideForTest = async command =>
+        {
+            processed.Add(command);
+            if (command.Kind == WriteCommandKind.Enqueue && processed.Count == 1)
+            {
+                return;
+            }
+            await gate.Task;
+        };
+
+        // Step 1: enqueue - drainer maps the stream id.
+        var receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
+        Assert.True(await receipt.Durable);
+
+        await WaitUntilAsync(() =>
+        {
+            var field = typeof(RedisStreamRouteEngine).GetField(
+                "_streamIds", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var ids = (System.Collections.IDictionary)field.GetValue(engine)!;
+            return ids.Contains((vhost, "q", receipt.EnvelopeId));
+        }, "stream id mapped");
+
+        // Step 2: two rapid requeues of the same envelope.
+        var msg1 = new InMemoryMessage(new ContentProperties(), [2], "", "", receipt.EnvelopeId, true, null, 1);
+        engine.Requeue(vhost, "q", msg1);
+        var msg2 = new InMemoryMessage(new ContentProperties(), [3], "", "", receipt.EnvelopeId, true, null, 2);
+        engine.Requeue(vhost, "q", msg2);
+
+        // Step 3: unblock the drainer and let it process both Delta batches.
+        gate.TrySetResult(true);
+        await Task.Delay(200);
+
+        // Step 4: exactly one RemoveStreamIds command should have been issued.
+        // Without the fix, two would be issued (the second resolving a stale id).
+        var removeCount = processed.Count(c => c.Kind == WriteCommandKind.RemoveStreamIds);
+        Assert.Equal(1, removeCount);
+    }
+
+    [Fact]
+    public async Task Dropped_message_removal_marks_topology_dirty_for_resync()
+    {
+        // B4: when a Remove command is dropped (drainer channel closed), the topology
+        // must be marked dirty so a resync can recover the missed removal.
+        const string vhost = "/b4-dropped-removal";
+        var db = ScriptedRedis.Create(ProbeHandler);
+        await using var engine = new RedisStreamRouteEngine(
+            db, [vhost], replayOnStart: false, enforceEvictionGate: false);
+        engine.DeclareQueue(new QueueInfo(vhost, "q"));
+
+        // Enqueue and let the drainer map the stream id.
+        var receipt = engine.Enqueue(vhost, "q", new ContentProperties(), [1], "", "q");
+        Assert.True(await receipt.Durable);
+
+        await WaitUntilAsync(() =>
+        {
+            var field = typeof(RedisStreamRouteEngine).GetField(
+                "_streamIds", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var ids = (System.Collections.IDictionary)field.GetValue(engine)!;
+            return ids.Contains((vhost, "q", receipt.EnvelopeId));
+        }, "stream id mapped");
+
+        // Close the drainer channel so the Remove command is dropped.
+        Assert.True(engine.CompleteDrainerForTest());
+
+        // Acknowledge generates a Remove command that gets dropped by the closed channel.
+        var msg = new InMemoryMessage(new ContentProperties(), [1], "", "", receipt.EnvelopeId, false, null, 0);
+        engine.Acknowledge(vhost, "q", msg);
+
+        // The dropped removal must mark topology dirty for resync recovery.
+        Assert.True(engine.TopologyDirtyForTest, "dropped removal did not mark topology dirty");
+    }
+
+    [Fact]
+    public void Drainer_capacity_zero_throws()
+    {
+        // B7: a drainer capacity of zero silently drops every mirror write; reject it.
+        var db = ScriptedRedis.Create(ProbeHandler);
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new RedisStreamRouteEngine(db, ["/"], drainerCapacity: 0, enforceEvictionGate: false));
+    }
+
+    [Fact]
+    public void Drainer_capacity_negative_throws()
+    {
+        var db = ScriptedRedis.Create(ProbeHandler);
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new RedisStreamRouteEngine(db, ["/"], drainerCapacity: -1, enforceEvictionGate: false));
+    }
+
+    [Fact]
+    public async Task Replay_tolerates_odd_length_field_arrays_without_crashing()
+    {
+        // B8: corrupted stream entries with an odd number of field/value pairs must
+        // not crash startup replay with IndexOutOfRangeException.
+        const string vhost = "/b8-odd-fields";
+        var db = ScriptedRedis.Create((command, args) =>
+        {
+            if (command.Equals("XRANGE", StringComparison.OrdinalIgnoreCase))
+            {
+                // Corrupted entry: odd number of field/value pairs (dangling "orphan").
+                var fields = new RedisValue[]
+                {
+                    "kind", "DeclareQueue",
+                    "vhost", vhost,
+                    "queue", "q",
+                    "durable", "0",
+                    "orphan"
+                };
+                var entry = RedisResult.Create([Text("1-0"), RedisResult.Create(fields)]);
+                return RedisResult.Create([entry]);
+            }
+            return ProbeHandler(command, args);
+        });
+
+        // replayOnStart=true invokes ReplayAsync in the constructor; must not throw.
+        await using var engine = new RedisStreamRouteEngine(
+            db, [vhost], replayOnStart: true, enforceEvictionGate: false);
+
+        Assert.NotNull(engine.GetQueue(vhost, "q"));
+    }
+
     private sealed class ListLogSink : IBrokerLogSink
     {
         private readonly object _lock = new();

@@ -625,6 +625,8 @@ public sealed partial class RedisStreamRouteEngine
             or WriteCommandKind.Bind
             or WriteCommandKind.Unbind
             or WriteCommandKind.DeleteQueue
+            or WriteCommandKind.Remove
+            or WriteCommandKind.RemoveStreamIds
         || (command.Kind == WriteCommandKind.Delta && command.Batch?.Any(ContainsTopology) == true);
 
     private void RecordDeletedQueues(WriteCommand command)

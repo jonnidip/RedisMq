@@ -76,6 +76,13 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
         {
             throw new ArgumentException("At least one vhost is required", nameof(vhosts));
         }
+        if (drainerCapacity <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(drainerCapacity),
+                drainerCapacity,
+                "Drainer capacity must be positive; a capacity of zero drops every mirror write.");
+        }
         _redis = redis;
         _vhosts = [.. vhosts];
         _mirrorPolicy = NormalizePolicy(mirrorPolicy ?? new RedisMirrorPolicy());
@@ -112,7 +119,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
         }
         catch
         {
-            CleanupFailedConstruction();
+            Task.Run(() => CleanupFailedConstructionAsync()).GetAwaiter().GetResult();
             throw;
         }
     }
@@ -154,7 +161,9 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
     {
         try
         {
-            ReplayAsync().GetAwaiter().GetResult();
+            // Run on the thread pool to avoid a potential deadlock under a
+            // SynchronizationContext (GetResult() blocks the calling thread).
+            Task.Run(() => ReplayAsync()).GetAwaiter().GetResult();
         }
         catch
         {
@@ -171,16 +180,31 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
         }
     }
 
-    private void CleanupFailedConstruction()
+    private async Task CleanupFailedConstructionAsync()
     {
         // Construction failed after the drainer and its gauge were created: the
         // caller has no instance to dispose, so unwind them here rather than let
         // the task and the gauge outlive a half-built engine.
         _stopCts.Cancel();
         _depthGauge?.Dispose();
-        ObserveFaulted(_drainerTask);
-        ObserveFaulted(_resyncSchedulerTask);
-        ObserveFaulted(_reclaimTask);
+
+        // Await each background task with a short timeout so a blocked Redis call
+        // that does not observe cancellation cannot leak the task for the process
+        // lifetime.
+        var timeout = TimeSpan.FromSeconds(5);
+        if (_drainerTask is { } t1)
+        {
+            try { await t1.WaitAsync(timeout); } catch { /* task may not observe cancellation */ }
+        }
+        if (_resyncSchedulerTask is { } t2)
+        {
+            try { await t2.WaitAsync(timeout); } catch { }
+        }
+        if (_reclaimTask is { } t3)
+        {
+            try { await t3.WaitAsync(timeout); } catch { }
+        }
+
         _memory.Dispose();
     }
 
@@ -656,7 +680,19 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
         List<RedisValue> streamIds = [];
         lock (_streamIdsLock)
         {
-            CollectStreamIds(streamIds, vhost, queue, group);
+            foreach (var removed in group)
+            {
+                var key = (vhost, queue, removed.EnvelopeId);
+                if (_streamIds.TryGetValue(key, out var streamId))
+                {
+                    streamIds.Add(streamId);
+                    // Remove the map entry now so a later MirrorDelta for the same
+                    // envelope (a rapid double-requeue) cannot resolve a stale id
+                    // that the drainer has since overwritten with a newer stream id.
+                    // The drainer's enqueue processing will set a fresh entry.
+                    _streamIds.Remove(key);
+                }
+            }
         }
 
         if (streamIds.Count > 0)
@@ -819,7 +855,18 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
                 _diagnostics.RedisMirrorBatchSize,
                 batch.Count,
                 new TagList());
-            await ProcessBatchAsync(batch, ct);
+            try
+            {
+                await ProcessBatchAsync(batch, ct);
+            }
+            catch (Exception)
+            {
+                // Unexpected drainer fault: complete-false every command still in
+                // the batch so waiting publishers are told the truth instead of
+                // hanging on a completion the faulted drainer will never service.
+                AbandonBatchFrom(batch, 0);
+                throw;
+            }
         }
     }
 
@@ -1388,7 +1435,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
             _ = (string)entry[0]!;
             var fields = (string[])entry[1]!;
             var dict = new Dictionary<string, string>(StringComparer.Ordinal);
-            for (var j = 0; j < fields.Length; j += 2)
+            for (var j = 0; j + 1 < fields.Length; j += 2)
             {
                 dict[fields[j]] = fields[j + 1];
             }
@@ -1504,7 +1551,7 @@ public sealed partial class RedisStreamRouteEngine : IRouteEngine, IEngineDiagno
         var id = (string)entry[0]!;
         var fields = (string[])entry[1]!;
         var dict = new Dictionary<string, string>(StringComparer.Ordinal);
-        for (var j = 0; j < fields.Length; j += 2)
+        for (var j = 0; j + 1 < fields.Length; j += 2)
         {
             dict[fields[j]] = fields[j + 1];
         }
