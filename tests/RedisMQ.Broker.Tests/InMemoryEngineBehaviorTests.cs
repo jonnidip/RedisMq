@@ -330,6 +330,33 @@ public sealed class InMemoryEngineBehaviorTests
         Assert.False(queue.ContainsEnvelopeAlreadyLocked(99));
     }
 
+    [Fact]
+    public void Claim_on_declared_queue_with_no_delivery_state_returns_empty()
+    {
+        // A queue that was declared but never enqueued to or consumed from has no
+        // delivery state in _delivery, so TryClaimForGet short-circuits to Empty.
+        var engine = new InMemoryEngine(["/"]);
+        engine.DeclareQueue(new QueueInfo("/", "q"));
+
+        Assert.Equal(GetClaimOutcome.Empty, engine.TryClaimForGet("/", "q", out var message, out var remaining));
+        Assert.Null(message);
+        Assert.Equal(0, remaining);
+    }
+
+    [Fact]
+    public void RemoveVhost_refuses_when_orphan_delivery_state_exists_without_queue()
+    {
+        // Enqueuing to a queue that was never declared creates delivery state in
+        // _delivery without a corresponding _queues entry. RemoveVhost must still
+        // refuse because _delivery.Keys.Any(...) matches the vhost.
+        var engine = new InMemoryEngine(["/"]);
+        engine.Enqueue("/", "phantom", new ContentProperties(), [1], "", "phantom");
+
+        var ex = Assert.Throws<InvalidOperationException>(
+            () => engine.RemoveVhost("/"));
+        Assert.Contains("still contains queues", ex.Message, StringComparison.Ordinal);
+    }
+
     private sealed class TestConsumer(string tag, bool exclusive = false) : IQueueConsumer
     {
         public string ConsumerTag => tag;
